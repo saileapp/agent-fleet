@@ -300,6 +300,10 @@ func (d *dockerRuntime) Start(ctx context.Context) error {
 		// the marker is time-boxed (AgentBootBudget) so this can never wedge.
 		return nil
 	}
+	runtimeArgs, configErr := workspaceDockerArgs(d.dataDir, os.Getenv("AF_DOCKER_RUNTIME"), os.Getenv("AF_DOCKER_PERSIST_STORAGE"))
+	if configErr != nil {
+		return configErr
+	}
 	_ = exec.CommandContext(ctx, "docker", "rm", "-f", d.name).Run() // clear any stopped remnant
 	d.clearAgentAddr()
 
@@ -378,6 +382,7 @@ func (d *dockerRuntime) Start(ctx context.Context) error {
 		args = append(args, "--env-file", ef)
 	}
 	args = append(args, d.envArgs()...)
+	args = append(args, runtimeArgs...)
 	args = append(args, d.image)
 	if out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("docker run: %v: %s", err, out)
@@ -637,11 +642,8 @@ func (d *dockerRuntime) Stop(ctx context.Context) error {
 	return nil
 }
 
-// Destroy removes the container (Stop already does that, plus the per-user network) and
-// then the host data directory that holds the home bind-mount. Unlike the cloud adapters
-// there is nothing left over afterwards: the workspace's whole existence on this host is
-// the container and <dataDir>.
-//
+// Destroy removes the container, any persistent inner Docker volume, then
+// the workspace directory. Keep the volume marker until removal succeeds.
 // The dataDir is removed AFTER Stop so nothing is writing through the bind-mount while we
 // unlink it. An already-absent directory is success, not an error — Destroy is retried by
 // the caller when a partial teardown left the DB row behind.
@@ -655,6 +657,9 @@ func (d *dockerRuntime) Destroy(ctx context.Context) ([]string, error) {
 	}
 	if d.dataDir == "" {
 		return nil, nil
+	}
+	if err := removeInnerDocker(ctx, d.dataDir); err != nil {
+		return nil, err
 	}
 	if err := os.RemoveAll(d.dataDir); err != nil {
 		return nil, fmt.Errorf("remove data dir %s: %w", d.dataDir, err)
