@@ -29,10 +29,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/machine"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/servicediscovery"
@@ -101,8 +104,20 @@ func setAgentResolver(api scDiscoverAPI, namespaceName string) {
 	log.Printf("agent dial: when a Service Connect alias does not resolve, look it up again in Cloud Map(%s)", namespaceName)
 }
 
+type machineDialer interface {
+	DialMachine(context.Context, string) (net.Conn, error)
+}
+
+var remoteAgents machineDialer
+
 // dialAgent is the DialContext every client and dialer here uses.
 func dialAgent(ctx context.Context, network, addr string) (net.Conn, error) {
+	if host, port, err := net.SplitHostPort(addr); err == nil && strings.HasSuffix(host, machine.Suffix) {
+		if remoteAgents == nil || port != "7700" {
+			return nil, machine.ErrOffline
+		}
+		return remoteAgents.DialMachine(ctx, strings.TrimSuffix(host, machine.Suffix))
+	}
 	c, err := agentBaseDialer.DialContext(ctx, network, addr)
 	if err == nil || agentDialer == nil || !isDNSNotFound(err) {
 		return c, err
@@ -177,5 +192,15 @@ func (r *agentResolver) lookup(ctx context.Context, addr string) (string, bool) 
 func newAgentTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = dialAgent
+	// Machine aliases are internal routes. A proxy must never receive agent tokens.
+	proxy := t.Proxy
+	if proxy != nil {
+		t.Proxy = func(r *http.Request) (*url.URL, error) {
+			if strings.HasSuffix(r.URL.Hostname(), machine.Suffix) {
+				return nil, nil
+			}
+			return proxy(r)
+		}
+	}
 	return t
 }

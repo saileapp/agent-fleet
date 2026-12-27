@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/servicediscovery"
 	sdtypes "github.com/aws/aws-sdk-go-v2/service/servicediscovery/types"
+	"github.com/k-k1/agent-fleet/control-plane/internal/machine"
 )
 
 type fakeDiscover struct {
@@ -140,5 +142,34 @@ func TestDialAgentWithoutResolver(t *testing.T) {
 	_, err := dialAgent(context.Background(), "tcp", "af-no-such-host.invalid:7700")
 	if err == nil {
 		t.Fatal("must return an error")
+	}
+}
+
+type testMachineDialer struct{ got string }
+
+func (d *testMachineDialer) DialMachine(ctx context.Context, id string) (net.Conn, error) {
+	d.got = id
+	return nil, machine.ErrOffline
+}
+func TestRemoteMachineRouting(t *testing.T) {
+	old := remoteAgents
+	defer func() { remoteAgents = old }()
+	d := new(testMachineDialer)
+	remoteAgents = d
+	const id = "abcdef0123456789abcdef0123456789"
+	addr := id + machine.Suffix
+	tr := newAgentTransport()
+	req, err := http.NewRequest("GET", "http://"+addr+":7700/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, e := tr.Proxy(req); e != nil || u != nil {
+		t.Fatal("machine route sent to proxy")
+	}
+	if _, e := tr.DialContext(t.Context(), "tcp", addr+":80"); !errors.Is(e, machine.ErrOffline) || d.got != "" {
+		t.Fatal("unexpected port")
+	}
+	if _, e := tr.DialContext(t.Context(), "tcp", addr+":7700"); !errors.Is(e, machine.ErrOffline) || d.got != id {
+		t.Fatal("agent routing")
 	}
 }

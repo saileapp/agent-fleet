@@ -1,0 +1,40 @@
+#!/bin/bash
+# Root-only preparation on a dedicated worker. Never format a volume.
+set -euo pipefail
+cd /etc/af-machine
+data=/srv/af-workspaces
+case "${AF_STORAGE:?set AF_STORAGE in worker.env}" in
+  manual)
+    [[ -d $data && ! -e volume ]]
+    ;;
+  digitalocean)
+    name=$(cat volume)
+    [[ $name =~ ^af-[0-9a-f]{28}$ ]]
+    dev="/dev/disk/by-id/scsi-0DO_Volume_$name"
+    for i in {1..60}; do
+      if [[ -b $dev ]]; then break; fi
+      sleep 1
+    done
+    [[ -b $dev && $(blkid -s TYPE -o value "$dev") == ext4 ]]
+    mkdir -p "$data"
+    if ! mountpoint -q "$data"; then
+      if findmnt -rn -S "$dev" >/dev/null; then
+        echo 'Volume already mounted elsewhere, check automount policy' >&2
+        exit 1
+      fi
+      mount -t ext4 -o nodev,nosuid "$dev" "$data"
+    fi
+    findmnt -rn -t ext4 -S "$dev" -M "$data" >/dev/null
+    chown 1000:1000 "$data"
+    chmod 0700 "$data"
+    ;;
+  *) exit 1 ;;
+esac
+identity=/var/lib/af-machine/identity.json
+if [[ -f invitation.json ]]; then
+  [[ ! -e $identity ]]
+  # Avoid root writes into the runner-owned state directory.
+  setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'set -C; umask 077; cat > "$1"' sh "$identity" < invitation.json
+  rm -- invitation.json
+fi
+[[ -f $identity ]]

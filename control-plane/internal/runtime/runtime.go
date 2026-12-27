@@ -240,6 +240,8 @@ func NewFactory(profile string, mcfg Config) (RuntimeFactory, error) {
 			rootDataDir:   mcfg.rootedDataDir,
 			onRelease:     mcfg.OnAddressesReleasing,
 		}, nil
+	case "remote":
+		return newMachineFactory(mcfg)
 	case "ecs", "aws":
 		return newECSFactory(mcfg)
 	case "ecs-ec2":
@@ -249,6 +251,6 @@ func NewFactory(profile string, mcfg Config) (RuntimeFactory, error) {
 	case "kubernetes", "k8s":
 		return newKubeFactory(mcfg)
 	default:
-		return nil, fmt.Errorf("unknown AF_RUNTIME profile %q (want local|ecs|ecs-ec2|native|kubernetes)", profile)
+		return nil, fmt.Errorf("unknown AF_RUNTIME profile %q (want local|ecs|ecs-ec2|native|kubernetes|remote)", profile)
 	}
 }

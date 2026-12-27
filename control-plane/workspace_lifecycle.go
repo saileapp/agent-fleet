@@ -37,7 +37,11 @@ func (m *manager) createWorkspace(ctx context.Context, mv store.MembershipView, 
 	createWorkspaceMu.Lock()
 	defer createWorkspaceMu.Unlock()
 	name, network, dataDir := m.workspaceNames(mv.TenantSlug, userKey)
-	port := runtime.DockerPublishedPort(name)
+	var port, token string
+	if _, remote := m.rtFactory.(machineDialer); !remote {
+		port = runtime.DockerPublishedPort(name)
+		token = runtime.DockerEnvValue(name, "AGENT_TOKEN")
+	}
 	if port == "" {
 		mx, err := m.store.MaxAgentPort(ctx)
 		if err != nil {
@@ -49,7 +53,7 @@ func (m *manager) createWorkspace(ctx context.Context, mv store.MembershipView, 
 		}
 		port = strconv.Itoa(next)
 	}
-	token := runtime.DockerEnvValue(name, "AGENT_TOKEN")
+
 	if token == "" {
 		token = randHex(24)
 	}

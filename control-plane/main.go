@@ -367,6 +367,7 @@ func main() {
 		log.Fatalf("runtime factory: %v", err)
 	}
 	mgr.rtFactory = rtFactory
+	remoteAgents, _ = rtFactory.(machineDialer)
 	startDockerEgressFence(ctx, rtProfile)
 	mgr.nativeRuntime = rtProfile == "native" || rtProfile == "wsl"
 	if mgr.authDevInsecure() {

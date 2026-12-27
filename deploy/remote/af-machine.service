@@ -1,0 +1,23 @@
+[Unit]
+Description=Agent Fleet dedicated worker
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=1000
+Group=1000
+SupplementaryGroups=docker
+StateDirectory=af-machine
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/af-machine/worker.env
+ExecStartPre=+/usr/local/libexec/af-machine-prepare
+ExecStart=/usr/local/bin/af-machine run -identity /var/lib/af-machine/identity.json -data /srv/af-workspaces -server ${AF_SERVER} -ca /etc/af-machine/ca.pem -image ${AF_IMAGE}
+Restart=always
+RestartSec=10
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
