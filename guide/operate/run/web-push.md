@@ -32,6 +32,7 @@ Push notifications use a VAPID key pair specific to the deployment. The Control 
    | `AF_WEB_PUSH_VAPID_PRIVATE_KEY` | The key from step 1. Required. Keep it secret like the other deployment secrets; the public half is derived from it. |
    | `AF_WEB_PUSH_SUBJECT` | A contact for the push services, `mailto:you@example.com` or an `https://` URL. Required. A value in any other form leaves Web Push off, with a warning in the log. |
    | `AF_WEB_PUSH_ENDPOINT_HOSTS` | Optional. Extra push-service hosts to accept, comma-separated. A leading dot means any subdomain (`.push.example.com`). |
+   | `AF_WEB_PUSH_APPLE_DECLARATIVE` | Optional, off by default. Set to `true` with an HTTPS `PUBLIC_BASE_URL` to include a declarative fallback for Apple push endpoints. If the service worker cannot display the alert, supported browsers can show “Agent Fleet” and open the console root. The fallback omits session details. Messages that would exceed the payload limit keep the original format. |
    | `AF_NOTIFICATION_DRAIN_INTERVAL` | Optional, default `15s`. How often the Control Plane collects each running workspace's notifications, so a question reaches the phone while no Console is open. It runs only while Web Push is on. |
 
 3. Check the log for `web push enabled`. The sender and subscription API are now active. As a member, open Settings → "Notifications" and enable "**Push to this device**" ([Get notified](../../user/settings/notifications.md#get-push-notifications-on-your-phone)).

@@ -113,9 +113,10 @@ const (
 )
 
 type Service struct {
-	store  store.PushSubscriptionStore
-	sender *webpush.Sender
-	pubKey string
+	store     store.PushSubscriptionStore
+	sender    *webpush.Sender
+	pubKey    string
+	appleBase string // Empty when declarative delivery is disabled.
 	// check vets an endpoint against the allowed push services; a field so tests can point the
 	// service at a local TLS server.
 	check    func(string) error
@@ -239,6 +240,12 @@ func New(st *store.SQL) *Service {
 	}
 	p := &Service{store: st, sender: webpush.NewSender(keys, subject), pubKey: keys.PublicKey(),
 		check: func(e string) error { return webpush.CheckEndpoint(e, hosts) }, timeout: pushSendTimeout, slotWait: pushSlotWait, dropLogEvery: pushDropLogEvery}
+	if envx.Or("AF_WEB_PUSH_APPLE_DECLARATIVE", "") == "true" {
+		p.appleBase = appleNavigationURL(envx.Or("PUBLIC_BASE_URL", ""))
+		if p.appleBase == "" {
+			log.Printf("WARN: Apple declarative push disabled: set PUBLIC_BASE_URL to an HTTPS console URL")
+		}
+	}
 	p.start(pushMaxInFlight, pushQueueLen)
 	st.SetNotificationHook(p.onNotification)
 	log.Printf("web push enabled")
@@ -500,6 +507,7 @@ func orDefault(d, def time.Duration) time.Duration {
 }
 
 func (p *Service) send(ctx context.Context, membershipID string, s store.PushSubscription, body []byte) {
+	body = appleFallback(s.Endpoint, p.appleBase, body)
 	err := p.sender.Send(ctx, webpush.Subscription{Endpoint: s.Endpoint, P256dh: s.P256dh, Auth: s.Auth}, body,
 		webpush.Options{TTL: pushTTL, Urgency: "high"})
 	switch {
