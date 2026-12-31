@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Machine } from "./provider.ts";
+import type { Repository } from "./repository.ts";
 
 export interface Program {
+  repository?: Repository;
   signIn?: "codex-device";
   start: string[];
   resume?: string[];
@@ -70,16 +72,54 @@ export async function restore(machine: Machine, archive?: Uint8Array, privateSes
   await checked(machine, ["rm", "-f", path]);
 }
 
-export async function save(machine: Machine, privateSession = false) {
-  const root = workspaceRoot(privateSession);
+const partBytes = 4 * 1024 * 1024;
+const maxParts = 128;
+const suffix = (i: number) => "." + String(i).padStart(3, "0");
+
+export async function restoreRepository(machine: Machine, count: number, read: (i: number) => Uint8Array) {
+  if (!Number.isInteger(count) || count < 1 || count > maxParts) throw Error("Missing repository checkpoint");
+  const dest = "/tmp/restore-" + randomUUID();
+  await checked(machine, ["mkdir", "-m", "700", workspaceRoot(true)]);
+  for (let i = 0; i < count; i++) await machine.put(dest + suffix(i), read(i));
+  await checked(machine, ["sh", "-ec",
+    'cat "$1".??? > "$1" && tar --no-same-owner -xzf "$1" -C "$2" && rm -f "$1" "$1".???',
+    "restore", dest, workspaceRoot(true)]);
+}
+
+async function pack(machine: Machine, path: string, privateSession: boolean) {
+  await checked(machine, ["tar", "-C", workspaceRoot(privateSession), "-czf", path,
+    "--exclude=node_modules", "--exclude=.cache",
+    "--anchored", "--exclude=home/.local/share/pnpm/store",
+    "--exclude=home/.npm/_cacache", "work", "home"]);
+}
+
+// The management host never assembles or unpacks a repository archive.
+// Staging a new version must leave the last completed version readable.
+export async function saveRepository(machine: Machine, write: (i: number, data: Uint8Array) => void) {
   const path = "/tmp/checkpoint-" + randomUUID();
   try {
-    await checked(machine, ["tar", "-C", root, "-czf", path,
-      "--exclude=node_modules", "--exclude=.cache",
-      // Package stores can dwarf the checkpoint. Keep CLI config and
-      // credentials, and only omit disposable caches in the user's HOME.
-      "--anchored", "--exclude=home/.local/share/pnpm/store",
-      "--exclude=home/.npm/_cacache", "work", "home"]);
+    await pack(machine, path, true);
+    const result = await machine.run({ argv: ["stat", "-c", "%s", path], seconds: 10 });
+    const size = Number(result.output);
+    if (result.exit || !Number.isSafeInteger(size) || size <= 0 || size > maxParts * partBytes)
+      throw Error("Repository checkpoint size invalid");
+    const count = Math.ceil(size / partBytes);
+    await checked(machine, ["split", "-d", "-a", "3", "-b", String(partBytes), path, path + "."]);
+    for (let i = 0; i < count; i++) {
+      const data = await machine.get(path + suffix(i), partBytes);
+      if (data.length !== Math.min(partBytes, size - i * partBytes)) throw Error("Incomplete checkpoint");
+      write(i, data);
+    }
+    return count;
+  } finally {
+    await checked(machine, ["sh", "-c", 'rm -f "$1" "$1".???', "clean", path]).catch(() => {});
+  }
+}
+
+export async function save(machine: Machine, privateSession = false) {
+  const path = "/tmp/checkpoint-" + randomUUID();
+  try {
+    await pack(machine, path, privateSession);
     const data = await machine.get(path, maxBytes);
     if (!data.length || data.length > maxBytes) throw new Error("Checkpoint size invalid");
     return data;

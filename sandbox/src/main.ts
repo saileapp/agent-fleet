@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Daytona } from "@daytona/sdk";
 import { DaytonaProvider } from "./daytona.ts";
 import { codexDevice } from "./workspace.ts";
+import { githubApp, repositoryId } from "./repository.ts";
 import { Sessions } from "./sessions.ts";
 import { server, type Grant } from "./server.ts";
 
@@ -24,18 +25,25 @@ if (process.env.DAYTONA_V2_API_URL || process.env.DAYTONA_API_URL)
 const grants: Grant[] = JSON.parse(readFileSync(join(dir, "members.json"), "utf8"));
 const bootstrapCodex = process.env.AF_SANDBOX_CODEX_BOOTSTRAP === "1";
 let checkpointKey: Buffer | undefined;
+let authorize: ReturnType<typeof githubApp> | undefined;
 for (const grant of grants) {
   if (!grant.tenant || !grant.member || !grant.programs) throw new Error("Invalid membership");
   for (const [name, program] of Object.entries(grant.programs)) {
-    if (program.signIn !== undefined) {
-      if (program.signIn !== "codex-device") throw new Error("Unsupported sign-in");
-      if (required("AF_SANDBOX_IMAGE") === "default" && !bootstrapCodex) throw new Error("Use an agent image or enable Codex setup");
+    if (program.repository !== undefined) {
+      repositoryId(program.repository);
+      authorize ??= githubApp(required("AF_SANDBOX_GITHUB_APP_ID"), join(dir, "github-app.pem"));
+    }
+    if (program.signIn !== undefined || program.repository) {
       const path = join(dir, "checkpoint.key");
       const info = lstatSync(path);
       if (!info.isFile() || info.size !== 32 || (info.mode & 0o077) || info.uid !== process.getuid?.())
         throw new Error("Expected a private 32-byte checkpoint key");
       checkpointKey ??= readFileSync(path);
-      grant.programs[name] = codexDevice;
+    }
+    if (program.signIn !== undefined) {
+      if (program.signIn !== "codex-device") throw new Error("Unsupported sign-in");
+      if (required("AF_SANDBOX_IMAGE") === "default" && !bootstrapCodex) throw new Error("Use an agent image or enable Codex setup");
+      grant.programs[name] = { ...codexDevice, repository: program.repository };
       continue;
     }
     if (!Array.isArray(program.start) || !program.start.length) throw new Error("Expected command argv");
@@ -49,7 +57,7 @@ const provider = new DaytonaProvider(client.v2, image === "default" ? undefined 
 const db = new DatabaseSync(join(dir, "sessions.sqlite"));
 // Acquire the process lock before replacing a socket left by a crash.
 db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
-const sessions = new Sessions(db, provider, Date.now, checkpointKey, bootstrapCodex);
+const sessions = new Sessions(db, provider, Date.now, checkpointKey, bootstrapCodex, authorize);
 if (existsSync(socket)) {
   if (!lstatSync(socket).isSocket()) throw new Error("Expected a stale socket");
   unlinkSync(socket);

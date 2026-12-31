@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Lease, Machine, Provider } from "./provider.ts";
-import { execute, prepareCodex, restore, save, taskSeconds, type Program } from "./workspace.ts";
+import { repositoryId, withRepository, type Authorize } from "./repository.ts";
+import { execute, prepareCodex, restore, restoreRepository, save, saveRepository, taskSeconds, type Program } from "./workspace.ts";
 
 type Status = "sleeping" | "starting" | "running" | "saving" | "ready" | "archived"
   | "save_failed" | "interrupted" | "releasing" | "cleanup_pending";
@@ -15,6 +16,8 @@ interface Session {
   version: number;
   resume: boolean;
   signIn?: Program["signIn"];
+  repository?: string;
+  parts?: number;
   pendingResume?: boolean;
   lease?: Lease;
   target?: "sleeping" | "archived";
@@ -32,10 +35,12 @@ export class Sessions {
   private now: () => number;
   private key?: Buffer;
   private bootstrapCodex: boolean;
+  private authorize?: Authorize;
   private tails = new Map<string, () => string>();
   private jobs = new Map<string, Promise<void>>();
 
-  constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false) {
+  constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize) {
+    this.authorize = authorize;
     this.bootstrapCodex = bootstrapCodex;
     this.key = checkpointKey;
     this.db = db;
@@ -47,6 +52,10 @@ export class Sessions {
       PRAGMA cache_size=-4096;
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, meta TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS repository_parts (
+        session TEXT NOT NULL, version INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
+        PRIMARY KEY (session, version, part)
       );
       CREATE TABLE IF NOT EXISTS checkpoints (
         session TEXT PRIMARY KEY, archive BLOB NOT NULL
@@ -64,6 +73,9 @@ export class Sessions {
     for (const s of this.all()) {
       if (s.status === "running") this.update(s, "interrupted");
       if (s.status === "saving") this.update(s, "save_failed");
+      if (s.repository && s.status === "save_failed") {
+        this.db.prepare("DELETE FROM repository_parts WHERE session=? AND version>?").run(s.id, s.version);
+      }
       if (s.status === "starting" || s.status === "releasing") this.update(s, "cleanup_pending");
     }
   }
@@ -85,16 +97,17 @@ export class Sessions {
   // The CLI keeps its native sign-in in HOME. Encrypt the entire private
   // checkpoint under a separate operator key and bind it to this member,
   // session and version. Never expose these archives through export.
-  private context(s: Session) {
-    return Buffer.from(JSON.stringify([s.owner, s.id, s.agent, s.signIn, s.version]));
+  private context(s: Session, part?: number) {
+    return Buffer.from(JSON.stringify([s.owner, s.id, s.agent, s.signIn, s.version,
+      ...(s.repository ? [s.repository, part] : [])]));
   }
 
-  private seal(s: Session, data: Uint8Array) {
-    if (!s.signIn) return data;
+  private seal(s: Session, data: Uint8Array, part?: number) {
+    if (!s.signIn && !s.repository) return data;
     requireThat(this.key, "Private checkpoint key unavailable");
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.key, iv);
-    cipher.setAAD(this.context(s));
+    cipher.setAAD(this.context(s, part));
     const bytes = cipher.update(data);
     return Buffer.concat([iv, bytes, cipher.final(), cipher.getAuthTag()]);
   }
@@ -103,9 +116,13 @@ export class Sessions {
     const data = this.db.prepare("SELECT archive FROM checkpoints JOIN sessions ON session=id WHERE id=? AND owner=?")
       .get(s.id, s.owner)?.archive as Uint8Array | null;
     if (!data || !s.signIn) return data;
+    return this.unseal(s, data);
+  }
+
+  private unseal(s: Session, data: Uint8Array, part?: number) {
     requireThat(this.key, "Private checkpoint key unavailable");
     const decrypt = createDecipheriv("aes-256-gcm", this.key, data.subarray(0, 12));
-    decrypt.setAAD(this.context(s));
+    decrypt.setAAD(this.context(s, part));
     decrypt.setAuthTag(data.subarray(-16));
     return Buffer.concat([decrypt.update(data.subarray(12, -16)), decrypt.final()]);
   }
@@ -158,7 +175,7 @@ export class Sessions {
       }
     }
     s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute,
-      ...(s.signIn && { unprivileged: true }) };
+      ...((s.signIn || s.repository) && { unprivileged: true }) };
     this.update(s, "starting");
     const machine = await this.provider.create(s.lease);
     s.lease.id = machine.id;
@@ -166,9 +183,18 @@ export class Sessions {
     this.update(s, "starting");
     await machine.prepare?.();
     if (s.signIn === "codex-device") await prepareCodex(machine, this.bootstrapCodex);
+    if (s.repository && s.version) {
+      const select = this.db.prepare("SELECT data FROM repository_parts WHERE session=? AND version=? AND part=?");
+      await restoreRepository(machine, s.parts ?? 0, i => {
+        const data = select.get(s.id, s.version, i)?.data;
+        if (!(data instanceof Uint8Array)) throw Error("Missing checkpoint part");
+        return this.unseal(s, data, i);
+      });
+      return machine;
+    }
     const archive = this.snapshot(s);
     if (s.version && !archive) throw new Error("Missing checkpoint");
-    await restore(machine, archive ?? undefined, !!s.signIn);
+    await restore(machine, archive ?? undefined, !!(s.signIn || s.repository));
     return machine;
   }
 
@@ -176,13 +202,30 @@ export class Sessions {
     this.update(s, "saving");
     if (!machine && s.lease?.provider === this.provider.name) machine = (await this.provider.attach(s.lease)) ?? undefined;
     if (!machine) throw new Error("Sandbox unavailable");
-    const archive = await save(machine, !!s.signIn);
     const next = { ...s, version: s.version + 1, resume: s.pendingResume ?? s.resume };
     delete next.pendingResume;
+    let archive: Uint8Array | undefined;
+    if (s.repository) {
+      // Replace any partial attempt at this version, including after a crash.
+      this.db.prepare("DELETE FROM repository_parts WHERE session=? AND version=?").run(s.id, next.version);
+      const insert = this.db.prepare("INSERT INTO repository_parts VALUES(?,?,?,?)");
+      try {
+        next.parts = await saveRepository(machine, (i, data) => {
+          insert.run(s.id, next.version, i, this.seal(next, data, i));
+        });
+      } catch (error) {
+        this.db.prepare("DELETE FROM repository_parts WHERE session=? AND version=?").run(s.id, next.version);
+        throw error;
+      }
+    } else archive = await save(machine, !!s.signIn);
     this.db.exec("BEGIN");
     try {
-      this.db.prepare("INSERT OR REPLACE INTO checkpoints(session,archive) VALUES(?,?)")
-        .run(s.id, this.seal(next, archive));
+      if (archive) {
+        this.db.prepare("INSERT OR REPLACE INTO checkpoints(session,archive) VALUES(?,?)")
+          .run(s.id, this.seal(next, archive));
+      } else {
+        this.db.prepare("DELETE FROM repository_parts WHERE session=? AND version<>?").run(s.id, next.version);
+      }
       this.update(next, "ready");
       this.db.exec("COMMIT");
     } catch (error) {
@@ -194,25 +237,41 @@ export class Sessions {
   private async run(s: Session, request: string, input: string, program: Program, compose = false) {
     this.update(s, "starting");
     const machine = await this.acquire(s);
-    this.update(s, "running");
+    const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
+      this.update(s, "running");
+      try {
+        const result = await execute(machine, { ...program, env: { ...program.env, ...env } },
+          compose ? "" : input, s.resume, read => {
+            let output = "";
+            let next = 0;
+            this.tails.set(s.id, () => {
+              if (this.now() >= next) {
+                next = Infinity;
+                void read().then(text => { if (text) output = scrub(text); }, () => {})
+                  .finally(() => { next = this.now() + 1200; });
+              }
+              return output;
+            });
+          }, !!(s.signIn || s.repository));
+        return { ...result, output: scrub(result.output) };
+      } finally {
+        this.tails.delete(s.id);
+      }
+    };
+    // Compose never needs an installation token. A restored tree owns its
+    // current branch, index and refs, even when origin has moved on.
     let result;
     try {
-      result = await execute(machine, program, compose ? "" : input, s.resume, read => {
-        let output = "";
-        let next = 0;
-        // Demand-driven and shared across viewing tabs. A late sample only
-        // mutates this task's closure, never a subsequent task or checkpoint.
-        this.tails.set(s.id, () => {
-          if (this.now() >= next) {
-            next = Infinity;
-            void read().then(text => { if (text) output = text; }, () => {})
-              .finally(() => { next = this.now() + 1200; });
-          }
-          return output;
-        });
-      }, !!s.signIn);
-    } finally {
-      this.tails.delete(s.id);
+      result = program.repository && this.authorize
+        ? await withRepository(machine, program.repository, this.authorize, s.version ? undefined : "fleet/" + s.id, invoke)
+        : await invoke({}, text => text);
+    } catch (error) {
+      if (s.status === "starting" && program.repository) {
+        this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?").run(
+          "Repository setup failed. Check the GitHub App installation, repository grant and Git availability.",
+          1, s.owner, request);
+      }
+      throw error;
     }
     this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?")
       .run(result.output, result.exit, s.owner, request);
@@ -250,11 +309,18 @@ export class Sessions {
         requireThat(typeof agent === "string" && Object.hasOwn(programs, agent), "Agent unavailable");
         requireThat(rows.length < 100, "Session storage limit reached");
         s = { id: randomUUID(), owner, agent, title: input.trim().split("\n")[0].slice(0, 72),
+          repository: programs[agent].repository && repositoryId(programs[agent].repository),
           signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
       }
       requireThat(s && Object.hasOwn(programs, s.agent), "Session or agent unavailable");
       requireThat(s.signIn === programs[s.agent].signIn, "Profile changed. Start a new session.");
-      if (s.signIn) requireThat(this.key?.length === 32, "Private checkpoint key unavailable");
+      const repo = programs[s.agent].repository;
+      requireThat(s.repository === (repo && repositoryId(repo)), "Repository grant changed. Start a new session.");
+      if (repo) {
+        requireThat(this.authorize, "Repository authorization unavailable");
+        requireThat(!compose || s.version > 0, "Run a task to initialize the repository");
+      }
+      if (s.signIn || s.repository) requireThat(this.key?.length === 32, "Private checkpoint key unavailable");
       requireThat(["ready","sleeping"].includes(s.status) && !this.jobs.has(s.id), "Session busy or inactive");
       const session = s;
       const reserved = (x: Session) => x.lease || this.jobs.has(x.id);
@@ -286,6 +352,7 @@ export class Sessions {
     }
     if (action === "export") {
       requireThat(!s.signIn, "Signed-in sessions cannot be downloaded");
+      requireThat(!s.repository, "Repository sessions cannot be downloaded");
       const bytes = this.snapshot(s);
       requireThat(bytes, "No saved checkpoint");
       return bytes;
@@ -305,5 +372,5 @@ export class Sessions {
 
 function summary(s: Session) {
   const { id, title, agent, status, version, changed } = s;
-  return { id, title, agent, status, version, changed, ...(s.signIn && { privateCheckpoint: true }) };
+  return { id, title, agent, status, version, changed, ...((s.signIn || s.repository) && { privateCheckpoint: true }) };
 }

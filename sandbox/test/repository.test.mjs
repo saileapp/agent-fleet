@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { githubApp, repositoryId, gitEnv, helper } from "../src/repository.ts";
+import { Sessions } from "../src/sessions.ts";
+
+const repo = { name: "fixture/project", installation: 123 };
+function directory(t) {
+  const dir = mkdtempSync(join(tmpdir(), "repo-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("installation tokens require one matching repository and only requested permissions", async t => {
+  for (const name of ["https://github.com/a/b", "a/..", "-o/x", "a/b\n", "a/b/c"])
+    assert.throws(() => repositoryId({ ...repo, name }));
+  const file = join(directory(t), "fixture.pem");
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  writeFileSync(file, privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+  const requests = [];
+  let result;
+  const issue = githubApp("123", file, async (url, options) => {
+    requests.push({ url, ...options });
+    return options.method === "POST" ? Response.json({ token: "example", ...result }) : new Response(null, { status: 204 });
+  });
+  const permissions = { metadata: "read", contents: "read" };
+  const repositories = [{ full_name: repo.name }];
+  for (result of [{ permissions }, { permissions, repositories: [{ full_name: "other/project" }] },
+    { permissions, repositories: [...repositories, ...repositories] },
+    { permissions: { contents: "write" }, repositories }, { permissions: { ...permissions, issues: "read" }, repositories }]) {
+    await assert.rejects(issue(repo), /unexpected/);
+    assert.equal(requests.at(-1).method, "DELETE");
+  }
+  result = { permissions, repositories };
+  const grant = await issue(repo);
+  assert.equal(requests.at(-1).url, "https://api.github.com/app/installations/123/access_tokens");
+  assert.deepEqual(JSON.parse(requests.at(-1).body), { repositories: ["project"], permissions: { contents: "read" } });
+  await grant.revoke();
+  assert.equal(requests.at(-1).headers.Authorization, "Bearer example");
+});
+
+test("Git only receives credentials for the exact HTTPS repository", t => {
+  const dir = directory(t);
+  const path = join(dir, "helper");
+  writeFileSync(path, helper, { mode: 0o700 });
+  writeFileSync(path + ".token", "test-value");
+  const env = { PATH: "/usr/bin:/bin", HOME: dir, ...gitEnv(path, repo.name) };
+  const fill = url => execFileSync("git", ["credential", "fill"], {
+    env, encoding: "utf8", input: "url=" + url + "\n\n", stdio: "pipe", timeout: 2000,
+  });
+  assert.match(fill("https://github.com/fixture/project.git"), /password=test-value/);
+  for (const url of ["http://github.com/fixture/project", "https://github.com/fixture/project2",
+    "https://example.invalid/fixture/project", "https://github.com:9000/fixture/project"])
+    assert.throws(() => fill(url));
+});
+
+test("real Git branches, commits, staged and dirty files survive a machine replacement", async t => {
+  const origin = directory(t);
+  const base = { PATH: "/usr/bin:/bin", HOME: origin, GIT_ALLOW_PROTOCOL: "file" };
+  const git = (...args) => execFileSync("git", args, { env: base, cwd: origin, stdio: "pipe", timeout: 3000 });
+  git("init", "-b", "main");
+  writeFileSync(join(origin, "note"), "start\n");
+  git("add", "note");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial");
+  git("branch", "topic");
+  let box, issued = 0, revoked = 0, fail = false;
+  const provider = {
+    name: "test",
+    async create(lease) {
+      assert.ok(lease.unprivileged);
+      const dir = directory(t);
+      const local = path => path.replace(/^\/(?:var\/)?tmp\//, dir + "/");
+      return box = {
+        id: lease.ticket, expires: lease.expires,
+        async put(path, data) { writeFileSync(local(path), data); },
+        async get(path) {
+          if (fail) throw Error("interrupted transfer");
+          return readFileSync(local(path));
+        },
+        async run({ argv, env, cwd }) {
+          const vars = { ...base, ...env, HOME: env?.HOME ? local(env.HOME) : dir };
+          if (env?.GIT_CONFIG_COUNT) {
+            vars.GIT_CONFIG_VALUE_2 = local(vars.GIT_CONFIG_VALUE_2);
+            Object.assign(vars, { GIT_CONFIG_COUNT: "5", GIT_CONFIG_KEY_4: "url." + origin + ".insteadOf",
+              GIT_CONFIG_VALUE_4: "https://github.com/fixture/project.git" });
+          }
+          const output = execFileSync(argv[0], argv.slice(1).map(local),
+            { env: vars, cwd: cwd ? local(cwd) : dir, encoding: "utf8", timeout: 5000, stdio: "pipe" });
+          return { exit: 0, output };
+        },
+      };
+    },
+    async attach() { return box; },
+    async destroy() { box = null; },
+  };
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const sessions = new Sessions(db, provider, Date.now, Buffer.alloc(32), false,
+    async () => ({ token: "fixture-" + ++issued, revoke: async () => { revoked++; } }));
+  const programs = { shell: { start: ["sh", "-es"], repository: repo } };
+  let id;
+  const send = (action, input) => sessions.dispatch("A", programs, { action, agent: "shell", input, id, request: randomUUID() });
+  id = send("run", `
+    git branch --show-current
+    git fetch origin
+    git switch topic
+    echo committed >> note
+    git commit -am local
+    echo staged > staged
+    git add staged
+    echo dirty >> note
+    echo extra > extra
+    cat "$GIT_CONFIG_VALUE_2.token"
+  `).id;
+  await sessions.drain();
+  const first = send("get");
+  assert.equal(first.status, "ready");
+  assert.match(first.tasks[0].output, new RegExp("fleet/" + id));
+  assert.match(first.tasks[0].output, /redacted/);
+  assert.equal(issued, revoked);
+  assert.throws(() => send("export"), /cannot be downloaded/);
+  programs.shell.repository = { ...repo, name: "fixture/other" };
+  assert.throws(() => send("run", "echo changed"), /grant changed/);
+  programs.shell.repository = repo;
+  fail = true;
+  send("run", "echo lost > other");
+  await sessions.drain();
+  assert.equal(send("get").status, "save_failed");
+  assert.equal(send("get").version, 1);
+  send("discard");
+  await sessions.drain();
+  fail = false;
+  const check = `
+    test "$(git branch --show-current)" = topic
+    test "$(git log -1 --pretty=%s)" = local
+    git show origin/main:note | grep -x start
+    git diff --cached --name-only | grep -x staged
+    git diff --name-only | grep -x note
+    test -e extra
+    test ! -e other
+    echo preserved
+  `;
+  send("run", check);
+  await sessions.drain();
+  assert.match(send("get").tasks.at(-1).output, /preserved/);
+  send("sleep");
+  await sessions.drain();
+  send("run", check);
+  await sessions.drain();
+  assert.equal(send("get").status, "ready");
+  assert.match(send("get").tasks.at(-1).output, /preserved/);
+  assert.equal(issued, 4);
+  assert.equal(revoked, issued);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM repository_parts").get().n, 1);
+});

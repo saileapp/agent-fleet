@@ -68,6 +68,65 @@ The session pane polls for the most recent 32 KiB of combined output while
 a task runs and shows the last 20 tasks. It does not provide an interactive
 terminal. Only explicitly configured agents are available. Workspace previews and existing workspace logins are separate.
 
+## GitHub repositories
+
+A broker operator can bind a profile in a member's `programs` to one
+GitHub.com repository. The existing profile picker selects that grant.
+The browser cannot provide a clone URL, installation ID or permission.
+For example, use this program in a new test membership or a dedicated
+test installation. Changing a grant disables new tasks in older sessions
+using that profile, so keep existing profiles for unfinished work.
+
+```json
+{
+  "shell": {
+    "start": ["sh", "-s"],
+    "repository": { "name": "example/project", "installation": 12345 }
+  }
+}
+```
+
+1. Install a private GitHub App on the selected repository. Grant
+   **Contents** read access. Webhooks and user authorization are unnecessary.
+   Set `AF_SANDBOX_GITHUB_APP_ID` on the broker. Use the installation's
+   numeric ID in `members.json`. The app ID and installation ID differ.
+2. Store the app's RSA private key as `github-app.pem` next to
+   `members.json`. Use mode 0600 and the broker UID. Supply the same
+   private `checkpoint.key` required for signed-in profiles below. Never
+   put either key in a sandbox, Docker image, task or Git remote URL.
+3. Use an isolated Linux machine with Git, GNU tar, split, stat, gzip,
+   a non-root user and HTTPS access to GitHub. Restart the idle broker.
+   A fresh session clones the default branch, tracks all remote branches
+   and starts on `fleet/<session ID>`. Blobs are fetched on demand.
+4. In a Shell session try `git fetch origin`, `git branch -r`,
+   `git switch topic` and `git diff origin/main...HEAD`. Sleep the
+   session and check `git status` after waking it. Fleet restores the
+   Git directory and working tree together. The same repository field
+   can accompany `signIn` on a Codex profile. The CLI's own networking and
+   Git metadata write restrictions still apply.
+
+The broker requests a fresh [installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
+for each agent task and checks the returned repository and permissions.
+The helper serves only the configured HTTPS path. The broker removes
+the temporary credentials and requests revocation when the task ends.
+A broker crash or revocation failure can leave a token valid until expiry.
+Treat the entire machine, its user and the code it runs as trusted with
+that token. Output filtering cannot prevent deliberate disclosure.
+
+Remote writes require both an app with Contents write and explicit
+`"access": "write"` in the repository grant. This permits repository-wide
+Git writes subject to GitHub rules. Before enabling it, configure
+[GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+to restrict updates to protected branches, require human reviews and
+block deletions and force pushes. Give the app no bypass. The helper
+does not enforce branch policy or grant pull request API permissions.
+
+Repository checkpoints are private, encrypted and excluded from download.
+Their compressed size limit is 512 MiB per session, transferred in 4 MiB
+parts. Allow disk space for the previous version, the next save, SQLite
+journals and archived sessions. Apply a storage quota before rollout.
+Regular sessions keep the smaller limit described below.
+
 ## Development tools and Docker Compose
 
 Set `AF_SANDBOX_DEV_TOOLS=1` for dedicated Debian 13 amd64 Daytona
@@ -174,7 +233,7 @@ member's credentials or existing worker login are imported.
 - Tasks have a 10-minute timeout. Fleet stores the input, exit status and last
   32 KiB of combined output. The UI shows the latest 20 tasks.
 - After each completed command, including a nonzero exit, Fleet atomically
-  replaces the last checkpoint with up to 32 MiB of compressed work and HOME
+  replaces the last checkpoint with up to 32 MiB by default of compressed work and HOME
   under `/tmp/fleet`. This includes Git metadata, CLI state and potentially
   sensitive files. Entries named node_modules and .cache are excluded,
   along with ~/.local/share/pnpm/store and ~/.npm/_cacache. Run the
