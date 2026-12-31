@@ -31,3 +31,11 @@ describe("doc pane docUrl", () => {
     expect(doc(v)).toEqual({ kind: "doc", docTitle: "t", docContent: "" });
   });
 });
+
+it("restores both new and saved sandbox tabs but rejects invalid IDs", () => {
+  for (const sandboxId of [null, "ba8aa330-b661-471e-9153-fe2fb370bffe"]) {
+    const content = { kind: "sandbox", sandboxId };
+    expect(validateStoredContent(content)).toEqual(content);
+  }
+  expect(validateStoredContent({ kind: "sandbox", sandboxId: "../bad" }).kind).toBe("terminal");
+});

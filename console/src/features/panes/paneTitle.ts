@@ -104,6 +104,7 @@ export function paneTitle(pane: Pane, session: Session | null, meta: PaneTitleMe
       return jaKind("sessions");
     case "fleetgraph":
       return jaKind("fleetgraph");
+    case "sandbox": return tI18n(c.sandboxId ? "sandbox.one" : "sandbox.new");
     case "home":
       return jaKind("home");
     case "memory":

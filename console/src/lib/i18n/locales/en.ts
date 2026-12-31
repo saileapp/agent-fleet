@@ -26,6 +26,7 @@ import { notifications } from "./en/notifications.ts";
 import { ops } from "./en/ops.ts";
 import { repos } from "./en/repos.ts";
 import { schedules } from "./en/schedules.ts";
+import { sandboxes } from "./en/sandboxes.ts";
 import { sessions } from "./en/sessions.ts";
 import { settings } from "./en/settings.ts";
 import { sharing } from "./en/sharing.ts";
@@ -42,6 +43,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...memory,
   ...assistant,
   ...aiassist,
+  ...sandboxes,
   ...sessions,
   ...mirror,
   ...chat,

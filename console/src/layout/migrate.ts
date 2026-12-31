@@ -168,6 +168,10 @@ function contentFromFlat(p: any): PaneContent {
         ? { kind: "browserAttach", attachmentId }
         : { kind: "terminal", chat: false };
     }
+    case "sandbox":
+      return p.sandboxId === null || (typeof p.sandboxId === "string" && /^[0-9a-f-]{36}$/.test(p.sandboxId))
+        ? { kind: "sandbox", sandboxId: p.sandboxId }
+        : { kind: "terminal", chat: false };
     case "sharedSession": {
       const sharedSessionId = str(p.sharedSessionId);
       return sharedSessionId && /^[A-Za-z0-9_-]{1,256}$/.test(sharedSessionId)

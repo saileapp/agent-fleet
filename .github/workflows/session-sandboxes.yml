@@ -7,6 +7,7 @@ on:
       - "sandbox/**"
       - "control-plane/internal/sandboxrelay/**"
       - "console/public/sandboxes.*"
+      - "console/src/features/sandboxes/**"
 permissions:
   contents: read
 jobs:
@@ -25,6 +26,20 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: node --check ../console/public/sandboxes.js
+  console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test -- --maxWorkers=1 src/layout/migrate.test.ts src/layout/ops.test.ts src/app/WsBarBrowserUnavailable.dom.test.tsx src/features/sandboxes/
   fleet:
     runs-on: ubuntu-latest
     timeout-minutes: 25

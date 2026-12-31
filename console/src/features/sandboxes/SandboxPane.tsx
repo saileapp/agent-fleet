@@ -1,0 +1,158 @@
+import { t, useT } from "../../lib/i18n/index.ts";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
+import { useLayoutStore } from "../../layout/store.ts";
+import { viewById } from "../../layout/ops.ts";
+import { ViewHead } from "../../ui/ViewHead.tsx";
+import { Button, IconButton } from "../../ui/Button.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { useConfirm } from "../../ui/ConfirmProvider.tsx";
+import { active, label, request, sandboxTarget, useSandboxes, type Session } from "./sessions.tsx";
+
+interface Task { input: string; output: string | null; exit: number | null; created: number }
+interface Detail extends Session { tasks: Task[] }
+interface Props { paneId: string; id: string | null; headerActions?: ReactNode }
+const errorText = (err: unknown) => err instanceof Error ? err.message : t("sandbox.failed");
+
+export function SandboxPane(props: Props) {
+  const tr = useT();
+  const scope = useTenantStore(identityScope);
+  const access = useSandboxes();
+  if (!access) return <div className="section-empty">{tr("sandbox.wait")}</div>;
+  return <SessionView key={JSON.stringify([scope, props.id])} {...props} access={access} />;
+}
+
+function SessionView({ paneId, id, headerActions, access }: Props & { access: NonNullable<ReturnType<typeof useSandboxes>> }) {
+  const { agents, scope, refresh, compute } = access;
+  const tr = useT();
+  const confirm = useConfirm();
+  const [session, setSession] = useState<Detail>();
+  const [agent, setAgent] = useState(agents[0]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [tick, setTick] = useState(0);
+  const history = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const retry = useRef<{ key: string; request: string } | null>(null);
+  const changed = access.sessions.find(s => s.id === id)?.changed;
+  const current = () => scope === identityScope(useTenantStore.getState());
+  useEffect(() => {
+    if (!id) return;
+    const controller = new AbortController();
+    let timer: number;
+    async function load() {
+      try {
+        const next = await request<Detail>({ action: "get", id }, controller.signal);
+        if (controller.signal.aborted) return;
+        setSession(next);
+        if (active(next)) timer = window.setTimeout(load, 1600);
+      } catch (e) { if (!controller.signal.aborted) setError(errorText(e)); }
+    }
+    void load();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [id, changed, tick]);
+  useEffect(() => {
+    if (history.current && follow.current) history.current.scrollTop = history.current.scrollHeight;
+  }, [session?.tasks.at(-1)?.created, session?.tasks.at(-1)?.exit, session?.tasks.at(-1)?.output]);
+
+  async function act(action: string) {
+    if (busy) return;
+    if (action === "discard" && !await confirm({ title: tr("sandbox.discard_title"), danger: true,
+      body: tr("sandbox.discard_hint"), confirmLabel: tr("sandbox.discard") })) return;
+    if (!current()) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (action === "export") {
+        const blob = await request<Blob>({ action, id });
+        if (!current()) return;
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "workspace.tar.gz";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+        return;
+      }
+      if (action === "run") {
+        const key = JSON.stringify([id, agent, input]);
+        if (retry.current?.key !== key) retry.current = { key, request: crypto.randomUUID() };
+        const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, input, request: retry.current.request });
+        if (!current()) return;
+        retry.current = null;
+        follow.current = true;
+        setInput("");
+        const store = useLayoutStore.getState();
+        const view = viewById(store.layout, paneId);
+        if (!id && view?.content.kind === "sandbox" && !view.content.sandboxId) {
+          store.setPaneTarget(paneId, sandboxTarget(result.id));
+        }
+      } else await request({ action, id });
+      if (current()) { refresh(); setTick(t => t + 1); }
+    } catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+
+  const canRun = !id || (session && ["ready", "sleeping"].includes(session.status) && agents.includes(session.agent));
+  const shell = (session?.agent ?? agent) === "shell";
+  const title = session?.title ?? (id ? tr("sandbox.loading") : tr("sandbox.new"));
+  const lost = session && ["interrupted", "save_failed"].includes(session.status);
+  return <div className="mirrorview sb-pane">
+    <ViewHead actions={headerActions}>
+      <Icon name={shell ? "terminal" : "hubot"} />
+      <span className="view-title" title={title}>{title}</span>
+    </ViewHead>
+    <div className="sb-toolbar">
+      {compute && <span>{tr("sandbox.compute", { provider: compute.provider, cpu: compute.cpu, ram: compute.memoryMib / 1024, disk: compute.diskMib / 1024 })}</span>}
+      {!id && <select aria-label={tr("sandbox.agent")} value={agent} disabled={busy} onChange={e => setAgent(e.target.value)}>
+        {agents.map(a => <option key={a} value={a}>{a === "shell" ? tr("sandbox.shell") : a}</option>)}
+      </select>}
+      {session && <>
+        <strong>{session.agent}</strong>
+        <span role="status">{active(session) && <Icon name="loading" spin />} {label(session)}</span>
+        <span>{tr("sandbox.checkpoint", { n: session.version })}</span>
+        <span className="sb-fill" />
+        {session.status === "ready" && <Button small variant="ghost" icon="debug-pause" disabled={busy} onClick={() => act("sleep")}>{tr("sandbox.sleep")}</Button>}
+        {["ready", "sleeping"].includes(session.status) && <Button small variant="ghost" icon="archive" disabled={busy} onClick={() => act("archive")}>{tr("sandbox.archive")}</Button>}
+        {session.status === "archived" && <Button small icon="history" disabled={busy} onClick={() => act("restore")}>{tr("sandbox.reopen")}</Button>}
+        {session.version > 0 && <IconButton disabled={busy} label={tr("sandbox.download")} icon="cloud-download" onClick={() => act("export")} />}
+      </>}
+    </div>
+    <div className="sb-history" ref={history} onScroll={({ currentTarget: el }) => {
+      follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 40;
+    }}>
+      {!id && <div className="sb-empty">
+        <Icon name="cloud" />
+        <strong>{shell ? tr("sandbox.prompt") : tr("sandbox.chat")}</strong>
+        <p>{tr("sandbox.info")}</p>
+        {shell && <Button small icon="terminal" onClick={() => setInput("pwd && git --version")}>{tr("sandbox.try")}</Button>}
+      </div>}
+      {session?.tasks.length === 20 && <small>{tr("sandbox.recent")}</small>}
+      {session?.tasks.map((task, i) => <div key={task.created + "-" + i}>
+        <div className="mirror-turn user"><strong className="mt-who">{tr("sandbox.you")}</strong><pre>{task.input}</pre></div>
+        <div className="mirror-turn">
+          <strong className="mt-who">{session.agent}</strong>
+          <pre>{task.output || (task.exit === null ? (i === session.tasks.length - 1 && active(session) ? tr("sandbox.working") : tr("sandbox.unknown")) : tr("sandbox.silent"))}</pre>
+          <small>{new Date(task.created).toLocaleString()}{task.exit !== null && " · " + tr("sandbox.exit", { n: task.exit })}</small>
+        </div>
+      </div>)}
+    </div>
+    {lost && <div className="sb-toolbar">{tr("sandbox.lost")}
+      {session.status === "save_failed" && <Button small disabled={busy} onClick={() => act("retry-save")}>{tr("sandbox.save")}</Button>}
+      <Button small variant="danger" disabled={busy} onClick={() => act("discard")}>{tr("sandbox.drop")}</Button>
+    </div>}
+    {error && <div className="sb-toolbar" role="alert">{error}
+      <Button small onClick={() => { setError(""); setTick(t => t + 1); refresh(); }}>{tr("sandbox.refresh")}</Button>
+    </div>}
+    {canRun && <form className="sb-composer" onSubmit={e => { e.preventDefault(); if (input.trim()) void act("run"); }}>
+      <textarea aria-label={shell ? tr("sandbox.command") : tr("sandbox.message")} maxLength={16000} rows={3} value={input} disabled={busy}
+        placeholder={shell ? tr("sandbox.enter") : tr("sandbox.send_message")} onChange={e => setInput(e.target.value)}
+        onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+          e.preventDefault(); e.currentTarget.form?.requestSubmit();
+        } }} />
+      <div><small>Ctrl / ⌘ + Enter</small>
+        <Button variant="primary" icon="send" type="submit" disabled={busy || !input.trim()}>{shell ? tr("sandbox.run") : tr("sandbox.send")}</Button>
+      </div>
+    </form>}
+  </div>;
+}

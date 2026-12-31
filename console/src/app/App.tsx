@@ -53,6 +53,7 @@ import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
 import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
 import { getTenant, getUser } from "../core/api/client.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
+import { SandboxRail, useSandboxLink } from "../features/sandboxes/sessions.tsx";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
 import { RailView } from "./RailView.tsx";
@@ -528,6 +529,7 @@ export function App() {
   useSessionNotifications(notificationSource === "unsupported" && popout !== "popout");
   // Tells the CP which session is on screen so a phone is not pushed for it (#4750 decision 2).
   usePushViewing(booted);
+  useSandboxLink(booted);
 
   // With no membership yet (not invited), land on a screen that says so rather than
   // opening the Console (docs/log/61 §61.10.2, P7-2). Invite-only is the default for a new
@@ -604,6 +606,7 @@ export function App() {
                 from where the member is looking — and rendered for a stopped workspace too
                 (the switcher works without the agent). */}
             <RailView id="sessions" active={railView} shown={railShown} scoped>
+              <SandboxRail />
               {workspaceRunning ? (
                 <>
                   <SoloSection>

@@ -2,31 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sandbox sessions · Agent Fleet</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Fleet Console</title>
   <link rel="stylesheet" href="./sandboxes.css">
-  <script type="module" src="./sandboxes.js"></script>
+  <script src="./sandboxes.js" defer></script>
 </head>
-<body>
-  <header><a href="./">Agent Fleet</a> / Sandbox sessions</header>
-  <main>
-    <aside>
-      <button id="new" class="primary">+ New session</button>
-      <nav aria-label="Sessions" id="sessions"></nav>
-    </aside>
-    <section>
-      <div class="line"><h1 id="title">New session</h1><span id="status"></span></div>
-      <p id="info">Choose a profile and send a task to start an isolated sandbox.</p>
-      <div id="actions" class="line"></div>
-      <p role="alert" id="error"></p>
-      <div id="history"></div>
-      <form>
-        <label id="picker">Profile <select id="agent" required></select></label>
-        <label for="input">Task</label>
-        <textarea id="input" placeholder="Describe your task" rows="4" maxlength="16000" required></textarea>
-        <div class="line"><small>Compute sleeps after 15 minutes idle.</small><button class="primary" id="send" disabled>Run task</button></div>
-      </form>
-    </section>
-  </main>
-</body>
+<body><a href="./?sandbox=new">Open Agent Fleet Console</a></body>
 </html>

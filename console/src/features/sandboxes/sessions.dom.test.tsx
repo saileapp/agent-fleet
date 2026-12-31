@@ -1,0 +1,97 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { setLocale } from "../../lib/i18n/index.ts";
+import { WsBar } from "../../app/WsBar.tsx";
+import { useTenantStore } from "../../core/store/tenant.ts";
+import { useWorkspaceStore } from "../../core/store/workspace.ts";
+import { useLayoutStore } from "../../layout/store.ts";
+import { activePane } from "../../layout/ops.ts";
+import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
+import { ToastProvider } from "../../ui/ToastProvider.tsx";
+import { SandboxPane } from "./SandboxPane.tsx";
+import { SandboxProvider, SandboxRail, useSandboxLink } from "./sessions.tsx";
+
+const id = "ba8aa330-b661-471e-9153-fe2fb370bffe";
+const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+let root: Root;
+let host: HTMLDivElement;
+
+function Shell() {
+  useSandboxLink(true);
+  const view = useLayoutStore(s => activePane(s.layout));
+  return <>
+    <WsBar />
+    <SandboxRail />
+    {view?.content.kind === "sandbox" && <SandboxPane paneId={view.id} id={view.content.sandboxId} />}
+  </>;
+}
+async function mount(enabled = true) {
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+  setLocale("en");
+  useTenantStore.setState({ tenant: "test", resolved: true, notProvisioned: false, showPicker: false });
+  useWorkspaceStore.setState({ state: "stopped" });
+  useLayoutStore.getState().initSinglePane({ kind: "home" }, null, null, "split");
+  let status = "";
+  const requests: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (!String(url).endsWith("api/sandbox-sessions")) return Response.json({});
+    if (!enabled) return new Response("", { status: 403 });
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    const session = { id, title: "Test task", agent: "shell", version: 1, status, changed: requests.length };
+    if (body.action === "list") return Response.json({ sessions: status ? [session] : [], agents: ["shell"] });
+    if (body.action === "get") return Response.json({ ...session,
+      tasks: [{ input: "pwd", output: "saved output", created: 1, exit: 0 }] });
+    status = body.action === "sleep" ? "sleeping" : "ready";
+    return Response.json({ id });
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root.render(<ToastProvider><ConfirmProvider><SandboxProvider>
+    <Shell />
+  </SandboxProvider></ConfirmProvider></ToastProvider>));
+  return requests;
+}
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  host?.remove();
+  vi.unstubAllGlobals();
+  g.IS_REACT_ACT_ENVIRONMENT = false;
+});
+
+const click = async (title: string) => {
+  const button = [...document.querySelectorAll("button")].find(el => el.textContent?.trim() === title);
+  expect(button, title).toBeTruthy();
+  await act(async () => button!.click());
+};
+
+it("launches a sandbox in a real layout tab and keeps its history after sleep without starting the worker", async () => {
+  const requests = await mount();
+  await act(async () => host.querySelector<HTMLButtonElement>(".ws-newsession")!.click());
+  await click("New sandbox session");
+  await click("Try a command");
+  await click("Run");
+  expect(requests.find(r => r.action === "run")).toMatchObject({ agent: "shell", input: "pwd && git --version" });
+  expect(activePane(useLayoutStore.getState().layout)?.content).toEqual({ kind: "sandbox", sandboxId: id });
+  expect(host.querySelector(".sb-row")?.textContent).toContain("Test task");
+  await click("Sleep");
+  expect(host.querySelector(".sb-toolbar")?.textContent).toContain("sleeping");
+  expect(host.querySelector(".sb-history")?.textContent).toContain("saved output");
+  expect(useWorkspaceStore.getState().state).toBe("stopped");
+});
+
+it("opens the legacy launcher link after boot and consumes it once", async () => {
+  history.replaceState({}, "", "/?sandbox=new&tenant=test");
+  await mount();
+  expect(host.querySelector(".sb-composer")).toBeTruthy();
+  expect(location.search).toBe("?tenant=test");
+});
+
+it("leaves the workspace launcher alone when access is denied", async () => {
+  await mount(false);
+  expect(host.textContent).not.toContain("Sandbox sessions");
+  expect(host.querySelector(".ws-newsession")).toBeTruthy();
+});

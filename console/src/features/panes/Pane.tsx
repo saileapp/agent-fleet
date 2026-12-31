@@ -19,6 +19,8 @@ import { isContextMenuKey, synthContextMenu } from "../project/contextMenuKey.ts
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { TerminalView } from "../terminal/TerminalView.tsx";
+import { SandboxPane } from "../sandboxes/SandboxPane.tsx";
+import { useSandboxes } from "../sandboxes/sessions.tsx";
 import { MirrorView } from "../mirror/MirrorView.tsx";
 import { agentOf } from "../../agents/registry.ts";
 import { FileView } from "../viewer/FileView.tsx";
@@ -362,6 +364,7 @@ function PopulatedPane({
   const needsYou = !!shownMeta && isWaiting(shownMeta);
   // Sessions with an unseen notification, for the tab dots below. One set for the whole
   // strip: the per-tab hook form would be a hook count that changes with the tab count.
+  const sandboxes = useSandboxes();
   const unreadSessions = useUnreadSessions();
   // Never expose the runtime session slug in the tab strip: sessions have a
   // user-facing title, and unloaded metadata should read as a neutral state
@@ -380,6 +383,11 @@ function PopulatedPane({
     return sessions.find((x) => x.studio === id) ?? null;
   };
   const tabLabel = (view: PaneView) => {
+    const content = view.content;
+    if (content.kind === "sandbox" && content.sandboxId) {
+      const record = sandboxes?.sessions.find(s => s.id === content.sandboxId);
+      if (record) return record.title + " · " + record.agent;
+    }
     const session = view.session ? sessionByName.get(view.session) ?? null : null;
     if (view.content.kind === "terminal" && view.session && !session) return tr("pane.no_session");
     const shared = view.content.kind === "sharedSession" ? sharedById.get(view.content.sharedSessionId) : undefined;
@@ -463,7 +471,7 @@ function PopulatedPane({
       unread: !!view.session && view.id !== cell.selectedViewId && unreadSessions.has(view.session),
     })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [views, cell.selectedViewId, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache],
+    [views, cell.selectedViewId, sandboxes, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache],
   );
   const onDragStart = (e: RDragEvent) => {
     e.dataTransfer.setData(DND, cell.id);
@@ -892,6 +900,9 @@ function PopulatedPane({
           active={single || active}
           headerActions={tabHeaderActions}
         />
+      )}
+      {pane.content.kind === "sandbox" && (
+        <SandboxPane paneId={pane.id} id={pane.content.sandboxId} headerActions={tabHeaderActions} />
       )}
       {pane.content.kind === "home" && <HomeView headerActions={tabHeaderActions} />}
       {pane.content.kind === "memoryEntry" && <MemoryEntryView paneId={pane.id} content={pane.content} headerActions={tabHeaderActions} />}

@@ -26,7 +26,9 @@ function setup(t) {
           else input = Buffer.from(data).toString();
         },
         async run({ argv }) {
+          if (argv[0] === "tail" && provider.tail) return provider.tail(argv);
           if (argv[0] === "sh") {
+            if (provider.wait) await provider.wait;
             calls.push([id,argv[5],input]);
             if (input === "disconnect") throw new Error("untrusted provider error");
             files += input;
@@ -210,4 +212,27 @@ test("broker grants are bound to both authenticated identifiers", async t => {
     assert.equal(download.headers.get("content-type"), "application/gzip");
     assert.equal(await download.text(), "checkpoint");
   }
+});
+
+test("only the owner can request a live tail and late samples never overwrite the result", async t => {
+  const f = setup(t);
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  f.provider.wait = gate.promise;
+  f.provider.tail = argv => {
+    assert.deepEqual(argv.slice(0, 3), ["tail", "-c", "32768"]);
+    reads++;
+    return { exit: 0, output: "progress" };
+  };
+  const id = f.run("done");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.throws(() => f.send({ action: "get", id }, "B"));
+  assert.equal(reads, 0);
+  assert.equal(f.get(id).tasks[0].exit, null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.get(id).tasks[0].output, "progress");
+  assert.equal(reads, 1);
+  gate.resolve();
+  await f.drain();
+  assert.equal(f.get(id).tasks[0].output, "done");
 });

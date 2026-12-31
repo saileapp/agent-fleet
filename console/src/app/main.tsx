@@ -1,6 +1,7 @@
 // Console entry (docs/log/22 rebuild). Loaded by index.html.
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { SandboxProvider } from "../features/sandboxes/sessions.tsx";
 import { App } from "./App.tsx";
 import { ToastProvider } from "../ui/ToastProvider.tsx";
 import { LaunchDeliveryRecovery } from "../features/repos/LaunchDeliveryRetry.tsx";
@@ -56,7 +57,7 @@ createRoot(document.getElementById("root")!).render(
       <LaunchDeliveryRecovery />
       <ConfirmProvider>
         <PaneHoverProvider>
-          <App />
+          <SandboxProvider><App /></SandboxProvider>
         </PaneHoverProvider>
       </ConfirmProvider>
     </ToastProvider>

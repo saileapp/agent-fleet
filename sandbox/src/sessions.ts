@@ -29,6 +29,7 @@ export class Sessions {
   private db: DatabaseSync;
   private provider: Provider;
   private now: () => number;
+  private tails = new Map<string, () => string>();
   private jobs = new Map<string, Promise<void>>();
 
   constructor(db: DatabaseSync, provider: Provider, now = Date.now) {
@@ -163,7 +164,25 @@ export class Sessions {
     this.update(s, "starting");
     const machine = await this.acquire(s);
     this.update(s, "running");
-    const result = await execute(machine, program, input, s.resume);
+    let result;
+    try {
+      result = await execute(machine, program, input, s.resume, read => {
+        let output = "";
+        let next = 0;
+        // Demand-driven and shared across viewing tabs. A late sample only
+        // mutates this task's closure, never a subsequent task or checkpoint.
+        this.tails.set(s.id, () => {
+          if (this.now() >= next) {
+            next = Infinity;
+            void read().then(text => { if (text) output = text; }, () => {})
+              .finally(() => { next = this.now() + 1200; });
+          }
+          return output;
+        });
+      });
+    } finally {
+      this.tails.delete(s.id);
+    }
     this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?")
       .run(result.output, result.exit, s.owner, request);
     if (result.exit === 0) s.pendingResume = true;
@@ -173,7 +192,10 @@ export class Sessions {
   dispatch(owner: string, programs: Programs, data: Record<string, unknown>) {
     const { action, id, agent, input, request } = data;
     const rows = this.all(owner);
-    if (action === "list") return { agents: Object.keys(programs), sessions: rows.map(summary) };
+    if (action === "list") return {
+      agents: Object.keys(programs), sessions: rows.map(summary),
+      ...(this.provider.resources && { compute: { provider: this.provider.name, ...this.provider.resources } }),
+    };
     let s = rows.find(item => item.id === id);
     if (action === "run") {
       requireThat(typeof request === "string" && /^[0-9a-f-]{36}$/.test(request), "Missing request ID");
@@ -214,6 +236,8 @@ export class Sessions {
     if (action === "get") {
       const tasks = this.db.prepare("SELECT input,output,exit,created FROM tasks WHERE session=? AND owner=? ORDER BY rowid DESC LIMIT 20")
         .all(s.id, owner).reverse();
+      const last = tasks.at(-1);
+      if (s.status === "running" && last?.exit === null) last.output = this.tails.get(s.id)?.() || null;
       return { ...summary(s), tasks };
     }
     if (action === "export") {

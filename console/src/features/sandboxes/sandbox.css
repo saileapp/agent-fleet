@@ -1,0 +1,22 @@
+.sb-options { display: grid; gap: 10px; padding: 16px; }
+.sb-options .ui-btn { padding: 12px; justify-content: flex-start; }
+.sb-row.ui-btn { display: flex; min-width: 0; width: 100%; text-align: left; gap: 7px; align-items: center; padding: 6px 8px; }
+.sb-row .sess-l1 { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-row small, .sb-pane small { color: var(--muted); font-size: 12px; }
+.sb-row[aria-current="true"] { color: var(--accent); }
+.sb-pane .view-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sb-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; padding: 5px 12px;
+  background: var(--panel); color: var(--muted); border-bottom: 1px solid var(--border); font-size: 12px; }
+.sb-toolbar strong, .sb-toolbar [role="status"] { color: var(--accent); }
+.sb-toolbar [role="status"] { display: inline-flex; align-items: center; gap: 4px; }
+.sb-toolbar select { padding: 4px 8px; background: var(--bg); border: 1px solid var(--border); color: var(--fg); border-radius: 4px; }
+.sb-fill { flex: 1; }
+.sb-history { flex: 1; min-height: 0; overflow: auto; }
+.sb-history pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; margin: 8px 0; }
+.sb-empty { max-width: 410px; margin: 0 auto; padding: 10% 20px 20px; text-align: center; }
+.sb-empty > .codicon { display: block; color: var(--accent); font-size: 30px; margin-bottom: 12px; }
+.sb-empty p { color: var(--muted); line-height: 1.55; }
+.sb-composer { margin: 10px 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); }
+.sb-composer:focus-within { border-color: var(--accent); }
+.sb-composer textarea { min-width: 0; width: 100%; color: var(--fg); font: inherit; background: transparent; border: none; resize: vertical; max-height: 32vh; }
+.sb-composer > div { display: flex; justify-content: space-between; align-items: center; }

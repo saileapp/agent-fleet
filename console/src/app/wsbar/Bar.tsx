@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore, wsBusy, wsPowerStops, wsStartBusy } from "../../core/store/workspace.ts";
+import { SandboxStart, useSandboxes } from "../../features/sandboxes/sessions.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Sparkline } from "../../ui/Sparkline.tsx";
@@ -160,6 +161,8 @@ export function WsBar() {
   const inFlight = wsBusy(wsState);
   const powerStops = wsPowerStops(wsState);
 
+  const sandboxes = useSandboxes();
+  const [chooseTarget, setChooseTarget] = useState(false);
   const { startQueued, onStart, onToggle, onRestart } = useWsPower(running, busy, powerStops);
   const { splitRightBtn, splitDownBtn, closeAllBtn } = useLayoutButtons(isMobile);
 
@@ -435,7 +438,7 @@ export function WsBar() {
       <Button
         variant="ghost"
         className="ws-split ws-newsession"
-        title={
+        title={sandboxes ? tr("sandbox.tip") :
           running
             ? tr("wsbar.start_here.running") + hintSuffix("session.new")
             : startQueued
@@ -443,11 +446,13 @@ export function WsBar() {
               : tr("wsbar.start_here.stopped")
         }
         aria-label={tr("wsbar.start_here")}
-        onClick={() => void onStart()}
+        onClick={() => sandboxes ? setChooseTarget(true) : void onStart()}
       >
         <Icon name={startQueued ? "loading" : "add"} spin={startQueued} />
         <span className="ws-lbl">{tr("wsbar.start_here")}</span>
       </Button>
+      {chooseTarget && sandboxes && <SandboxStart onClose={() => setChooseTarget(false)}
+        onWorkspace={() => void onStart()} />}
       {/* The pane buttons, as one icon-only group: "Start" is the bar's only labelled action.
           What opens a pane (Home, the sessions overview, the image studio) is on the activity
           bar, which is there whatever the bar's width. */}

@@ -30,6 +30,7 @@ import { notifications } from "./ja/notifications.ts";
 import { ops } from "./ja/ops.ts";
 import { repos } from "./ja/repos.ts";
 import { schedules } from "./ja/schedules.ts";
+import { sandboxes } from "./ja/sandboxes.ts";
 import { sessions } from "./ja/sessions.ts";
 import { settings } from "./ja/settings.ts";
 import { sharing } from "./ja/sharing.ts";
@@ -46,6 +47,7 @@ export const ja = {
   ...memory,
   ...assistant,
   ...aiassist,
+  ...sandboxes,
   ...sessions,
   ...mirror,
   ...chat,

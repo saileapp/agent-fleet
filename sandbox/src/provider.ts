@@ -25,6 +25,7 @@ export interface Machine {
 }
 export interface Provider {
   readonly name: string;
+  readonly resources?: { cpu: number; memoryMib: number; diskMib: number };
   create(lease: Lease): Promise<Machine>;
   // Return null only for a confirmed absence. A transient error must not
   // cause Fleet to start a second sandbox for the same session.

@@ -140,6 +140,7 @@ export function sameTarget(view: View, target: OpenTarget): boolean {
     // laying a duplicate beside it.
     case "fleetgraph": return c.kind === "fleetgraph";
     // One Home per workspace, like the overview: a second open focuses it.
+    case "sandbox": return c.kind === "sandbox" && c.sandboxId === t.sandboxId;
     case "home": return c.kind === "home";
     // The kind alone: a second open focuses the Memory view that exists. Which view shows is state
     // of the pane, so openMemoryView retargets it in place (features/memory/open.ts).

@@ -37,6 +37,7 @@ function machine(s: Sandbox, lease: Lease): Machine {
 
 export class DaytonaProvider implements Provider {
   readonly name = "daytona-v2";
+  readonly resources = { cpu: 1, memoryMib: 2048, diskMib: 10240 };
   private client: Client;
   private image: string | undefined;
 
@@ -50,8 +51,8 @@ export class DaytonaProvider implements Provider {
     const s = await this.client.create(this.image, {
       name: name(lease), idempotencyKey: lease.ticket,
       labels: { "fleet-ticket": lease.ticket },
-      resources: { cpu: 1, cpuMax: 1, memoryMib: 2048, memoryMaxMib: 2048,
-        diskMib: 10240, diskMaxMib: 10240 },
+      resources: { ...this.resources, cpuMax: this.resources.cpu, memoryMaxMib: this.resources.memoryMib,
+        diskMaxMib: this.resources.diskMib },
       lifecyclePolicy: { timeoutSeconds: Math.floor((lease.expires - Date.now()) / 1000),
         onTimeout: "delete", wakeOnRequest: false },
       waitSeconds: 0, createTimeoutSeconds: 120,

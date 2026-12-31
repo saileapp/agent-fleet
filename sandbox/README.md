@@ -4,7 +4,7 @@ Use one disposable machine per active session. Follow-up tasks can use the same
 working tree and running processes. Different sessions have separate machines,
 even for the same user. The existing Fleet workspace path is unchanged.
 
-The new Console page talks to `POST /api/sandbox-sessions`. Fleet resolves
+The Console talks to `POST /api/sandbox-sessions`. Fleet resolves
 the tenant and membership without creating a workspace. Only the selected
 member's grants apply. Fleet forwards requests over a private Unix socket
 to a single broker on the control-plane host. This process owns the Daytona
@@ -55,12 +55,19 @@ v2 client and the durable SQLite database. All task execution happens remotely.
    systemd `CPUQuota=50%`, `MemoryMax=768M` and `TasksMax=48`. Allow running
    jobs to finish on shutdown. Restart to reload grants. Start the control
    plane with the same socket setting.
-6. Open `/sandboxes.html` on the Console origin. Append `?tenant=<slug>`
-   for a specific tenant. Tasks create billable resources. Run
-   `echo hello > note && hostname`, wait for **ready**, select **Sleep now**
+6. In the Console, choose **Start → New sandbox session** or use the plus
+   beside **Sandbox sessions**. No workspace power-up is required. The old
+   `/sandboxes.html` bookmark forwards to `/?sandbox=new`. Tasks create
+   billable resources. Choose **Shell** and run
+   `echo hello > note && hostname`, wait for **ready**, select **Sleep**
    and wait for **sleeping**. Run `cat note && hostname` in the same session.
    Check that the file returned on fresh compute. Archive the session and
    confirm the machine was removed in Daytona.
+
+The session pane polls for the most recent 32 KiB of combined output while
+a task runs and shows the last 20 tasks. It does not provide an interactive
+terminal. Only explicitly configured agents are available. The workspace
+preview menu and subscription accounts still belong to the workspace.
 
 ## Agent image
 

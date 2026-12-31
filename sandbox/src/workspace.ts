@@ -44,7 +44,8 @@ export async function save(machine: Machine) {
   }
 }
 
-export async function execute(machine: Machine, program: Program, input: string, resume: boolean) {
+export async function execute(machine: Machine, program: Program, input: string, resume: boolean,
+  watch?: (read: () => Promise<string>) => void) {
   const file = "/tmp/input-" + randomUUID();
   const argv = resume && program.resume ? program.resume : program.start;
   await machine.put(file, Buffer.from(input));
@@ -56,6 +57,12 @@ export async function execute(machine: Machine, program: Program, input: string,
     '"$@" < "$in" > "$out" 2>&1', 'rc=$?',
     'tail -c 32768 "$out"', 'exit "$rc"',
   ].join("\n");
+  // A watcher only samples the bounded tail while the task is running.
+  // The command's own exit status and final output remain authoritative.
+  watch?.(async () => {
+    const part = await machine.run({ argv: ["tail", "-c", "32768", file + ".out"], seconds: 5 });
+    return part.exit === 0 ? part.output.slice(-32768) : "";
+  });
   const result = await machine.run({
     argv: ["sh", "-c", script, "task", file, ...argv],
     env: { ...program.env, HOME: home }, cwd: work, seconds: taskSeconds,
