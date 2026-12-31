@@ -1,5 +1,4 @@
-import { createPrivateKey, randomUUID, sign } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import type { Machine } from "./provider.ts";
 
 export interface Repository {
@@ -20,13 +19,17 @@ export function repositoryId(repo: Repository) {
   return JSON.stringify([repo.installation, repo.name, repo.access ?? "read"]);
 }
 
-export function githubApp(app: string, file: string, request = fetch): Authorize {
-  const info = lstatSync(file);
-  if (!/^\d+$/.test(app) || !info.isFile() || info.uid !== process.getuid?.() || info.mode & 0o077)
-    throw Error("Expected an app ID and a private GitHub App key");
-  const key = createPrivateKey(readFileSync(file));
-  if (key.asymmetricKeyType !== "rsa") throw Error("Expected an RSA app key");
+export type Signer = (payload: string) => Promise<Buffer>;
+
+export async function appJWT(app: string, sign: Signer) {
+  if (!/^[1-9]\d*$/.test(app)) throw Error("Invalid GitHub App ID");
   const encode = (data: object) => Buffer.from(JSON.stringify(data)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const payload = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iat: now - 60, exp: now + 300, iss: app });
+  return payload + "." + (await sign(payload)).toString("base64url");
+}
+
+export function githubApp(app: string, sign: Signer, request = fetch): Authorize {
   const api = (path: string, method: string, credential: string, body?: string) =>
     request("https://api.github.com" + path, {
       method, body, redirect: "error", signal: AbortSignal.timeout(15000),
@@ -36,9 +39,7 @@ export function githubApp(app: string, file: string, request = fetch): Authorize
 
   return async repo => {
     repositoryId(repo);
-    const now = Math.floor(Date.now() / 1000);
-    const payload = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iat: now - 60, exp: now + 300, iss: app });
-    const jwt = payload + "." + sign("RSA-SHA256", Buffer.from(payload), key).toString("base64url");
+    const jwt = await appJWT(app, sign);
     const contents = repo.access ?? "read";
     const response = await api("/app/installations/" + repo.installation + "/access_tokens", "POST", jwt,
       JSON.stringify({ repositories: [repo.name.split("/")[1]], permissions: { contents } }));

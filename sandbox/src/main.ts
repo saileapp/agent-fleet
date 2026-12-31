@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Daytona } from "@daytona/sdk";
 import { DaytonaProvider } from "./daytona.ts";
 import { codexDevice } from "./workspace.ts";
+import { googleSigner } from "./cloud-kms.ts";
 import { githubApp, repositoryId } from "./repository.ts";
 import { Sessions } from "./sessions.ts";
 import { server, type Grant } from "./server.ts";
@@ -31,7 +32,8 @@ for (const grant of grants) {
   for (const [name, program] of Object.entries(grant.programs)) {
     if (program.repository !== undefined) {
       repositoryId(program.repository);
-      authorize ??= githubApp(required("AF_SANDBOX_GITHUB_APP_ID"), join(dir, "github-app.pem"));
+      authorize ??= githubApp(required("AF_SANDBOX_GITHUB_APP_ID"), googleSigner(
+        required("AF_SANDBOX_GITHUB_KMS_VERSION"), required("AF_SANDBOX_GITHUB_WIF_PROVIDER")));
     }
     if (program.signIn !== undefined || program.repository) {
       const path = join(dir, "checkpoint.key");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,12 +19,9 @@ function directory(t) {
 test("installation tokens require one matching repository and only requested permissions", async t => {
   for (const name of ["https://github.com/a/b", "a/..", "-o/x", "a/b\n", "a/b/c"])
     assert.throws(() => repositoryId({ ...repo, name }));
-  const file = join(directory(t), "fixture.pem");
-  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  writeFileSync(file, privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   const requests = [];
   let result;
-  const issue = githubApp("123", file, async (url, options) => {
+  const issue = githubApp("123", async () => Buffer.from("test-signature"), async (url, options) => {
     requests.push({ url, ...options });
     return options.method === "POST" ? Response.json({ token: "example", ...result }) : new Response(null, { status: 204 });
   });

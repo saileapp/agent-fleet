@@ -90,10 +90,10 @@ using that profile, so keep existing profiles for unfinished work.
    **Contents** read access. Webhooks and user authorization are unnecessary.
    Set `AF_SANDBOX_GITHUB_APP_ID` on the broker. Use the installation's
    numeric ID in `members.json`. The app ID and installation ID differ.
-2. Store the app's RSA private key as `github-app.pem` next to
-   `members.json`. Use mode 0600 and the broker UID. Supply the same
-   private `checkpoint.key` required for signed-in profiles below. Never
-   put either key in a sandbox, Docker image, task or Git remote URL.
+2. Configure Google Cloud KMS signing as described below. Supply the same
+   private `checkpoint.key` required for signed-in profiles. Never put an
+   app private key, workload certificate key or checkpoint key in a
+   sandbox, Docker image, task or Git remote URL.
 3. Use an isolated Linux machine with Git, GNU tar, split, stat, gzip,
    a non-root user and HTTPS access to GitHub. Restart the idle broker.
    A fresh session clones the default branch, tracks all remote branches
@@ -126,6 +126,44 @@ Their compressed size limit is 512 MiB per session, transferred in 4 MiB
 parts. Allow disk space for the previous version, the next save, SQLite
 journals and archived sessions. Apply a storage quota before rollout.
 Regular sessions keep the smaller limit described below.
+
+### GitHub App signing on a non-Google host
+
+The broker requires remote signing for repository profiles. The previous
+local `github-app.pem` option is removed. Migrate before upgrading an
+installation that already uses it. Plain profiles need no Google account.
+
+1. On a trusted administrator machine, [import](https://cloud.google.com/kms/docs/importing-a-key)
+   a new GitHub App RSA key as an asymmetric signing key with
+   RSA PKCS#1 v1.5 and SHA-256. Match the algorithm to the key size.
+   Compare the KMS public key with the original public key. Pin the
+   exact version in `AF_SANDBOX_GITHUB_KMS_VERSION`, in the form
+   `projects/PROJECT/locations/global/keyRings/RING/cryptoKeys/KEY/cryptoKeyVersions/1`.
+   Delete temporary private copies after verification. Revoke obsolete
+   keys in the GitHub App settings when no other integration uses them.
+2. Configure a dedicated [X.509 workload identity pool](https://cloud.google.com/iam/docs/workload-identity-federation-with-x509-certificates)
+   with a trusted root signing the client certificate directly. Restrict
+   the provider to this workload. Set `AF_SANDBOX_GITHUB_WIF_PROVIDER` to
+   `projects/NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER`.
+   Grant the workload subject `roles/cloudkms.signer` on just this key.
+3. Provision `/run/user/<broker UID>/fleet-kms.json` on tmpfs, mode 0600,
+   owned by the broker. Use a JSON object with `cert` (PEM client leaf),
+   `key` (PEM client private key) and `publicKey` (PEM public key of the
+   GitHub App signing key). Keep the client credential out of backups,
+   disable swap or use encrypted swap and disable core dumps. Renew it
+   before expiry and after reboot or runtime directory removal. Replace
+   atomically. The broker reads the identity for each signature.
+4. Allow outbound HTTPS from the broker to `sts.mtls.googleapis.com`,
+   `cloudkms.googleapis.com` and `api.github.com`. Test a read-only
+   profile before enabling writes. A missing credential, bad signature
+   or denied request stops authorization without a local fallback.
+
+A compromised broker or stolen workload identity can request signatures
+as the app until access is removed. Restrict the app's installation and
+permissions, isolate the broker UID and monitor signing activity. Revoke
+a compromised workload's IAM binding and disable the affected KMS key
+version. Also revoke the app key on GitHub if needed. Existing installation
+tokens can remain valid until revoked or expired.
 
 ## Development tools and Docker Compose
 
