@@ -195,10 +195,19 @@ test("broker grants are bound to both authenticated identifiers", async t => {
   api.listen(0,"127.0.0.1");
   await once(api,"listening");
   t.after(() => api.close());
-  const send = tenant => fetch("http://127.0.0.1:" + api.address().port + "/dispatch", {
+  const send = (tenant, data = {action:"list",tenant:"t"}) => fetch("http://127.0.0.1:" + api.address().port + "/dispatch", {
     method:"POST", headers:{"x-fleet-tenant":tenant,"x-fleet-member":"m"},
-    body:JSON.stringify({action:"list",tenant:"t"}),
+    body:JSON.stringify(data),
   });
   assert.equal((await send("forged")).status,403);
   assert.deepEqual(await (await send("t")).json(), {agents:["example"],sessions:[]});
+  const { id } = await (await send("t", {
+    action: "run", agent: "example", input: "checkpoint", request: randomUUID(),
+  })).json();
+  await f.drain();
+  for (let i = 0; i < 2; i++) {
+    const download = await send("t", { action: "export", id });
+    assert.equal(download.headers.get("content-type"), "application/gzip");
+    assert.equal(await download.text(), "checkpoint");
+  }
 });

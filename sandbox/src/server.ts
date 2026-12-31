@@ -10,6 +10,7 @@ export interface Grant {
 
 // This socket has exactly one trusted caller, the Fleet control plane.
 export function server(sessions: Sessions, grants: Grant[]) {
+  let exporting = false;
   return createServer(async (req, res) => {
     const reply = (status: number, value: unknown) => {
       res.writeHead(status, { "Content-Type": "application/json" });
@@ -30,8 +31,14 @@ export function server(sessions: Sessions, grants: Grant[]) {
       }
       const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (!data || typeof data !== "object") return reply(400, { error: "Expected object" });
+      // SQLite materializes a whole checkpoint. A slow reader must not
+      // let repeated exports accumulate more copies in broker memory.
+      if (data.action === "export" && exporting) return reply(429, { error: "Another download is active" });
       const result = sessions.dispatch(JSON.stringify([tenant,member]), grant.programs, data);
       if (result instanceof Uint8Array) {
+        if (res.destroyed) return;
+        exporting = true;
+        res.once("close", () => { exporting = false; });
         res.writeHead(200, { "Content-Type": "application/gzip" });
         res.end(result);
       } else reply(200, result);

@@ -49,6 +49,13 @@ func TestSandboxRelayMembership(t *testing.T) {
 	if h.Get("X-Fleet-Tenant") != cfg.mgr.defaultTenantID || h.Get("Cookie") != "" || len(cfg.mgr.rts) != 0 {
 		t.Fatal("unexpected tenant, cookie or workspace")
 	}
+	preview := request()
+	preview.Header.Set("Sec-Fetch-Site", "same-site")
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, preview)
+	if w.Code != http.StatusForbidden || len(calls) != 0 {
+		t.Fatal("a sibling preview must not be able to run tasks")
+	}
 	cfg.mgr.authMode = "proxy"
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, request())

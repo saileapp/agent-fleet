@@ -27,6 +27,7 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
       key = request.headers["idempotency-key"];
       const input = JSON.parse(body);
       record = { ...input, id, status: "running", class:"linux", region_id:"test-region", port_map: [],
+        image: { id: "img_fixture", name: input.image },
         toolbox_proxy_url: base + "/toolbox",
         lifecycle_policy: { ...input.lifecycle_policy, timeout_at: new Date(lease.expires).toISOString() } };
       return reply({ ...record, status:"pending", access_token:"synthetic" }, 201);
@@ -56,13 +57,14 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
   t.after(() => {api.close();api.closeAllConnections();});
   process.env.DAYTONA_V2_API_URL = base;
   const sdk = new Daytona({apiKey:"offline-test",events:{enabled:false}});
-  const provider = new DaytonaProvider(sdk.v2, undefined);
+  const provider = new DaytonaProvider(sdk.v2, "fleet-test-image");
   delete process.env.DAYTONA_V2_API_URL;
   t.after(() => sdk.close());
   try {
     const machine = await provider.create(lease);
     assert.equal(key, lease.ticket);
     assert.equal(machine.id,id);
+    assert.equal(record.image.name, "fleet-test-image");
     assert.equal(record.lifecycle_policy.on_timeout,"delete");
     await machine.put("/tmp/task",Buffer.from("prompt"));
     assert.ok(upload.includes("prompt"));

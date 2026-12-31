@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"time"
@@ -24,10 +23,6 @@ func New(socket string) func(http.ResponseWriter, *http.Request, string, string)
 	return func(w http.ResponseWriter, r *http.Request, tenant, member string) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
-			http.Error(w, "expected JSON", http.StatusUnsupportedMediaType)
-			return
-		}
 		if tenant == "" || member == "" {
 			http.Error(w, "membership required", 403)
 			return

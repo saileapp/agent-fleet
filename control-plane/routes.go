@@ -514,9 +514,10 @@ func registerSessionRoutes(mux *http.ServeMux, cfg config) {
 	if socket := os.Getenv("AF_SANDBOX_SOCKET"); socket != "" {
 		dispatch := sandboxrelay.New(socket)
 		auth := memberAuth{cfg.mgr}
-		mux.HandleFunc("POST /api/sandbox-sessions", auth.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		handler := auth.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 			dispatch(w, r, mv.TenantID, mv.MembershipID)
-		}))
+		})
+		mux.HandleFunc("POST /api/sandbox-sessions", jsonSameOriginOnly(handler))
 	}
 	ws := newWorkspaceAPI(cfg.mgr, cfg.autostart)
 	proxy := newAgentProxyAPI(cfg.mgr)
