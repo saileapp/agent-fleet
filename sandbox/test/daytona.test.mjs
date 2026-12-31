@@ -76,6 +76,13 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
     assert.equal(deleted,false);
     await provider.destroy(lease);
     assert.ok(deleted);
+    deleted = false;
+    const defaultImage = new DaytonaProvider(sdk.v2, undefined);
+    const second = { ...lease, ticket: randomUUID(), id: undefined };
+    const fresh = await defaultImage.create(second);
+    assert.equal(record.image.name, undefined);
+    await defaultImage.destroy({ ...second, id: fresh.id });
+    assert.ok(deleted);
   } catch (e) {
     t.diagnostic(JSON.stringify(routes));
     throw e;

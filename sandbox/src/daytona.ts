@@ -38,9 +38,9 @@ function machine(s: Sandbox, lease: Lease): Machine {
 export class DaytonaProvider implements Provider {
   readonly name = "daytona-v2";
   private client: Client;
-  private image: string;
+  private image: string | undefined;
 
-  constructor(client: Client, image: string) {
+  constructor(client: Client, image: string | undefined) {
     this.client = client;
     this.image = image;
   }

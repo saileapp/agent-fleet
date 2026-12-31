@@ -48,6 +48,8 @@ v2 client and the durable SQLite database. All task execution happens remotely.
    read and delete access, spending limits and a trusted Linux image with a
    non-root user, writable /tmp, sh, GNU tar, gzip, coreutils and any agent
    CLIs. Leave /tmp/fleet absent. No Docker daemon is provisioned.
+   For a shell smoke test, `AF_SANDBOX_IMAGE=default` asks Daytona to use
+   its default Linux image. Use a pinned agent image for actual CLI work.
 5. Start one broker with `node --max-old-space-size=192 src/main.ts` from
    this directory. Bound the whole service separately, for example with
    systemd `CPUQuota=50%`, `MemoryMax=768M` and `TasksMax=48`. Allow running

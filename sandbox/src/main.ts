@@ -29,7 +29,8 @@ for (const grant of grants) {
 }
 
 const client = new Daytona({ apiKey: required("DAYTONA_API_KEY"), events: { enabled: false } });
-const provider = new DaytonaProvider(client.v2, required("AF_SANDBOX_IMAGE"));
+const image = required("AF_SANDBOX_IMAGE");
+const provider = new DaytonaProvider(client.v2, image === "default" ? undefined : image);
 const db = new DatabaseSync(join(dir, "sessions.sqlite"));
 // Acquire the process lock before replacing a socket left by a crash.
 db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
