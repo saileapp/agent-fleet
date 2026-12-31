@@ -32,8 +32,22 @@ function fixture(t, commands = {}) {
 test("a cold restore preserves files and CLI home, excludes caches and passes literal stdin", async t => {
   const first = fixture(t);
   const program = {
-    start: ["sh", "-ec", 'cat > note && cp note "$HOME/state" && mkdir node_modules .cache'],
-    resume: ["sh", "-ec", 'test ! -e node_modules && test ! -e .cache && cat note "$HOME/state"'],
+    start: ["sh", "-ec", `
+      cat > note
+      cp note "$HOME/state"
+      mkdir node_modules .cache
+      mkdir -p "$HOME/.local/share/pnpm/store" "$HOME/.npm/_cacache" home/.npm/_cacache
+      touch "$HOME/.npmrc"
+    `],
+    resume: ["sh", "-ec", `
+      test ! -e node_modules
+      test ! -e .cache
+      test ! -e "$HOME/.local/share/pnpm/store"
+      test ! -e "$HOME/.npm/_cacache"
+      test -f "$HOME/.npmrc"
+      test -d home/.npm/_cacache
+      cat note "$HOME/state"
+    `],
   };
   const input = "literal $(echo shell) ' &\n";
   await restore(first);

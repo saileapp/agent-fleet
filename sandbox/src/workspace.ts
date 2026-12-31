@@ -75,7 +75,11 @@ export async function save(machine: Machine, privateSession = false) {
   const path = "/tmp/checkpoint-" + randomUUID();
   try {
     await checked(machine, ["tar", "-C", root, "-czf", path,
-      "--exclude=node_modules", "--exclude=.cache", "work", "home"]);
+      "--exclude=node_modules", "--exclude=.cache",
+      // Package stores can dwarf the checkpoint. Keep CLI config and
+      // credentials, and only omit disposable caches in the user's HOME.
+      "--anchored", "--exclude=home/.local/share/pnpm/store",
+      "--exclude=home/.npm/_cacache", "work", "home"]);
     const data = await machine.get(path, maxBytes);
     if (!data.length || data.length > maxBytes) throw new Error("Checkpoint size invalid");
     return data;

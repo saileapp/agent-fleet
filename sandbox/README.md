@@ -72,8 +72,8 @@ terminal. Only explicitly configured agents are available. Workspace previews an
 
 Set `AF_SANDBOX_DEV_TOOLS=1` for dedicated Debian 13 amd64 Daytona
 machines with 2 CPUs, 4 GiB RAM and 20 GiB disk. New machines install
-the pinned Node 26, pnpm, Docker Engine, Buildx and Compose versions
-from `src/dev-tools.sh`. This requires outbound package access and
+pinned versions of Node 26, pnpm, Supabase CLI, Docker Engine, Buildx
+and Compose from `src/dev-tools.sh`. This requires outbound package access and
 root setup inside the sandbox before any workspace restore. Never
 run that script on a control-plane host. It starts a private Docker
 daemon inside the sandbox. There is no external Docker socket.
@@ -87,6 +87,13 @@ root. Put the Compose file there and inspect it before granting access.
 Agent text never triggers either operation. The CLI's workspace-write
 policy remains enabled. Docker containers, volumes and images are
 ephemeral. Recreate services after sleep. Use disposable development data.
+
+For a project with its own startup sequence, use a **Shell** session
+and run its documented setup and build scripts there. **Start services**
+only runs Compose. It won't generate an environment file, launch a
+separate Supabase stack or build a prerequisite image outside Compose.
+Keep services in the same session. Use local test data and avoid printing
+credentials in task output, including the output of `supabase start`.
 
 ### Updates
 
@@ -169,7 +176,9 @@ member's credentials or existing worker login are imported.
 - After each completed command, including a nonzero exit, Fleet atomically
   replaces the last checkpoint with up to 32 MiB of compressed work and HOME
   under `/tmp/fleet`. This includes Git metadata, CLI state and potentially
-  sensitive files. Entries named node_modules and .cache are excluded.
+  sensitive files. Entries named node_modules and .cache are excluded,
+  along with ~/.local/share/pnpm/store and ~/.npm/_cacache. Run the
+  lockfile install again after a cold restore.
   Extract downloaded checkpoints only in isolation. The broker never unpacks
   them. Background changes after a checkpoint and live processes are temporary.
 - Idle cleanup runs every 30 seconds and releases ready machines after 15

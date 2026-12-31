@@ -32,6 +32,15 @@ fi
 npm install --global --prefix /usr/local --no-audit --no-fund --ignore-scripts pnpm@12.21.0
 node -v
 pnpm -v
+# Install the upstream binary inside the machine, outside any checkpoint.
+supabase_version=2.122.1
+cd /root
+curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 50 \
+  "https://github.com/supabase/cli/releases/download/v$supabase_version/supabase_linux_amd64.tar.gz" -o supabase.tar.gz
+echo '3e54b98e5ead7be0a3b0753526833d4cc9a55304e4d57da0d72f1efc342738ea  supabase.tar.gz' | sha256sum -c -
+tar -xzf supabase.tar.gz --no-same-owner -C /usr/local/bin supabase
+rm -f supabase.tar.gz
+supabase --version
 docker compose version
 docker buildx version
 # The single trusted user can administer Docker inside this disposable

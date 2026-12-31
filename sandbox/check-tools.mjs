@@ -27,6 +27,7 @@ const report = (name, pin, latest) => {
   console.log(name, pin, pin === latest ? "current" : "available " + latest);
 };
 const packages = {
+  supabase: pick(setup, /supabase_version=([\d.]+)/),
   pnpm,
   "@openai/codex": codex,
   "@anthropic-ai/claude-code": pick(dockerfile, /claude-code@([\d.]+)/),
