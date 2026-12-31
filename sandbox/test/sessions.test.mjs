@@ -8,7 +8,7 @@ import { server } from "../src/server.ts";
 
 const programs = { example: { start: ["first"], resume: ["resume"] } };
 
-function setup(t) {
+function setup(t, checkpointKey) {
   let time = 1_000_000;
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -27,6 +27,7 @@ function setup(t) {
         },
         async run({ argv }) {
           if (argv[0] === "tail" && provider.tail) return provider.tail(argv);
+          if (argv[3] === "setup") return { exit: provider.failSetup ? 1 : 0, output: "" };
           if (argv[0] === "sh") {
             if (provider.wait) await provider.wait;
             calls.push([id,argv[5],input]);
@@ -52,7 +53,7 @@ function setup(t) {
       boxes.delete(lease.ticket);
     },
   };
-  const open = () => new Sessions(db, provider, () => time);
+  const open = () => new Sessions(db, provider, () => time, checkpointKey);
   let sessions = open();
   const send = (body, owner = "A") => sessions.dispatch(owner, programs, body);
   const run = (input, id, request = randomUUID()) => send({ action: "run", input, id, agent: "example", request }).id;
@@ -62,7 +63,7 @@ function setup(t) {
     sessions.sweep();
     await sessions.drain();
   };
-  return { provider, sessions, send, get, calls, boxes, run, tick, db,
+  return { provider, get sessions() { return sessions; }, send, get, calls, boxes, run, tick, db,
     restart() { sessions = open(); }, drain: () => sessions.drain() };
 }
 
@@ -235,4 +236,81 @@ test("only the owner can request a live tail and late samples never overwrite th
   gate.resolve();
   await f.drain();
   assert.equal(f.get(id).tasks[0].output, "done");
+});
+
+test("device profiles require a key and protect checkpoints even after a profile change", async t => {
+  const profiles = { example: { ...programs.example, signIn: "codex-device" } };
+  const task = { action: "run", agent: "example", input: "synthetic-private-home", request: randomUUID() };
+  const missing = setup(t);
+  assert.throws(() => missing.sessions.dispatch("A", profiles, task), /key unavailable/);
+  assert.equal(missing.boxes.size, 0);
+  const f = setup(t, Buffer.alloc(32, 9));
+  const send = data => f.sessions.dispatch("A", profiles, data);
+  const { id } = send(task);
+  await f.drain();
+  assert.deepEqual(send({action:"list"}).deviceLogin, ["example"]);
+  assert.equal(f.get(id).privateCheckpoint, true);
+  const blob = f.db.prepare("SELECT archive FROM checkpoints WHERE session=?").get(id).archive;
+  assert.equal(Buffer.from(blob).includes(Buffer.from(task.input)), false);
+  assert.throws(() => f.send({action:"export",id}), /cannot be downloaded/);
+  assert.throws(() => f.run("ordinary", id), /Profile changed/);
+  send({ action: "sleep", id });
+  await f.drain();
+  f.restart();
+  send({ ...task, id, request: randomUUID(), input: "again" });
+  await f.drain();
+  assert.equal(f.get(id).tasks.at(-1).output, task.input + "again");
+  assert.equal(f.calls.at(-1)[1], "resume");
+  send({ action: "archive", id });
+  await f.drain();
+  assert.throws(() => send({action:"export",id}), /cannot be downloaded/);
+});
+
+test("a machine that fails setup never receives a private checkpoint", async t => {
+  const f = setup(t, Buffer.alloc(32, 7));
+  const profiles = { example: { ...programs.example, signIn: "codex-device" } };
+  const run = id => f.sessions.dispatch("A", profiles, {
+    action: "run", agent: "example", input: "test", request: randomUUID(), id,
+  });
+  const { id } = run();
+  await f.drain();
+  f.send({ action: "sleep", id });
+  await f.drain();
+  f.provider.failSetup = true;
+  const create = f.provider.create;
+  let uploaded = false;
+  f.provider.create = async lease => {
+    assert.equal(lease.unprivileged, true);
+    const machine = await create(lease);
+    machine.put = async () => { uploaded = true; };
+    return machine;
+  };
+  run(id);
+  await f.drain();
+  assert.equal(uploaded, false);
+  assert.equal(f.get(id).version, 1);
+  assert.equal(f.get(id).status, "cleanup_pending");
+  await f.tick(1);
+  assert.equal(f.boxes.size, 0);
+});
+
+test("Compose requires explicit owner confirmation and leaves the agent resume state intact", async t => {
+  const f = setup(t, Buffer.alloc(32, 7));
+  const profiles = { example: { ...programs.example, signIn: "codex-device" } };
+  const send = data => f.sessions.dispatch("A", profiles, data);
+  const { id } = send({ action:"run", agent:"example", request: randomUUID(), input:"docker compose down" });
+  await f.drain();
+  assert.equal(f.calls[0][1], "first");
+  const up = {action:"compose-up", id, request:randomUUID(), confirm:true};
+  assert.throws(() => send(up));
+  f.provider.compose = true;
+  assert.throws(() => send({...up, confirm:false}));
+  assert.throws(() => f.sessions.dispatch("B", profiles, up));
+  send(up);
+  await f.drain();
+  assert.deepEqual(f.calls[1].slice(1), ["docker", ""]);
+  assert.equal(f.get(id).tasks.at(-1).input, "docker compose up -d --wait");
+  send({action:"run", id, request:randomUUID(), input:"next"});
+  await f.drain();
+  assert.equal(f.calls[2][1], "resume");
 });

@@ -47,7 +47,7 @@ v2 client and the durable SQLite database. All task execution happens remotely.
    and `AF_SANDBOX_IMAGE`. Use a dedicated v2 project with sandbox create,
    read and delete access, spending limits and a trusted Linux image with a
    non-root user, writable /tmp, sh, GNU tar, gzip, coreutils and any agent
-   CLIs. Leave /tmp/fleet absent. No Docker daemon is provisioned.
+   CLIs. Leave /tmp/fleet absent. Docker support is opt-in.
    For a shell smoke test, `AF_SANDBOX_IMAGE=default` asks Daytona to use
    its default Linux image. Use a pinned agent image for actual CLI work.
 5. Start one broker with `node --max-old-space-size=192 src/main.ts` from
@@ -66,8 +66,41 @@ v2 client and the durable SQLite database. All task execution happens remotely.
 
 The session pane polls for the most recent 32 KiB of combined output while
 a task runs and shows the last 20 tasks. It does not provide an interactive
-terminal. Only explicitly configured agents are available. The workspace
-preview menu and subscription accounts still belong to the workspace.
+terminal. Only explicitly configured agents are available. Workspace previews and existing workspace logins are separate.
+
+## Development tools and Docker Compose
+
+Set `AF_SANDBOX_DEV_TOOLS=1` for dedicated Debian 13 amd64 Daytona
+machines with 2 CPUs, 4 GiB RAM and 20 GiB disk. New machines install
+the pinned Node 26, pnpm, Docker Engine, Buildx and Compose versions
+from `src/dev-tools.sh`. This requires outbound package access and
+root setup inside the sandbox before any workspace restore. Never
+run that script on a control-plane host. It starts a private Docker
+daemon inside the sandbox. There is no external Docker socket.
+
+Only enable this for trusted members. Docker access is effectively
+administrative access to the disposable machine, including its files
+and login. In a Shell session use `docker compose` directly. In a Codex
+session use **Start services** or **Stop services** to explicitly approve
+`docker compose up -d --wait` or `docker compose down` in the workspace
+root. Put the Compose file there and inspect it before granting access.
+Agent text never triggers either operation. The CLI's workspace-write
+policy remains enabled. Docker containers, volumes and images are
+ephemeral. Recreate services after sleep. Use disposable development data.
+
+### Updates
+
+Run `npm run tools:outdated` in `sandbox/` to compare the pins with
+published versions. The session sandbox CI workflow reports this on
+branch pushes too. Version lookups are advisory. A pin mismatch between
+the image and the bootstrap script fails the check. Review Antigravity
+with its pinned Paperclip source digest. Use `npm outdated` for ordinary
+npm dependencies, update the lockfile, and review updates in a PR.
+Keep Node on major 26 and match pnpm to the application. Verify new
+checksums before changing pins, run the broker and Console tests, and
+test Compose and cold restore in a disposable sandbox. Rebuild pinned
+images separately. Redeploy the broker after jobs finish. Existing
+machines retain installed tools until they are released.
 
 ## Agent image
 
@@ -85,21 +118,46 @@ above. Use a fresh session to check `id -u`, `codex --version`,
 `claude --version` and `agy --version`. Verify that the UID is nonzero and
 repeat the sleep and restore test before configuring any model credentials.
 
-For a CLI profile replace the shell entry with, for example,
+## Codex with ChatGPT
+
+For a trusted test user, add this entry alongside `shell` in that
+membership's `programs` object.
 
 ```json
-"codex": {
-  "start": ["codex", "exec", "--skip-git-repo-check", "-"],
-  "resume": ["codex", "exec", "resume", "--last", "--skip-git-repo-check", "-"]
-}
+"Codex": { "signIn": "codex-device" }
 ```
 
-Use an image with a compatible CLI and configure its authentication separately.
-Programs accept stdin and optional per-profile `env`. Treat every program and
-its environment as fully accessible to the member and their tasks. Use only
-dedicated, scoped test credentials. Never supply provider administration keys
-or shared credentials to a program. No existing subscription, repo checkout,
-preview URL, MCP session or worker is imported. Start with a small test repo.
+Create a random 32-byte binary file named `checkpoint.key` beside
+`members.json`, owned by the broker, mode 0600. Generate it once. Keep
+it out of the repository and back it up separately from the database.
+Replacing or losing the key makes existing private checkpoints unreadable.
+
+Choose either of these setups before restarting the broker.
+
+- With the pinned image above, keep `AF_SANDBOX_CODEX_BOOTSTRAP` unset.
+  The non-root user must be able to create `/var/tmp/fleet`.
+- For Daytona's standard amd64 Linux image, set `AF_SANDBOX_IMAGE=default`
+  and `AF_SANDBOX_CODEX_BOOTSTRAP=1`. Only the Codex session uses
+  the non-root `nobody` user on this image. On a cold start, the broker
+  downloads the pinned Linux CLI inside the sandbox, verifies the archive
+  against its SHA-512 digest and checks the CLI version before restoring
+  the session. This requires access to the npm registry. The tools stay
+  outside the checkpoint. Warm tasks reuse them.
+
+Choose **Codex** in a new sandbox session. On the first prompt the
+[official CLI](https://developers.openai.com/codex/auth/) starts device
+sign-in. Enable device code login in ChatGPT security settings first.
+Complete the request you initiated in your browser. Never send a code,
+token or password as a task. The original prompt runs after sign-in.
+Subsequent successful turns use the CLI's native resume command.
+
+Each session signs in independently. Fleet encrypts its checkpoint,
+including the CLI home, with AES-256-GCM. The checkpoint remains after
+sleep and archive. Neither action signs you out. Checkpoint downloads
+are blocked for this profile. Task prompts, titles and results are still
+ordinary broker records. Model access is available to that sandbox,
+so run only trusted tasks and use a trusted sandbox provider. No other
+member's credentials or existing worker login are imported.
 
 ## Durability and limits
 
@@ -116,7 +174,7 @@ preview URL, MCP session or worker is imported. Start with a small test repo.
   them. Background changes after a checkpoint and live processes are temporary.
 - Idle cleanup runs every 30 seconds and releases ready machines after 15
   minutes. Archive also releases compute. Reopening restores on the next task.
-  Daytona machines request 1 CPU, 2 GiB RAM, 10 GiB disk and deletion after
+  Default Daytona machines request 1 CPU, 2 GiB RAM, 10 GiB disk and deletion after
   one hour. Fleet rotates before a task if too little time remains.
 - A failed save keeps the previous checkpoint. Retry saving before the
   provider deadline or discard unsaved work. An interrupted task may have

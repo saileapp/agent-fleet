@@ -26,7 +26,7 @@ function Shell() {
     {view?.content.kind === "sandbox" && <SandboxPane paneId={view.id} id={view.content.sandboxId} />}
   </>;
 }
-async function mount(enabled = true) {
+async function mount(enabled = true, device = false) {
   g.IS_REACT_ACT_ENVIRONMENT = true;
   setLocale("en");
   useTenantStore.setState({ tenant: "test", resolved: true, notProvisioned: false, showPicker: false });
@@ -39,8 +39,8 @@ async function mount(enabled = true) {
     if (!enabled) return new Response("", { status: 403 });
     const body = JSON.parse(String(init.body));
     requests.push(body);
-    const session = { id, title: "Test task", agent: "shell", version: 1, status, changed: requests.length };
-    if (body.action === "list") return Response.json({ sessions: status ? [session] : [], agents: ["shell"] });
+    const session = { id, title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
+    if (body.action === "list") return Response.json({ sessions: status ? [session] : [], agents: device ? ["Codex"] : ["shell"], compose: device, deviceLogin: device ? ["Codex"] : [] });
     if (body.action === "get") return Response.json({ ...session,
       tasks: [{ input: "pwd", output: "saved output", created: 1, exit: 0 }] });
     status = body.action === "sleep" ? "sleeping" : "ready";
@@ -94,4 +94,22 @@ it("leaves the workspace launcher alone when access is denied", async () => {
   await mount(false);
   expect(host.textContent).not.toContain("Sandbox sessions");
   expect(host.querySelector(".ws-newsession")).toBeTruthy();
+});
+
+it("explains device login before starting and hides private checkpoint downloads", async () => {
+  history.replaceState({}, "", "/?sandbox=new");
+  const requests = await mount(true, true);
+  expect(host.textContent).toContain("ChatGPT device sign-in");
+  const input = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "hello");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Send");
+  expect(host.textContent).toContain("Checkpoint 1");
+  expect(host.querySelector('[aria-label="Download checkpoint"]')).toBeNull();
+  await click("Start services");
+  expect(requests.some(r => r.action === "compose-up")).toBe(false);
+  await click("Run Compose");
+  expect(requests.find(r => r.action === "compose-up")).toMatchObject({ id, confirm: true });
 });

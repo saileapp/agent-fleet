@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { Daytona } from "@daytona/sdk";
 import type { Sandbox } from "@daytona/sdk/v2";
 import type { Lease, Machine, Provider } from "./provider.ts";
@@ -13,7 +14,7 @@ function owned(s: Sandbox, lease: Lease) {
   }
 }
 
-function machine(s: Sandbox, lease: Lease): Machine {
+function machine(s: Sandbox, lease: Lease, setup?: string): Machine {
   owned(s, lease);
   const expires = Date.parse(s.lifecyclePolicy?.timeoutAt ?? "");
   if (s.state !== "started" || s.lifecyclePolicy?.onTimeout !== "delete" ||
@@ -22,9 +23,16 @@ function machine(s: Sandbox, lease: Lease): Machine {
   }
   return {
     id: s.id, expires,
+    ...(setup && { async prepare() {
+      const user = lease.unprivileged ? (s.user || "nobody") : (s.user || "root");
+      const result = await s.exec({ argv: ["sh", "-c", setup, "fleet-setup", user] }, {
+        user: "root", cwd: "/tmp", executionTimeoutSeconds: 210, timeoutSeconds: 225,
+      });
+      if (result.exitCode !== 0) throw new Error("Development tools setup failed");
+    } }),
     async run({ argv, seconds, cwd, env }) {
       const result = await s.exec({ argv }, {
-        cwd, env, executionTimeoutSeconds: seconds, timeoutSeconds: seconds + 15,
+        cwd: cwd ?? (lease.unprivileged ? "/tmp" : undefined), env, executionTimeoutSeconds: seconds, timeoutSeconds: seconds + 15,
       });
       return { exit: result.exitCode ?? 1, output: result.stdout + result.stderr };
     },
@@ -37,11 +45,16 @@ function machine(s: Sandbox, lease: Lease): Machine {
 
 export class DaytonaProvider implements Provider {
   readonly name = "daytona-v2";
-  readonly resources = { cpu: 1, memoryMib: 2048, diskMib: 10240 };
+  readonly resources;
+  readonly compose: boolean;
+  private setup?: string;
   private client: Client;
   private image: string | undefined;
 
-  constructor(client: Client, image: string | undefined) {
+  constructor(client: Client, image: string | undefined, devTools = false) {
+    this.compose = devTools;
+    this.resources = devTools ? { cpu: 2, memoryMib: 4096, diskMib: 20480 } : { cpu: 1, memoryMib: 2048, diskMib: 10240 };
+    if (devTools) this.setup = readFileSync(new URL("./dev-tools.sh", import.meta.url), "utf8");
     this.client = client;
     this.image = image;
   }
@@ -49,6 +62,9 @@ export class DaytonaProvider implements Provider {
   async create(lease: Lease) {
     const deadline = Date.now() + 120_000;
     const s = await this.client.create(this.image, {
+      // The standard Linux image defaults to root. A custom image
+      // supplies its own non-root user, verified before private restore.
+      ...(lease.unprivileged && !this.image && { user: "nobody" }),
       name: name(lease), idempotencyKey: lease.ticket,
       labels: { "fleet-ticket": lease.ticket },
       resources: { ...this.resources, cpuMax: this.resources.cpu, memoryMaxMib: this.resources.memoryMib,
@@ -63,7 +79,7 @@ export class DaytonaProvider implements Provider {
     // Detail reads carrying labels and expiry can lag the batch wait endpoint.
     do {
       await s.refreshData();
-      if (s.state === "started") return machine(s, lease);
+      if (s.state === "started") return machine(s, lease, this.setup);
       await delay(500);
     } while (Date.now() < deadline);
     throw new Error("Startup timed out");

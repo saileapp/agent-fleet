@@ -1,6 +1,12 @@
 import type { sandboxes as jaSandboxes } from "../ja/sandboxes.ts";
 
 export const sandboxes: Record<keyof typeof jaSandboxes, string> = {
+  "sandbox.device_login": "Your first message starts ChatGPT device sign-in. Only approve a code you requested. Fleet saves the login in this session’s encrypted checkpoint, including while archived. Downloads are disabled.",
+  "sandbox.device_help": "Use the code below only on the official OpenAI device sign-in page. Never paste it in a message.",
+  "sandbox.start_services": "Start services",
+  "sandbox.stop_services": "Stop services",
+  "sandbox.compose_warning": "Run Docker Compose in the workspace root? Only use trusted projects. Compose can access files and credentials in this sandbox. Containers and volumes are lost on sleep.",
+  "sandbox.confirm": "Run Compose",
   "sandbox.new": "New sandbox session",
   "sandbox.one": "Sandbox session",
   "sandbox.launch": "Start a session",

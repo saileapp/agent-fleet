@@ -1,4 +1,10 @@
 export const sandboxes = {
+  "sandbox.device_login": "最初のメッセージで ChatGPT のデバイス認証が始まります。自分が要求したコードだけを承認してください。ログイン情報はアーカイブ後もこのセッションの暗号化されたチェックポイントに保存されます。ダウンロードはできません。",
+  "sandbox.device_help": "下のコードは OpenAI 公式のデバイス認証ページでのみ使用し、メッセージには貼り付けないでください。",
+  "sandbox.start_services": "サービスを起動",
+  "sandbox.stop_services": "サービスを停止",
+  "sandbox.compose_warning": "ワークスペースのルートで Docker Compose を実行しますか？信頼できるプロジェクトでのみ使用してください。Compose はサンドボックス内のファイルや認証情報にアクセスできます。スリープ時にコンテナとボリュームは失われます。",
+  "sandbox.confirm": "Compose を実行",
   "sandbox.new": "新しいサンドボックスセッション",
   "sandbox.one": "サンドボックスセッション",
   "sandbox.launch": "セッションを開始",

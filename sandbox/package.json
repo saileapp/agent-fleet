@@ -4,6 +4,7 @@
   "type": "module",
   "engines": { "node": ">=24.12" },
   "scripts": {
+    "tools:outdated": "node check-tools.mjs",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
     "start": "node src/main.ts"

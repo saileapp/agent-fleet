@@ -15,6 +15,7 @@ export interface Session {
   title: string;
   agent: string;
   version: number;
+  privateCheckpoint?: boolean;
   changed: number;
   status: "starting" | "running" | "saving" | "ready" | "releasing" | "sleeping" | "archived"
     | "interrupted" | "save_failed" | "cleanup_pending";
@@ -44,7 +45,7 @@ export async function request<T>(data: Record<string, unknown>, signal?: AbortSi
   return result;
 }
 
-interface Catalog { agents: string[]; sessions: Session[]; compute?: { provider: string; cpu: number; memoryMib: number; diskMib: number } }
+interface Catalog { agents: string[]; deviceLogin?: string[]; compose?: boolean; sessions: Session[]; compute?: { provider: string; cpu: number; memoryMib: number; diskMib: number } }
 interface Access extends Catalog { refresh: () => void; scope: string }
 const Context = createContext<Access | null>(null);
 export const useSandboxes = () => useContext(Context);

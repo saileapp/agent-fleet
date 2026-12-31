@@ -3,6 +3,7 @@
 export interface Lease {
   provider: string;
   ticket: string;
+  unprivileged?: boolean;
   id?: string;
   expires: number;
 }
@@ -19,12 +20,14 @@ export interface Result {
 export interface Machine {
   id: string;
   expires: number;
+  prepare?(): Promise<void>;
   run(command: Run): Promise<Result>;
   put(path: string, bytes: Uint8Array): Promise<void>;
   get(path: string, limit: number): Promise<Uint8Array>;
 }
 export interface Provider {
   readonly name: string;
+  readonly compose?: boolean;
   readonly resources?: { cpu: number; memoryMib: number; diskMib: number };
   create(lease: Lease): Promise<Machine>;
   // Return null only for a confirmed absence. A transient error must not

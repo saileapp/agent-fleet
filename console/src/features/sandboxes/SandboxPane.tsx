@@ -58,6 +58,11 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
 
   async function act(action: string) {
     if (busy) return;
+    const compose = action === "compose-up" || action === "compose-down";
+    if (compose && !await confirm({
+      title: tr(action === "compose-up" ? "sandbox.start_services" : "sandbox.stop_services"),
+      body: tr("sandbox.compose_warning"), confirmLabel: tr("sandbox.confirm"),
+    })) return;
     if (action === "discard" && !await confirm({ title: tr("sandbox.discard_title"), danger: true,
       body: tr("sandbox.discard_hint"), confirmLabel: tr("sandbox.discard") })) return;
     if (!current()) return;
@@ -74,14 +79,14 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
         return;
       }
-      if (action === "run") {
-        const key = JSON.stringify([id, agent, input]);
+      if (action === "run" || compose) {
+        const key = JSON.stringify([action, id, agent, compose ? null : input]);
         if (retry.current?.key !== key) retry.current = { key, request: crypto.randomUUID() };
-        const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, input, request: retry.current.request });
+        const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : { input }), request: retry.current.request });
         if (!current()) return;
         retry.current = null;
         follow.current = true;
-        setInput("");
+        if (!compose) setInput("");
         const store = useLayoutStore.getState();
         const view = viewById(store.layout, paneId);
         if (!id && view?.content.kind === "sandbox" && !view.content.sandboxId) {
@@ -112,10 +117,14 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         <span role="status">{active(session) && <Icon name="loading" spin />} {label(session)}</span>
         <span>{tr("sandbox.checkpoint", { n: session.version })}</span>
         <span className="sb-fill" />
+        {canRun && !shell && access.compose && session.privateCheckpoint && <>
+          <Button small variant="ghost" disabled={busy} onClick={() => act("compose-up")}>{tr("sandbox.start_services")}</Button>
+          {session.status === "ready" && <Button small variant="ghost" disabled={busy} onClick={() => act("compose-down")}>{tr("sandbox.stop_services")}</Button>}
+        </>}
         {session.status === "ready" && <Button small variant="ghost" icon="debug-pause" disabled={busy} onClick={() => act("sleep")}>{tr("sandbox.sleep")}</Button>}
         {["ready", "sleeping"].includes(session.status) && <Button small variant="ghost" icon="archive" disabled={busy} onClick={() => act("archive")}>{tr("sandbox.archive")}</Button>}
         {session.status === "archived" && <Button small icon="history" disabled={busy} onClick={() => act("restore")}>{tr("sandbox.reopen")}</Button>}
-        {session.version > 0 && <IconButton disabled={busy} label={tr("sandbox.download")} icon="cloud-download" onClick={() => act("export")} />}
+        {session.version > 0 && !session.privateCheckpoint && <IconButton disabled={busy} label={tr("sandbox.download")} icon="cloud-download" onClick={() => act("export")} />}
       </>}
     </div>
     <div className="sb-history" ref={history} onScroll={({ currentTarget: el }) => {
@@ -125,8 +134,11 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         <Icon name="cloud" />
         <strong>{shell ? tr("sandbox.prompt") : tr("sandbox.chat")}</strong>
         <p>{tr("sandbox.info")}</p>
+        {access.deviceLogin?.includes(agent) && <p>{tr("sandbox.device_login")}</p>}
         {shell && <Button small icon="terminal" onClick={() => setInput("pwd && git --version")}>{tr("sandbox.try")}</Button>}
       </div>}
+      {session?.privateCheckpoint && session.status === "running" && !session.version &&
+        <div className="sb-toolbar">{tr("sandbox.device_help")}</div>}
       {session?.tasks.length === 20 && <small>{tr("sandbox.recent")}</small>}
       {session?.tasks.map((task, i) => <div key={task.created + "-" + i}>
         <div className="mirror-turn user"><strong className="mt-who">{tr("sandbox.you")}</strong><pre>{task.input}</pre></div>

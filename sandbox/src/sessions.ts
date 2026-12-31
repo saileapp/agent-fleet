@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Lease, Machine, Provider } from "./provider.ts";
-import { execute, restore, save, taskSeconds, type Program } from "./workspace.ts";
+import { execute, prepareCodex, restore, save, taskSeconds, type Program } from "./workspace.ts";
 
 type Status = "sleeping" | "starting" | "running" | "saving" | "ready" | "archived"
   | "save_failed" | "interrupted" | "releasing" | "cleanup_pending";
@@ -14,6 +14,7 @@ interface Session {
   changed: number;
   version: number;
   resume: boolean;
+  signIn?: Program["signIn"];
   pendingResume?: boolean;
   lease?: Lease;
   target?: "sleeping" | "archived";
@@ -29,10 +30,14 @@ export class Sessions {
   private db: DatabaseSync;
   private provider: Provider;
   private now: () => number;
+  private key?: Buffer;
+  private bootstrapCodex: boolean;
   private tails = new Map<string, () => string>();
   private jobs = new Map<string, Promise<void>>();
 
-  constructor(db: DatabaseSync, provider: Provider, now = Date.now) {
+  constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false) {
+    this.bootstrapCodex = bootstrapCodex;
+    this.key = checkpointKey;
     this.db = db;
     this.provider = provider;
     this.now = now;
@@ -77,9 +82,32 @@ export class Sessions {
       .run(s.id, s.owner, JSON.stringify(s));
   }
 
+  // The CLI keeps its native sign-in in HOME. Encrypt the entire private
+  // checkpoint under a separate operator key and bind it to this member,
+  // session and version. Never expose these archives through export.
+  private context(s: Session) {
+    return Buffer.from(JSON.stringify([s.owner, s.id, s.agent, s.signIn, s.version]));
+  }
+
+  private seal(s: Session, data: Uint8Array) {
+    if (!s.signIn) return data;
+    requireThat(this.key, "Private checkpoint key unavailable");
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.key, iv);
+    cipher.setAAD(this.context(s));
+    const bytes = cipher.update(data);
+    return Buffer.concat([iv, bytes, cipher.final(), cipher.getAuthTag()]);
+  }
+
   private snapshot(s: Session) {
-    return this.db.prepare("SELECT archive FROM checkpoints JOIN sessions ON session=id WHERE id=? AND owner=?")
+    const data = this.db.prepare("SELECT archive FROM checkpoints JOIN sessions ON session=id WHERE id=? AND owner=?")
       .get(s.id, s.owner)?.archive as Uint8Array | null;
+    if (!data || !s.signIn) return data;
+    requireThat(this.key, "Private checkpoint key unavailable");
+    const decrypt = createDecipheriv("aes-256-gcm", this.key, data.subarray(0, 12));
+    decrypt.setAAD(this.context(s));
+    decrypt.setAuthTag(data.subarray(-16));
+    return Buffer.concat([decrypt.update(data.subarray(12, -16)), decrypt.final()]);
   }
 
   private launch(s: Session, action: () => Promise<void>) {
@@ -129,15 +157,18 @@ export class Sessions {
         await this.provider.destroy(s.lease);
       }
     }
-    s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute };
+    s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute,
+      ...(s.signIn && { unprivileged: true }) };
     this.update(s, "starting");
     const machine = await this.provider.create(s.lease);
     s.lease.id = machine.id;
     s.lease.expires = machine.expires;
     this.update(s, "starting");
+    await machine.prepare?.();
+    if (s.signIn === "codex-device") await prepareCodex(machine, this.bootstrapCodex);
     const archive = this.snapshot(s);
     if (s.version && !archive) throw new Error("Missing checkpoint");
-    await restore(machine, archive ?? undefined);
+    await restore(machine, archive ?? undefined, !!s.signIn);
     return machine;
   }
 
@@ -145,13 +176,13 @@ export class Sessions {
     this.update(s, "saving");
     if (!machine && s.lease?.provider === this.provider.name) machine = (await this.provider.attach(s.lease)) ?? undefined;
     if (!machine) throw new Error("Sandbox unavailable");
-    const archive = await save(machine);
+    const archive = await save(machine, !!s.signIn);
     const next = { ...s, version: s.version + 1, resume: s.pendingResume ?? s.resume };
     delete next.pendingResume;
     this.db.exec("BEGIN");
     try {
       this.db.prepare("INSERT OR REPLACE INTO checkpoints(session,archive) VALUES(?,?)")
-        .run(s.id, archive);
+        .run(s.id, this.seal(next, archive));
       this.update(next, "ready");
       this.db.exec("COMMIT");
     } catch (error) {
@@ -160,13 +191,13 @@ export class Sessions {
     }
   }
 
-  private async run(s: Session, request: string, input: string, program: Program) {
+  private async run(s: Session, request: string, input: string, program: Program, compose = false) {
     this.update(s, "starting");
     const machine = await this.acquire(s);
     this.update(s, "running");
     let result;
     try {
-      result = await execute(machine, program, input, s.resume, read => {
+      result = await execute(machine, program, compose ? "" : input, s.resume, read => {
         let output = "";
         let next = 0;
         // Demand-driven and shared across viewing tabs. A late sample only
@@ -179,25 +210,35 @@ export class Sessions {
           }
           return output;
         });
-      });
+      }, !!s.signIn);
     } finally {
       this.tails.delete(s.id);
     }
     this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?")
       .run(result.output, result.exit, s.owner, request);
-    if (result.exit === 0) s.pendingResume = true;
+    if (!compose && result.exit === 0) s.pendingResume = true;
     await this.checkpoint(s, machine);
   }
 
   dispatch(owner: string, programs: Programs, data: Record<string, unknown>) {
-    const { action, id, agent, input, request } = data;
+    const { action, id, agent, request } = data;
+    // Service actions are separate owner requests. Agent output and prompts
+    // are never parsed as requests to control Docker.
+    const compose = action === "compose-up" ? ["docker", "compose", "up", "-d", "--wait"]
+      : action === "compose-down" ? ["docker", "compose", "down"] : undefined;
+    const input = compose ? compose.join(" ") : data.input;
     const rows = this.all(owner);
     if (action === "list") return {
       agents: Object.keys(programs), sessions: rows.map(summary),
+      ...(this.provider.compose && { compose: true }),
+      ...(Object.values(programs).some(p => p.signIn) && {
+        deviceLogin: Object.keys(programs).filter(name => programs[name].signIn === "codex-device"),
+      }),
       ...(this.provider.resources && { compute: { provider: this.provider.name, ...this.provider.resources } }),
     };
     let s = rows.find(item => item.id === id);
-    if (action === "run") {
+    if (action === "run" || compose) {
+      if (compose) requireThat(this.provider.compose && s?.signIn && data.confirm === true, "Confirm service action");
       requireThat(typeof request === "string" && /^[0-9a-f-]{36}$/.test(request), "Missing request ID");
       requireThat(typeof input === "string" && input.trim() && input.length <= 16000, "Invalid input");
       const old = this.db.prepare("SELECT session,input FROM tasks WHERE owner=? AND request=?").get(owner, request);
@@ -209,9 +250,11 @@ export class Sessions {
         requireThat(typeof agent === "string" && Object.hasOwn(programs, agent), "Agent unavailable");
         requireThat(rows.length < 100, "Session storage limit reached");
         s = { id: randomUUID(), owner, agent, title: input.trim().split("\n")[0].slice(0, 72),
-          version: 0, resume: false, status: "sleeping", changed: this.now() };
+          signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
       }
       requireThat(s && Object.hasOwn(programs, s.agent), "Session or agent unavailable");
+      requireThat(s.signIn === programs[s.agent].signIn, "Profile changed. Start a new session.");
+      if (s.signIn) requireThat(this.key?.length === 32, "Private checkpoint key unavailable");
       requireThat(["ready","sleeping"].includes(s.status) && !this.jobs.has(s.id), "Session busy or inactive");
       const session = s;
       const reserved = (x: Session) => x.lease || this.jobs.has(x.id);
@@ -228,7 +271,8 @@ export class Sessions {
         if (this.db.isTransaction) this.db.exec("ROLLBACK");
         throw e;
       }
-      this.launch(session, () => this.run(session, request, input, programs[session.agent]));
+      const program = compose ? { start: compose } : programs[session.agent];
+      this.launch(session, () => this.run(session, request, input, program, !!compose));
       return { id: s.id };
     }
     requireThat(s, "Session unavailable");
@@ -241,6 +285,7 @@ export class Sessions {
       return { ...summary(s), tasks };
     }
     if (action === "export") {
+      requireThat(!s.signIn, "Signed-in sessions cannot be downloaded");
       const bytes = this.snapshot(s);
       requireThat(bytes, "No saved checkpoint");
       return bytes;
@@ -260,5 +305,5 @@ export class Sessions {
 
 function summary(s: Session) {
   const { id, title, agent, status, version, changed } = s;
-  return { id, title, agent, status, version, changed };
+  return { id, title, agent, status, version, changed, ...(s.signIn && { privateCheckpoint: true }) };
 }
