@@ -1,0 +1,34 @@
+// A new ticket is durable before the first provider call. A provider must
+// be able to reconcile a lost create response using this ticket alone.
+export interface Lease {
+  provider: string;
+  ticket: string;
+  id?: string;
+  expires: number;
+}
+export interface Run {
+  argv: string[];
+  seconds: number;
+  cwd?: string;
+  env?: Record<string, string>;
+}
+export interface Result {
+  exit: number;
+  output: string;
+}
+export interface Machine {
+  id: string;
+  expires: number;
+  run(command: Run): Promise<Result>;
+  put(path: string, bytes: Uint8Array): Promise<void>;
+  get(path: string, limit: number): Promise<Uint8Array>;
+}
+export interface Provider {
+  readonly name: string;
+  create(lease: Lease): Promise<Machine>;
+  // Return null only for a confirmed absence. A transient error must not
+  // cause Fleet to start a second sandbox for the same session.
+  attach(lease: Lease): Promise<Machine | null>;
+  // Resolve only after deleting the owned machine or confirming it is gone.
+  destroy(lease: Lease): Promise<void>;
+}

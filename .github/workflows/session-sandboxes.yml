@@ -1,0 +1,41 @@
+name: Session sandboxes
+on:
+  push:
+    branches: [feat/session-sandboxes]
+  pull_request:
+    paths:
+      - "sandbox/**"
+      - "control-plane/internal/sandboxrelay/**"
+      - "console/public/sandboxes.*"
+permissions:
+  contents: read
+jobs:
+  broker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: sandbox
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+      - run: node --check ../console/public/sandboxes.js
+  fleet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: control-plane
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: control-plane/go.mod
+          cache-dependency-path: control-plane/go.sum
+      - run: go test -p 2 -count=1 -run 'TestSandboxRelayMembership|TestRouteTable|TestWireMapGolden|TestMainFilesAllowlist' .
+      - run: go vet -p 2 ./internal/sandboxrelay .

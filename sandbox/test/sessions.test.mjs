@@ -1,0 +1,204 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
+import { Sessions } from "../src/sessions.ts";
+import { server } from "../src/server.ts";
+
+const programs = { example: { start: ["first"], resume: ["resume"] } };
+
+function setup(t) {
+  let time = 1_000_000;
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const boxes = new Map();
+  const calls = [];
+  const provider = {
+    name: "fixture",
+    async create(lease) {
+      const id = lease.ticket;
+      let input = "", files = "";
+      const machine = {
+        id, expires: lease.expires,
+        async put(path, data) {
+          if (path.startsWith("/tmp/restore-")) files = Buffer.from(data).toString();
+          else input = Buffer.from(data).toString();
+        },
+        async run({ argv }) {
+          if (argv[0] === "sh") {
+            calls.push([id,argv[5],input]);
+            if (input === "disconnect") throw new Error("untrusted provider error");
+            files += input;
+          }
+          return { exit: 0, output: files };
+        },
+        async get() {
+          if (provider.failSave) throw new Error("offline");
+          return Buffer.from(files);
+        },
+      };
+      boxes.set(id, machine);
+      return machine;
+    },
+    async attach(lease) {
+      if (provider.failAttach) throw new Error("connection unavailable");
+      return boxes.get(lease.id) ?? null;
+    },
+    async destroy(lease) {
+      if (provider.failDelete) throw new Error("retry");
+      boxes.delete(lease.ticket);
+    },
+  };
+  const open = () => new Sessions(db, provider, () => time);
+  let sessions = open();
+  const send = (body, owner = "A") => sessions.dispatch(owner, programs, body);
+  const run = (input, id, request = randomUUID()) => send({ action: "run", input, id, agent: "example", request }).id;
+  const get = id => send({ action: "get", id });
+  const tick = async (mins = 0) => {
+    time += mins * 60_000;
+    sessions.sweep();
+    await sessions.drain();
+  };
+  return { provider, sessions, send, get, calls, boxes, run, tick, db,
+    restart() { sessions = open(); }, drain: () => sessions.drain() };
+}
+
+test("reuse per session, persist across restart, sleep, restore and archive", async t => {
+  const f = setup(t);
+  const request = randomUUID();
+  const id = f.run("one", undefined, request);
+  assert.equal(f.run("one", undefined, request), id);
+  assert.throws(() => f.run("conflict", undefined, request));
+  assert.throws(() => f.run("two", id), /busy/);
+  await f.drain();
+  f.restart();
+  f.run("two", id);
+  await f.drain();
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0][0], f.calls[1][0]);
+  assert.equal(f.calls[1][1], "resume");
+  await f.tick(14);
+  assert.equal(f.boxes.size, 1);
+  await f.tick(1);
+  assert.equal(f.boxes.size, 0);
+  assert.equal(f.get(id).status, "sleeping");
+  f.run("three", id);
+  await f.drain();
+  assert.notEqual(f.calls[2][0], f.calls[0][0]);
+  assert.equal(f.get(id).tasks[2].output, "onetwothree");
+  f.send({ action: "archive", id });
+  await f.drain();
+  assert.equal(f.boxes.size, 0);
+  assert.throws(() => f.run("blocked", id));
+  assert.equal(Buffer.from(f.send({ action: "export", id })).toString(), "onetwothree");
+  f.send({ action: "restore", id });
+  assert.equal(f.get(id).status, "sleeping");
+});
+
+test("capacity and member isolation cover archive, export and task requests", async t => {
+  const f = setup(t);
+  const id = f.run("a");
+  f.run("b");
+  assert.throws(() => f.run("c"), /capacity/);
+  await f.drain();
+  assert.equal(f.boxes.size, 2);
+  for (const action of ["get","export","archive","run"]) {
+    assert.throws(() => f.send({ action,id,request: randomUUID(),input:"probe" }, "B"));
+  }
+  assert.deepEqual(f.send({action:"list"}, "B").sessions, []);
+});
+
+test("a failed checkpoint cannot replace the last good version or trigger idle release", async t => {
+  const f = setup(t);
+  const id = f.run("ok");
+  await f.drain();
+  f.provider.failSave = true;
+  f.run("more", id);
+  await f.drain();
+  await f.tick(16);
+  assert.equal(f.get(id).status, "save_failed");
+  assert.equal(f.boxes.size, 1);
+  assert.equal(Buffer.from(f.send({action:"export",id})).toString(),"ok");
+  f.provider.failSave = false;
+  f.send({action:"retry-save",id});
+  await f.drain();
+  assert.equal(f.get(id).version, 2);
+  assert.equal(f.calls.length, 2);
+});
+
+test("delete failures survive a restart and preserve archive intent", async t => {
+  const f = setup(t);
+  const id = f.run("once");
+  await f.drain();
+  f.provider.failDelete = true;
+  f.send({ action:"archive", id });
+  await f.drain();
+  assert.equal(f.get(id).status, "cleanup_pending");
+  f.restart();
+  f.provider.failDelete = false;
+  await f.tick();
+  assert.equal(f.get(id).status, "archived");
+  assert.equal(f.boxes.size, 0);
+});
+
+test("missing compute restores state, ambiguous execution never replays", async t => {
+  const f = setup(t);
+  const id = f.run("before");
+  await f.drain();
+  f.boxes.clear();
+  f.run("after", id);
+  await f.drain();
+  assert.equal(f.get(id).tasks.at(-1).output, "beforeafter");
+  f.run("disconnect", id);
+  await f.drain();
+  f.restart();
+  assert.equal(f.get(id).status, "interrupted");
+  assert.throws(() => f.run("another",id));
+  assert.equal(f.calls.length, 3);
+  f.send({action:"discard",id});
+  await f.drain();
+  assert.equal(f.get(id).version, 2);
+});
+
+test("discarding a failed first save does not resume missing CLI state", async t => {
+  const f = setup(t);
+  f.provider.failSave = true;
+  const id = f.run("first task");
+  await f.drain();
+  assert.equal(f.get(id).status, "save_failed");
+  f.send({ action: "discard", id });
+  await f.drain();
+  f.provider.failSave = false;
+  f.run("second task", id);
+  await f.drain();
+  assert.equal(f.calls.at(-1)[1], "first");
+  assert.equal(f.get(id).version, 1);
+});
+
+test("no speculative replacement after transient lookup failure", async t => {
+  const f = setup(t);
+  const id = f.run("once");
+  await f.drain();
+  f.provider.failAttach = true;
+  f.run("never",id);
+  await f.drain();
+  assert.equal(f.calls.length,1);
+  assert.equal(f.get(id).status,"cleanup_pending");
+  await f.tick();
+  assert.equal(f.boxes.size,0);
+});
+
+test("broker grants are bound to both authenticated identifiers", async t => {
+  const f = setup(t);
+  const api = server(f.sessions, [{tenant:"t", member:"m", programs}]);
+  api.listen(0,"127.0.0.1");
+  await once(api,"listening");
+  t.after(() => api.close());
+  const send = tenant => fetch("http://127.0.0.1:" + api.address().port + "/dispatch", {
+    method:"POST", headers:{"x-fleet-tenant":tenant,"x-fleet-member":"m"},
+    body:JSON.stringify({action:"list",tenant:"t"}),
+  });
+  assert.equal((await send("forged")).status,403);
+  assert.deepEqual(await (await send("t")).json(), {agents:["example"],sessions:[]});
+});

@@ -1,0 +1,13 @@
+{
+  "name": "agent-fleet-sandbox",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.12" },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "start": "node src/main.ts"
+  },
+  "dependencies": { "@daytona/sdk": "2.20.0" },
+  "devDependencies": { "@types/node": "24.19.5", "typescript": "7.1.2" }
+}

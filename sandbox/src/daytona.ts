@@ -1,0 +1,101 @@
+import type { Daytona } from "@daytona/sdk";
+import type { Sandbox } from "@daytona/sdk/v2";
+import type { Lease, Machine, Provider } from "./provider.ts";
+import { setTimeout as delay } from "node:timers/promises";
+
+type Client = Pick<Daytona["v2"], "create" | "get" | "findByName">;
+const name = (lease: Lease) => "fleet-" + lease.ticket;
+
+function owned(s: Sandbox, lease: Lease) {
+  if (!s.id || (lease.id && s.id !== lease.id) || s.name !== name(lease) ||
+      s.labels?.["fleet-ticket"] !== lease.ticket) {
+    throw new Error("Sandbox ownership mismatch");
+  }
+}
+
+function machine(s: Sandbox, lease: Lease): Machine {
+  owned(s, lease);
+  const expires = Date.parse(s.lifecyclePolicy?.timeoutAt ?? "");
+  if (s.state !== "started" || s.lifecyclePolicy?.onTimeout !== "delete" ||
+      !Number.isFinite(expires) || expires > lease.expires + 10_000 || expires <= Date.now()) {
+    throw new Error("Sandbox is unavailable or missing a bounded lifetime");
+  }
+  return {
+    id: s.id, expires,
+    async run({ argv, seconds, cwd, env }) {
+      const result = await s.exec({ argv }, {
+        cwd, env, executionTimeoutSeconds: seconds, timeoutSeconds: seconds + 15,
+      });
+      return { exit: result.exitCode ?? 1, output: result.stdout + result.stderr };
+    },
+    async put(path, bytes) {
+      await s.fs.writeBytes(path, bytes, { atomic: true });
+    },
+    get: (path, limit) => s.fs.readBytes(path, { maxResponseBytes: limit }),
+  };
+}
+
+export class DaytonaProvider implements Provider {
+  readonly name = "daytona-v2";
+  private client: Client;
+  private image: string;
+
+  constructor(client: Client, image: string) {
+    this.client = client;
+    this.image = image;
+  }
+
+  async create(lease: Lease) {
+    const deadline = Date.now() + 120_000;
+    const s = await this.client.create(this.image, {
+      name: name(lease), idempotencyKey: lease.ticket,
+      labels: { "fleet-ticket": lease.ticket },
+      resources: { cpu: 1, cpuMax: 1, memoryMib: 2048, memoryMaxMib: 2048,
+        diskMib: 10240, diskMaxMib: 10240 },
+      lifecyclePolicy: { timeoutSeconds: Math.floor((lease.expires - Date.now()) / 1000),
+        onTimeout: "delete", wakeOnRequest: false },
+      waitSeconds: 0, createTimeoutSeconds: 120,
+    });
+    if (s.state !== "started") {
+      await s.wait({ until: "started", timeoutSeconds: 120 });
+    }
+    // Detail reads carrying labels and expiry can lag the batch wait endpoint.
+    do {
+      await s.refreshData();
+      if (s.state === "started") return machine(s, lease);
+      await delay(500);
+    } while (Date.now() < deadline);
+    throw new Error("Startup timed out");
+  }
+
+  private async lookup(lease: Lease) {
+    let id = lease.id;
+    if (!id) {
+      const matches = await this.client.findByName(name(lease));
+      if (matches.length !== 1) {
+        // An empty list immediately after a lost create is not authoritative.
+        if (!matches.length && Date.now() > lease.expires + 180_000) return null;
+        throw new Error("Create outcome uncertain");
+      }
+      id = matches[0].id;
+    }
+    try {
+      const s = await this.client.get(id);
+      owned(s, { ...lease, id });
+      return s;
+    } catch (error) {
+      if (error instanceof Error && "statusCode" in error && error.statusCode === 404) return null;
+      throw error;
+    }
+  }
+
+  async attach(lease: Lease) {
+    const s = await this.lookup(lease);
+    return s ? machine(s, lease) : null;
+  }
+
+  async destroy(lease: Lease) {
+    const s = await this.lookup(lease);
+    if (s) await s.delete({ timeoutSeconds: 30 });
+  }
+}
