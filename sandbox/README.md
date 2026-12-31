@@ -62,6 +62,22 @@ v2 client and the durable SQLite database. All task execution happens remotely.
    Check that the file returned on fresh compute. Archive the session and
    confirm the machine was removed in Daytona.
 
+## Agent image
+
+The default Linux image may run as root and lack the agent tools. For a
+dedicated Linux amd64 image, submit [the Dockerfile](Dockerfile) to Daytona's
+image builder. It installs Git, Node, Codex and Claude Code, then copies the
+Antigravity CLI from a pinned Paperclip image and verifies its checksum.
+It runs version checks as the unprivileged node user. No repository,
+provider key or model login belongs in the image.
+
+Use a separate build credential with image read and write permissions.
+Wait until the build is ready, set `AF_SANDBOX_IMAGE` to the returned image
+ID and restart the broker. The runtime key only needs the sandbox permissions
+above. Use a fresh session to check `id -u`, `codex --version`,
+`claude --version` and `agy --version`. Verify that the UID is nonzero and
+repeat the sleep and restore test before configuring any model credentials.
+
 For a CLI profile replace the shell entry with, for example,
 
 ```json
