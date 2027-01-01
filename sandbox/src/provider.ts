@@ -3,6 +3,7 @@
 export interface Lease {
   provider: string;
   ticket: string;
+  prebuildCommit?: string;
   size?: "full-stack";
   unprivileged?: boolean;
   claudeSecret?: string;
@@ -25,6 +26,8 @@ export interface Machine {
   prepare?(): Promise<void>;
   // Only for fresh machines, after checkout or checkpoint restoration.
   prepareRepository?(): Promise<void>;
+  // A private endpoint for the trusted gateway. Never serialize into sessions.
+  preview?(port: number): Promise<{ url: string; token: string; expiresAt?: string }>;
   run(command: Run): Promise<Result>;
   put(path: string, bytes: Uint8Array): Promise<void>;
   get(path: string, limit: number): Promise<Uint8Array>;

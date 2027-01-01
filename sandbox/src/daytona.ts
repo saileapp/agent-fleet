@@ -36,6 +36,11 @@ function machine(s: Sandbox, lease: Lease, setup?: string, prebuilt = false): Ma
       });
       if (result.exitCode !== 0) throw new Error("Development tools setup failed");
     } }),
+    async preview(port) {
+      const link = await s.ports.previewLink(port);
+      if (!link.token) throw Error("Expected a private preview");
+      return link;
+    },
     async run({ argv, seconds, cwd, env }) {
       const result = await s.exec({ argv }, {
         cwd: cwd ?? (lease.unprivileged ? "/tmp" : undefined), env, executionTimeoutSeconds: seconds, timeoutSeconds: seconds + 15,
@@ -78,6 +83,7 @@ export class DaytonaProvider implements Provider {
     if (entry.repository !== repository || entry.base !== this.image) return;
     if (typeof entry.image !== "string" || !/^img_[a-zA-Z0-9_-]+$/.test(entry.image))
       throw Error("Invalid repository image");
+    if (typeof entry.commit === "string" && /^[a-f0-9]{40}$/.test(entry.commit)) lease.prebuildCommit = entry.commit;
     return entry.image;
   }
 

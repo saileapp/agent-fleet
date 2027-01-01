@@ -434,6 +434,54 @@ member's credentials or existing worker login are imported.
   verify cleanup and remove the socket setting from Fleet. Stop the broker
   and retain the private directory. Back up the database with the broker stopped.
 
+## Private application previews
+
+An operator can opt selected full-stack repository profiles into automatic
+startup. This runs code from the checkout before the agent starts, including
+on a restored branch. Use only trusted repositories with disposable local
+data. Signed-in agents require trusted development on both the session and
+its current grant. Keep both files below private beside the broker socket.
+
+- `preview.json` selects one gateway identity, repository, profiles, domain
+  and ports. For example, a gateway for the member in the following grant
+  could offer an app and a mail viewer.
+
+  ```json
+  {
+    "tenant": "example", "member": "developer", "repository": "org/project",
+    "agents": ["dev"], "domain": "apps.example.org",
+    "ports": { "app": 5173, "mail": 54324 }
+  }
+  ```
+
+- `preview.sh` is an idempotent Bash script. Run services in the background
+  with detached standard streams, keep logs outside the checkpoint and
+  exit successfully only after health checks. It runs in the repository as
+  the image user with a seven-minute deadline. `FLEET_APP_ORIGIN` is the
+  external origin. `FLEET_APP_HOST` is the private upstream host to allow
+  on the development server. `FLEET_PREBUILD_COMMIT` is empty without a
+  known base commit. Refresh changed images or dependencies as needed.
+
+Provide a separate authenticated HTTPS gateway for
+`sbx-<session UUID>-<port>.<domain>`. Verify the configured member and
+origin on every request, including upgrades. Resolve only allowed hosts
+through `GET /preview/<session UUID>/<port>` on the private broker socket.
+The gateway must trust the broker and have exclusive access alongside the
+control plane. Never expose this endpoint or its response to the browser.
+For Daytona, validate the returned HTTPS destination against the provider's
+preview hosts, replace upstream Host, strip client-supplied gateway and
+provider credentials and set `X-Daytona-Preview-Token` from the returned
+token. Keep ports private. Do not log credentials or follow redirects.
+Keep application cookies host-only and isolate previews from the console.
+Never share this single-member gateway with another identity.
+
+Use **Open app** and **Open mail** for a running session. **Refresh app**
+reruns the startup script. **Start app** restores a sleeping session without
+running the model. Both actions take a new checkpoint. Viewing a preview
+does not extend the idle timer. Sleep and archive release the machine,
+including its live processes and Docker volumes. The same links work again
+after the app starts on a new machine.
+
 ## Add another provider
 
 Implement [Provider and Machine](src/provider.ts) and select that adapter in

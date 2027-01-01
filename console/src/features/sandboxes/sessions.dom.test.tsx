@@ -26,7 +26,7 @@ function Shell() {
     {view?.content.kind === "sandbox" && <SandboxPane paneId={view.id} id={view.content.sandboxId} />}
   </>;
 }
-async function mount(enabled = true, device = false) {
+async function mount(enabled = true, device = false, previews = false) {
   g.IS_REACT_ACT_ENVIRONMENT = true;
   setLocale("en");
   useTenantStore.setState({ tenant: "test", resolved: true, notProvisioned: false, showPicker: false });
@@ -39,7 +39,10 @@ async function mount(enabled = true, device = false) {
     if (!enabled) return new Response("", { status: 403 });
     const body = JSON.parse(String(init.body));
     requests.push(body);
-    const session = { id, title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
+    const preview = previews ? (status === "ready"
+      ? { state: "ready", app: "https://app.example.org", mail: "https://mail.example.org" }
+      : { state: "off" }) : undefined;
+    const session = { id, preview, title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
     if (body.action === "list") return Response.json({
       sessions: status ? [session] : [], agents: device ? ["Codex"] : ["shell", "builder"],
       compose: device, deviceLogin: device ? ["Codex"] : [],
@@ -129,4 +132,21 @@ it("explains device login before starting and hides private checkpoint downloads
   expect(requests.some(r => r.action === "compose-up")).toBe(false);
   await click("Run Compose");
   expect(requests.find(r => r.action === "compose-up")).toMatchObject({ id, confirm: true });
+});
+
+it("opens private previews and wakes services without submitting a prompt", async () => {
+  history.replaceState({}, "", "/?sandbox=new");
+  const requests = await mount(true, false, true);
+  await click("Try a command");
+  await click("Run");
+  const links = () => [...host.querySelectorAll<HTMLAnchorElement>(".sb-toolbar a")];
+  expect(links().map(a => a.hostname)).toEqual(["app.example.org", "mail.example.org"]);
+  expect(links().every(a => a.target === "_blank" && a.rel.includes("noopener"))).toBe(true);
+  await click("Sleep");
+  expect(links()).toHaveLength(0);
+  await click("Start app");
+  const wake = requests.find(r => r.action === "start-app");
+  expect(wake).toMatchObject({ id });
+  expect(wake).not.toHaveProperty("input");
+  expect(links()).toHaveLength(2);
 });

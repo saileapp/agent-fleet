@@ -79,14 +79,14 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
         return;
       }
-      if (action === "run" || compose) {
-        const key = JSON.stringify([action, id, agent, compose ? null : input]);
+      if (action === "run" || compose || action === "start-app") {
+        const key = JSON.stringify([action, id, agent, action === "run" ? input : null]);
         if (retry.current?.key !== key) retry.current = { key, request: crypto.randomUUID() };
-        const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : { input }), request: retry.current.request });
+        const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : action === "run" ? { input } : {}), request: retry.current.request });
         if (!current()) return;
         retry.current = null;
         follow.current = true;
-        if (!compose) setInput("");
+        if (action === "run") setInput("");
         const store = useLayoutStore.getState();
         const view = viewById(store.layout, paneId);
         if (!id && view?.content.kind === "sandbox" && !view.content.sandboxId) {
@@ -119,7 +119,15 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         <span role="status">{active(session) && <Icon name="loading" spin />} {label(session)}</span>
         <span>{tr("sandbox.checkpoint", { n: session.version })}</span>
         <span className="sb-fill" />
-        {canRun && !shell && access.compose && session.privateCheckpoint && <>
+        {session.preview?.state === "starting" && <span>{tr("sandbox.app_starting")}</span>}
+        {session.preview?.state === "failed" && <span role="alert">{tr("sandbox.app_failed")}</span>}
+        {session.preview?.app && <a target="_blank" rel="noopener noreferrer" href={session.preview.app}>{tr("sandbox.preview_app")}</a>}
+        {session.preview?.mail && <a target="_blank" rel="noopener noreferrer" href={session.preview.mail}>{tr("sandbox.preview_mail")}</a>}
+        {canRun && session.preview && session.version > 0 &&
+          <Button small variant="ghost" disabled={busy} onClick={() => act("start-app")}>
+            {tr(session.preview.app ? "sandbox.refresh_app" : "sandbox.start_app")}
+          </Button>}
+        {canRun && !shell && !session.preview && access.compose && session.privateCheckpoint && <>
           <Button small variant="ghost" disabled={busy} onClick={() => act("compose-up")}>{tr("sandbox.start_services")}</Button>
           {session.status === "ready" && <Button small variant="ghost" disabled={busy} onClick={() => act("compose-down")}>{tr("sandbox.stop_services")}</Button>}
         </>}

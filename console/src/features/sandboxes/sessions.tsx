@@ -16,6 +16,7 @@ export interface Session {
   agent: string;
   version: number;
   privateCheckpoint?: boolean;
+  preview?: { state: "off" | "starting" | "ready" | "failed"; app?: string; mail?: string };
   changed: number;
   status: "starting" | "running" | "saving" | "ready" | "releasing" | "sleeping" | "archived"
     | "interrupted" | "save_failed" | "cleanup_pending";

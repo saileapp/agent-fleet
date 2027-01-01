@@ -1,3 +1,4 @@
+import type { Previews, PreviewSession } from "./previews.ts";
 import type { GoogleLogins } from "./google-login.ts";
 import { isNative } from "./native-profile.ts";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
@@ -26,6 +27,7 @@ interface Session {
   conversation?: string;
   repository?: string;
   parts?: number;
+  application?: PreviewSession["application"];
   pendingResume?: boolean;
   lease?: Lease;
   target?: "sleeping" | "archived";
@@ -55,12 +57,14 @@ export class Sessions {
   private authorize?: Authorize;
   private logins = new Map<string, Promise<void>>();
   private tails = new Map<string, () => string>();
+  private previews?: Previews;
   private limits: ReturnType<typeof sandboxLimits>;
   private transfers = Promise.resolve();
   private jobs = new Map<string, Promise<void>>();
 
   constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize,
-    google?: GoogleLogins, limits = sandboxLimits()) {
+    google?: GoogleLogins, limits = sandboxLimits(), previews?: Previews) {
+    this.previews = previews;
     this.limits = limits;
     this.google = google;
     this.authorize = authorize;
@@ -176,6 +180,7 @@ export class Sessions {
       requireThat(s.lease.provider === this.provider.name, "Provider unavailable");
       await this.provider.destroy(s.lease);
     }
+    delete s.application;
     delete s.lease;
     delete s.target;
     delete s.pendingResume;
@@ -203,6 +208,7 @@ export class Sessions {
         await this.provider.destroy(s.lease);
       }
     }
+    delete s.application;
     s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute, size,
       ...(s.claudeSecret && { claudeSecret: s.claudeSecret }),
       ...((s.signIn || s.repository) && { unprivileged: true }) };
@@ -281,11 +287,34 @@ export class Sessions {
     }
   }
 
-  private async run(s: Session, request: string, input: string, program: Program, size: Lease["size"], compose: boolean) {
+  async preview(id: string, port: number) {
+    const previews = this.previews;
+    if (!previews) return;
+    const find = () => this.all(previews.owner).find(row => row.id === id);
+    const s = find();
+    if (!s || !previews.allows(s)) return;
+    const live = (row?: Session) => row?.application === "ready" &&
+      ["ready", "starting", "running", "saving"].includes(row.status) &&
+      row.lease?.provider === this.provider.name && row.lease.expires > this.now();
+    if (!live(s)) return;
+    const link = await previews.endpoint(s, port, () => this.provider.attach(s.lease!));
+    const current = find();
+    if (live(current) && current?.lease?.ticket === s.lease?.ticket) return link;
+  }
+
+  private describe(s: Session) {
+    if (!this.previews?.allows(s)) return summary(s);
+    const links = s.application === "ready" && s.lease && ["starting","running","saving","ready"].includes(s.status)
+      ? this.previews.links(s) : {};
+    return { ...summary(s), preview: { state: s.application ?? "off", ...links } };
+  }
+
+  private async run(s: Session, request: string, input: string, program: Program, size: Lease["size"], compose: boolean, startApp: boolean) {
     this.update(s, "starting");
     const machine = await this.acquire(s, size);
+    const preview = this.previews?.allows(s) && !compose ? this.previews : undefined;
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
-      if (s.repository) await machine.prepareRepository?.();
+      if (s.repository && !preview) await machine.prepareRepository?.();
       this.update(s, "running");
       try {
         const turn = (model?: string) => execute(machine, { ...program, model, env: { ...program.env, ...env } },
@@ -315,8 +344,29 @@ export class Sessions {
     // current branch, index and refs, even when origin has moved on.
     let result;
     try {
-      result = program.repository && this.authorize
-        ? await withRepository(machine, program.repository, this.authorize, s.version ? undefined : "fleet/" + s.id, invoke)
+      if (preview && (startApp || s.application !== "ready")) {
+        // Revoke the checkout grant before running repository startup code.
+        // Waking just the app never needs Git or a model login.
+        if (!s.version && program.repository && this.authorize) {
+          await withRepository(machine, program.repository, this.authorize, "fleet/" + s.id, async () => {});
+        }
+        await machine.prepareRepository?.();
+        s.application = "starting";
+        this.update(s, "starting");
+        try {
+          await preview.start(machine, s);
+          s.application = "ready";
+        } catch {
+          // Keep the agent usable for diagnosing a broken branch.
+          s.application = "failed";
+        }
+        this.update(s, "starting");
+      }
+      if (compose) delete s.application;
+      result = startApp
+        ? { exit: s.application === "ready" ? 0 : 1, output: s.application === "ready" ? "Application ready" : "Application startup failed" }
+        : program.repository && this.authorize
+        ? await withRepository(machine, program.repository, this.authorize, s.version || preview ? undefined : "fleet/" + s.id, invoke)
         : await invoke({}, text => text);
     } catch (error) {
       if (s.status === "starting" && program.repository) {
@@ -328,7 +378,7 @@ export class Sessions {
     }
     this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?")
       .run(result.output, result.exit, s.owner, request);
-    if (!compose && result.exit === 0) {
+    if (!compose && !startApp && result.exit === 0) {
       s.pendingResume = true;
       if (result.conversation) s.conversation = result.conversation;
     }
@@ -341,10 +391,11 @@ export class Sessions {
     // are never parsed as requests to control Docker.
     const compose = action === "compose-up" ? ["docker", "compose", "up", "-d", "--wait"]
       : action === "compose-down" ? ["docker", "compose", "down"] : undefined;
-    const input = compose ? compose.join(" ") : data.input;
+    const startApp = action === "start-app";
+    const input = startApp ? "Start application" : compose ? compose.join(" ") : data.input;
     const rows = this.all(owner);
     if (action === "list") return {
-      agents: Object.keys(programs), sessions: rows.map(summary),
+      agents: Object.keys(programs), sessions: rows.map(s => this.describe(s)),
       ...(this.provider.compose && { compose: true }),
       ...(Object.values(programs).some(p => p.signIn) && {
         deviceLogin: Object.keys(programs).filter(name => programs[name].signIn?.startsWith("codex-")),
@@ -361,7 +412,8 @@ export class Sessions {
       }),
     };
     let s = rows.find(item => item.id === id);
-    if (action === "run" || compose) {
+    if (action === "run" || compose || startApp) {
+      if (startApp) requireThat(s && s.version > 0 && this.previews?.allows(s), "Preview unavailable");
       if (compose) requireThat(this.provider.compose && s?.signIn && data.confirm === true, "Confirm service action");
       requireThat(typeof request === "string" && /^[0-9a-f-]{36}$/.test(request), "Missing request ID");
       requireThat(typeof input === "string" && input.trim() && input.length <= 16000, "Invalid input");
@@ -424,9 +476,9 @@ export class Sessions {
         throw e;
       }
       // Never elevate an existing checkpoint when an operator enables development.
-      const program: Program = compose ? { start: compose }
+      const program: Program = startApp ? { start: [] } : compose ? { start: compose }
         : { ...programs[session.agent], trustedDevelopment: session.trustedDevelopment };
-      const run = () => this.run(session, request, input, program, repo?.size, !!compose);
+      const run = () => this.run(session, request, input, program, repo?.size, !!compose, startApp);
       if (program.signIn === "codex-member") {
         // Wait before allocating compute or issuing Git credentials. Only one
         // CLI per saved sign-in may hold the renewable login at a time.
@@ -448,7 +500,7 @@ export class Sessions {
         .all(s.id, owner).reverse();
       const last = tasks.at(-1);
       if (s.status === "running" && last?.exit === null) last.output = this.tails.get(s.id)?.() || null;
-      return { ...summary(s), tasks };
+      return { ...this.describe(s), tasks };
     }
     if (action === "export") {
       requireThat(!s.signIn, "Signed-in sessions cannot be downloaded");

@@ -8,7 +8,8 @@ export interface Grant {
   programs: Record<string, Program>;
 }
 
-// This socket has exactly one trusted caller, the Fleet control plane.
+// Only trusted local services may access this socket. The control plane
+// always posts to /dispatch and cannot select the gateway-only route.
 export function server(sessions: Sessions, grants: Grant[]) {
   let exporting = false;
   return createServer(async (req, res) => {
@@ -16,6 +17,16 @@ export function server(sessions: Sessions, grants: Grant[]) {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
+    const route = req.url?.match(/^\/preview\/([a-f0-9-]{36})\/([1-9][0-9]{0,4})$/);
+    if (req.method === "GET" && route) {
+      res.setHeader("Cache-Control", "no-store");
+      try {
+        const link = await sessions.preview(route[1], Number(route[2]));
+        return link ? reply(200, link) : reply(404, {});
+      } catch {
+        return reply(503, {});
+      }
+    }
     if (req.method !== "POST" || req.url !== "/dispatch") return reply(404, {});
     const tenant = req.headers["x-fleet-tenant"];
     const member = req.headers["x-fleet-member"];
