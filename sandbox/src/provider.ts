@@ -4,6 +4,7 @@ export interface Lease {
   provider: string;
   ticket: string;
   unprivileged?: boolean;
+  profileVolume?: string;
   id?: string;
   expires: number;
 }
@@ -28,6 +29,7 @@ export interface Machine {
 export interface Provider {
   readonly name: string;
   readonly compose?: boolean;
+  readonly profiles?: boolean;
   readonly resources?: { cpu: number; memoryMib: number; diskMib: number };
   create(lease: Lease): Promise<Machine>;
   // Return null only for a confirmed absence. A transient error must not

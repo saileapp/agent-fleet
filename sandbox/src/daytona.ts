@@ -1,3 +1,4 @@
+import { profileHome, profileMount } from "./native-profile.ts";
 import { readFileSync } from "node:fs";
 import type { Daytona } from "@daytona/sdk";
 import type { Sandbox } from "@daytona/sdk/v2";
@@ -23,7 +24,17 @@ function machine(s: Sandbox, lease: Lease, setup?: string): Machine {
   }
   return {
     id: s.id, expires,
-    ...(setup && { async prepare() {
+    ...((setup || lease.profileVolume) && { async prepare() {
+      if (lease.profileVolume) {
+        const user = s.user;
+        if (!user || user === "root") throw Error("Missing image user");
+        const init = await s.exec({ argv: ["sh", "-ec",
+          'mountpoint -q "$1"; test ! -L "$2"; install -d -m 700 -o "$3" "$2"',
+          "profile", profileMount, profileHome, user] },
+          { user: "root", cwd: "/tmp", executionTimeoutSeconds: 15, timeoutSeconds: 30 });
+        if (init.exitCode !== 0) throw Error("Native profile unavailable");
+      }
+      if (!setup) return;
       const user = lease.unprivileged ? (s.user || "nobody") : (s.user || "root");
       const result = await s.exec({ argv: ["sh", "-c", setup, "fleet-setup", user] }, {
         user: "root", cwd: "/tmp", executionTimeoutSeconds: 210, timeoutSeconds: 225,
@@ -45,6 +56,7 @@ function machine(s: Sandbox, lease: Lease, setup?: string): Machine {
 
 export class DaytonaProvider implements Provider {
   readonly name = "daytona-v2";
+  readonly profiles = true;
   readonly resources;
   readonly compose: boolean;
   private setup?: string;
@@ -65,6 +77,7 @@ export class DaytonaProvider implements Provider {
       // The standard Linux image defaults to root. A custom image
       // supplies its own non-root user, verified before private restore.
       ...(lease.unprivileged && !this.image && { user: "nobody" }),
+      ...(lease.profileVolume && { volumes: [{ volumeId: lease.profileVolume, mountPath: profileMount }] }),
       name: name(lease), idempotencyKey: lease.ticket,
       labels: { "fleet-ticket": lease.ticket },
       resources: { ...this.resources, cpuMax: this.resources.cpu, memoryMaxMib: this.resources.memoryMib,

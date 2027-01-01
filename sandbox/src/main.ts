@@ -1,3 +1,4 @@
+import { isNative, nativeProfile } from "./native-profile.ts";
 import { existsSync, lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -27,6 +28,7 @@ const grants: Grant[] = JSON.parse(readFileSync(join(dir, "members.json"), "utf8
 const bootstrapCodex = process.env.AF_SANDBOX_CODEX_BOOTSTRAP === "1";
 let checkpointKey: Buffer | undefined;
 let authorize: ReturnType<typeof githubApp> | undefined;
+const assigned = new Map<string,string>();
 for (const grant of grants) {
   if (!grant.tenant || !grant.member || !grant.programs) throw new Error("Invalid membership");
   for (const [name, program] of Object.entries(grant.programs)) {
@@ -42,10 +44,21 @@ for (const grant of grants) {
         throw new Error("Expected a private 32-byte checkpoint key");
       checkpointKey ??= readFileSync(path);
     }
+    if (isNative(program.signIn)) {
+      if (required("AF_SANDBOX_IMAGE") === "default") throw Error("A native agent image is required");
+      grant.programs[name] = nativeProfile(program, JSON.stringify([grant.tenant, grant.member]), assigned);
+      continue;
+    }
+    if (program.volume !== undefined) throw Error("Only native profiles may mount account storage");
     if (program.signIn !== undefined) {
-      if (program.signIn !== "codex-device") throw new Error("Unsupported sign-in");
+      if (program.signIn !== "codex-device" && program.signIn !== "codex-member") throw new Error("Unsupported sign-in");
       if (required("AF_SANDBOX_IMAGE") === "default" && !bootstrapCodex) throw new Error("Use an agent image or enable Codex setup");
-      grant.programs[name] = { ...codexDevice, repository: program.repository };
+      grant.programs[name] = { ...codexDevice, signIn: program.signIn, repository: program.repository };
+      if (program.signIn === "codex-member") {
+        const fileStore = ["-c", 'cli_auth_credentials_store="file"'];
+        grant.programs[name].start = ["codex", ...fileStore, ...codexDevice.start.slice(1)];
+        grant.programs[name].resume = ["codex", ...fileStore, ...codexDevice.resume!.slice(1)];
+      }
       continue;
     }
     if (!Array.isArray(program.start) || !program.start.length) throw new Error("Expected command argv");

@@ -134,10 +134,12 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         <Icon name="cloud" />
         <strong>{shell ? tr("sandbox.prompt") : tr("sandbox.chat")}</strong>
         <p>{tr("sandbox.info")}</p>
-        {access.deviceLogin?.includes(agent) && <p>{tr("sandbox.device_login")}</p>}
+        {access.nativeLogin?.includes(agent) ? <p>{tr("sandbox.native_login")}</p> :
+          access.memberLogin?.includes(agent) ? <p>{tr("sandbox.member_login")}</p> :
+          access.deviceLogin?.includes(agent) && <p>{tr("sandbox.device_login")}</p>}
         {shell && <Button small icon="terminal" onClick={() => setInput("pwd && git --version")}>{tr("sandbox.try")}</Button>}
       </div>}
-      {session?.privateCheckpoint && session.status === "running" && !session.version &&
+      {session && access.deviceLogin?.includes(session.agent) && session.status === "running" && (!session.version || access.memberLogin?.includes(session.agent)) &&
         <div className="sb-toolbar">{tr("sandbox.device_help")}</div>}
       {session?.tasks.length === 20 && <small>{tr("sandbox.recent")}</small>}
       {session?.tasks.map((task, i) => <div key={task.created + "-" + i}>

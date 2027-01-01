@@ -61,7 +61,10 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
   delete process.env.DAYTONA_V2_API_URL;
   t.after(() => sdk.close());
   try {
+    lease.profileVolume = "vol_fixture";
     const machine = await provider.create(lease);
+    assert.equal(record.volumes[0].volume,"vol_fixture");
+    assert.equal(record.volumes[0].mount_path,"/mnt/fleet-profile");
     assert.equal(key, lease.ticket);
     assert.equal(machine.id,id);
     assert.equal(record.image.name, "fleet-test-image");
@@ -78,8 +81,9 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
     assert.ok(deleted);
     deleted = false;
     const defaultImage = new DaytonaProvider(sdk.v2, undefined);
-    const second = { ...lease, ticket: randomUUID(), id: undefined };
+    const second = { ...lease, profileVolume: undefined, ticket: randomUUID(), id: undefined };
     const fresh = await defaultImage.create(second);
+    assert.ok(!record.volumes?.length);
     assert.equal(record.image.name, undefined);
     await defaultImage.destroy({ ...second, id: fresh.id });
     assert.ok(deleted);

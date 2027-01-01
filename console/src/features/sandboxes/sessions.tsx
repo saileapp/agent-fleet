@@ -45,7 +45,7 @@ export async function request<T>(data: Record<string, unknown>, signal?: AbortSi
   return result;
 }
 
-interface Catalog { agents: string[]; deviceLogin?: string[]; compose?: boolean; sessions: Session[]; compute?: { provider: string; cpu: number; memoryMib: number; diskMib: number } }
+interface Catalog { agents: string[]; deviceLogin?: string[]; memberLogin?: string[]; nativeLogin?: string[]; compose?: boolean; sessions: Session[]; compute?: { provider: string; cpu: number; memoryMib: number; diskMib: number } }
 interface Access extends Catalog { refresh: () => void; scope: string }
 const Context = createContext<Access | null>(null);
 export const useSandboxes = () => useContext(Context);

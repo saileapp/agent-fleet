@@ -227,6 +227,61 @@ above. Use a fresh session to check `id -u`, `codex --version`,
 `claude --version` and `agy --version`. Verify that the UID is nonzero and
 repeat the sleep and restore test before configuring any model credentials.
 
+## Personal subscriptions across sessions
+
+Add separate entries to the member's `programs` in the private grant file.
+Keep existing profile names intact so their sessions can still resume.
+These entries require the private checkpoint key described below.
+Use a clean image with no account credentials or API keys. Only enable
+these profiles for trusted repositories and trusted private compute.
+Code inside a sandbox can access its active account, including through
+Docker. Avoid printing credentials. Task input and output are retained.
+
+```json
+{
+  "ChatGPT": { "signIn": "codex-member" },
+  "Claude": { "signIn": "claude-member", "volume": "vol_REPLACE_CLAUDE" },
+  "Gemini": { "signIn": "gemini-member", "volume": "vol_REPLACE_GEMINI", "model": "gemini-REPLACE" }
+}
+```
+
+### ChatGPT
+
+Use Codex device sign-in on the first task. One login belongs to one
+tenant and member. The broker serializes tasks for that login. It loads
+the encrypted file into the session, lets the CLI refresh it, checks the
+account and removes the file before saving the workspace. A crash during
+a task can require sign-in again. No existing login is imported.
+Archive retains the account. To disconnect, revoke the login with OpenAI,
+stop the broker and remove the member's record from `codex_logins` in the
+private database. See [OpenAI's guidance for trusted runners](https://learn.chatgpt.com/docs/auth/ci-cd-auth).
+
+### Claude Code and Gemini via Antigravity
+
+Use the agent image. In the same Daytona project, provision a private
+disk volume for each member and CLI. Use its immutable ID. Storage charges
+can continue after the sandbox is deleted. Never reuse an old disk for
+another account. Only the selected CLI's disk is mounted. Fleet keeps
+project checkpoints centrally and the native CLI keeps its account,
+settings and conversation history on disk. Restrict project access to
+people you trust with those profiles.
+
+1. Start a new session with a harmless prompt. Before sign-in, expect a
+   login reminder. Open that sandbox's terminal in Daytona as the image's
+   non-root user. Verify the mount with `mountpoint /mnt/fleet-profile`.
+2. Run `cd /tmp && export HOME=/mnt/fleet-profile/home` in that terminal.
+   For Claude run `claude auth login --claudeai`. For Gemini run `agy`,
+   sign in to Google and exit the interactive CLI. Run `agy models` and
+   use an available Gemini model in the grant. Only enter login details
+   in the official flows. Never paste a token or authorization code into
+   Fleet chat. Check [Claude Code's hosted usage conditions](https://code.claude.com/docs/en/legal-and-compliance)
+   and [Google's CLI migration notice](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals).
+3. Retry the prompt. Sleep the session before starting another that uses
+   that disk. Resume each session to verify separate conversations.
+   The broker uses the specific conversation ID and returns final text.
+   Sign out through the CLI or revoke the login with the provider before
+   retiring a profile. Archiving a session retains its profile disk.
+
 ## Codex with ChatGPT
 
 For a trusted test user, add this entry alongside `shell` in that
@@ -260,7 +315,7 @@ Complete the request you initiated in your browser. Never send a code,
 token or password as a task. The original prompt runs after sign-in.
 Subsequent successful turns use the CLI's native resume command.
 
-Each session signs in independently. Fleet encrypts its checkpoint,
+With `codex-device`, each session signs in independently. Fleet encrypts its checkpoint,
 including the CLI home, with AES-256-GCM. The checkpoint remains after
 sleep and archive. Neither action signs you out. Checkpoint downloads
 are blocked for this profile. Task prompts, titles and results are still

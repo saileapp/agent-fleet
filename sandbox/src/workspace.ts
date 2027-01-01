@@ -1,10 +1,13 @@
+import { isNative, nativeRunner, profileHome } from "./native-profile.ts";
 import { randomUUID } from "node:crypto";
 import type { Machine } from "./provider.ts";
 import type { Repository } from "./repository.ts";
 
 export interface Program {
   repository?: Repository;
-  signIn?: "codex-device";
+  signIn?: "codex-device" | "codex-member" | "claude-member" | "gemini-member";
+  volume?: string;
+  model?: string;
   start: string[];
   resume?: string[];
   env?: Record<string, string>;
@@ -129,21 +132,26 @@ export async function save(machine: Machine, privateSession = false) {
 }
 
 export async function execute(machine: Machine, program: Program, input: string, resume: boolean,
-  watch?: (read: () => Promise<string>) => void, privateSession = !!program.signIn) {
+  watch?: (read: () => Promise<string>) => void, privateSession = !!program.signIn, conversation?: string) {
   const root = workspaceRoot(privateSession);
   const file = "/tmp/input-" + randomUUID();
-  const argv = resume && program.resume ? program.resume : program.start;
+  const native = isNative(program.signIn);
+  if (native && resume && !conversation) throw Error("Missing conversation ID");
+  const argv = native
+    ? ["node", "-e", nativeRunner, program.start[0], conversation ?? "", program.model ?? ""]
+    : resume && program.resume ? program.resume : program.start;
   await machine.put(file, Buffer.from(input));
   // A prompt is data on stdin. Only the explicitly configured shell profile
   // interprets it as a script. Limit output before it crosses the SDK.
   // Only the live owner may see the short-lived challenge. Never include
   // command output from login in the result or the task history. Login
   // cannot consume the pending prompt, even if stdin handling changes.
-  const login = program.signIn === "codex-device" ? [
+  const cli = program.signIn === "codex-member" ? "codex -c 'cli_auth_credentials_store=\"file\"'" : "codex";
+  const login = program.signIn && !native ? [
     'export PATH="/tmp/fleet-tools/bin:/tmp/fleet-tools/codex-path:$PATH"',
     'if [ "$(id -u)" = 0 ] || ! command -v codex >/dev/null; then echo "Codex requires a non-root agent image."; exit 1; fi',
-    'if ! codex login status </dev/null >/dev/null 2>&1; then',
-    '  codex login --device-auth </dev/null > "$out" 2>&1 || { echo "Sign-in did not complete. Enable device code login in ChatGPT and retry."; exit 1; }',
+    'if ! ' + cli + ' login status </dev/null >/dev/null 2>&1; then',
+    '  ' + cli + ' login --device-auth </dev/null > "$out" 2>&1 || { echo "Sign-in did not complete. Enable device code login in ChatGPT and retry."; exit 1; }',
     '  : > "$out"',
     'fi',
   ] : [];
@@ -156,13 +164,19 @@ export async function execute(machine: Machine, program: Program, input: string,
   ].join("\n");
   // A watcher only samples the bounded tail while the task is running.
   // The command's own exit status and final output remain authoritative.
-  watch?.(async () => {
+  if (!native) watch?.(async () => {
     const part = await machine.run({ argv: ["tail", "-c", "32768", file + ".out"], seconds: 5 });
     return part.exit === 0 ? part.output.slice(-32768) : "";
   });
   const result = await machine.run({
     argv: ["sh", "-c", script, "task", file, ...argv],
-    env: { ...program.env, HOME: root + "/home" }, cwd: root + "/work", seconds: taskSeconds,
+    env: { ...program.env, HOME: native ? profileHome : root + "/home",
+      ...(program.signIn === "codex-member" && { CODEX_HOME: root + "/home/.codex" }) }, cwd: root + "/work", seconds: taskSeconds,
   });
+  if (native && result.exit === 0) {
+    const match = /^([0-9a-f-]{36})\n/i.exec(result.output);
+    if (!match) throw Error("Missing native conversation");
+    return { exit: 0, output: result.output.slice(match[0].length), conversation: match[1] };
+  }
   return { exit: result.exit, output: result.output.slice(-32768) };
 }

@@ -1,6 +1,8 @@
+import { isNative } from "./native-profile.ts";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Lease, Machine, Provider } from "./provider.ts";
+import { withMemberLogin } from "./member-login.ts";
 import { repositoryId, withRepository, type Authorize } from "./repository.ts";
 import { execute, prepareCodex, restore, restoreRepository, save, saveRepository, taskSeconds, type Program } from "./workspace.ts";
 
@@ -16,6 +18,8 @@ interface Session {
   version: number;
   resume: boolean;
   signIn?: Program["signIn"];
+  profileVolume?: string;
+  conversation?: string;
   repository?: string;
   parts?: number;
   pendingResume?: boolean;
@@ -36,6 +40,7 @@ export class Sessions {
   private key?: Buffer;
   private bootstrapCodex: boolean;
   private authorize?: Authorize;
+  private logins = new Map<string, Promise<void>>();
   private tails = new Map<string, () => string>();
   private jobs = new Map<string, Promise<void>>();
 
@@ -56,6 +61,12 @@ export class Sessions {
       CREATE TABLE IF NOT EXISTS repository_parts (
         session TEXT NOT NULL, version INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
         PRIMARY KEY (session, version, part)
+      );
+      CREATE TABLE IF NOT EXISTS profile_owners (
+        volume TEXT PRIMARY KEY, owner TEXT NOT NULL, mode TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS codex_logins (
+        owner TEXT PRIMARY KEY, encrypted BLOB NOT NULL
       );
       CREATE TABLE IF NOT EXISTS checkpoints (
         session TEXT PRIMARY KEY, archive BLOB NOT NULL
@@ -175,6 +186,7 @@ export class Sessions {
       }
     }
     s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute,
+      ...(s.profileVolume && { profileVolume: s.profileVolume }),
       ...((s.signIn || s.repository) && { unprivileged: true }) };
     this.update(s, "starting");
     const machine = await this.provider.create(s.lease);
@@ -182,7 +194,7 @@ export class Sessions {
     s.lease.expires = machine.expires;
     this.update(s, "starting");
     await machine.prepare?.();
-    if (s.signIn === "codex-device") await prepareCodex(machine, this.bootstrapCodex);
+    if (s.signIn && !isNative(s.signIn)) await prepareCodex(machine, this.bootstrapCodex);
     if (s.repository && s.version) {
       const select = this.db.prepare("SELECT data FROM repository_parts WHERE session=? AND version=? AND part=?");
       await restoreRepository(machine, s.parts ?? 0, i => {
@@ -240,7 +252,7 @@ export class Sessions {
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
       this.update(s, "running");
       try {
-        const result = await execute(machine, { ...program, env: { ...program.env, ...env } },
+        const turn = () => execute(machine, { ...program, env: { ...program.env, ...env } },
           compose ? "" : input, s.resume, read => {
             let output = "";
             let next = 0;
@@ -252,7 +264,10 @@ export class Sessions {
               }
               return output;
             });
-          }, !!(s.signIn || s.repository));
+          }, !!(s.signIn || s.repository), s.conversation);
+        const result = program.signIn === "codex-member"
+          ? await withMemberLogin(this.db, this.key!, s.owner, machine, turn)
+          : await turn();
         return { ...result, output: scrub(result.output) };
       } finally {
         this.tails.delete(s.id);
@@ -275,7 +290,10 @@ export class Sessions {
     }
     this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?")
       .run(result.output, result.exit, s.owner, request);
-    if (!compose && result.exit === 0) s.pendingResume = true;
+    if (!compose && result.exit === 0) {
+      s.pendingResume = true;
+      if (result.conversation) s.conversation = result.conversation;
+    }
     await this.checkpoint(s, machine);
   }
 
@@ -291,7 +309,9 @@ export class Sessions {
       agents: Object.keys(programs), sessions: rows.map(summary),
       ...(this.provider.compose && { compose: true }),
       ...(Object.values(programs).some(p => p.signIn) && {
-        deviceLogin: Object.keys(programs).filter(name => programs[name].signIn === "codex-device"),
+        deviceLogin: Object.keys(programs).filter(name => programs[name].signIn?.startsWith("codex-")),
+        nativeLogin: Object.keys(programs).filter(name => isNative(programs[name].signIn)),
+        memberLogin: Object.keys(programs).filter(name => programs[name].signIn === "codex-member"),
       }),
       ...(this.provider.resources && { compute: { provider: this.provider.name, ...this.provider.resources } }),
     };
@@ -310,10 +330,20 @@ export class Sessions {
         requireThat(rows.length < 100, "Session storage limit reached");
         s = { id: randomUUID(), owner, agent, title: input.trim().split("\n")[0].slice(0, 72),
           repository: programs[agent].repository && repositoryId(programs[agent].repository),
-          signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
+          profileVolume: programs[agent].volume, signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
       }
       requireThat(s && Object.hasOwn(programs, s.agent), "Session or agent unavailable");
       requireThat(s.signIn === programs[s.agent].signIn, "Profile changed. Start a new session.");
+      if (isNative(s.signIn)) {
+        requireThat(this.provider.profiles && s.profileVolume && s.profileVolume === programs[s.agent].volume,
+          "Native profile unavailable or changed. Start a new session.");
+        const { profileVolume, id: active } = s;
+        const bound = this.db.prepare("SELECT owner,mode FROM profile_owners WHERE volume=?").get(profileVolume);
+        requireThat(!bound || (bound.owner === owner && bound.mode === s.signIn), "Profile already assigned");
+        // Hold the disk until deletion is confirmed, including across crashes.
+        requireThat(!this.all().some(other => other.id !== active && other.profileVolume === profileVolume &&
+          (other.lease || this.jobs.has(other.id))), "Sleep the other session using this login first.");
+      }
       const repo = programs[s.agent].repository;
       requireThat(s.repository === (repo && repositoryId(repo)), "Repository grant changed. Start a new session.");
       if (repo) {
@@ -329,6 +359,10 @@ export class Sessions {
       }
       this.db.exec("BEGIN");
       try {
+        if (s.profileVolume && s.signIn) {
+          this.db.prepare("INSERT OR IGNORE INTO profile_owners(volume,owner,mode) VALUES(?,?,?)")
+            .run(s.profileVolume, owner, s.signIn);
+        }
         this.update(s, "starting");
         this.db.prepare("INSERT INTO tasks(owner,request,session,input,created) VALUES(?,?,?,?,?)")
           .run(owner, request, s.id, input, this.now());
@@ -338,7 +372,18 @@ export class Sessions {
         throw e;
       }
       const program = compose ? { start: compose } : programs[session.agent];
-      this.launch(session, () => this.run(session, request, input, program, !!compose));
+      const run = () => this.run(session, request, input, program, !!compose);
+      if (program.signIn === "codex-member") {
+        // Wait before allocating compute or issuing Git credentials. Only one
+        // CLI per membership may hold the renewable login at a time.
+        const prior = this.logins.get(owner);
+        this.launch(session, async () => { await prior; await run(); });
+        const current = this.jobs.get(session.id)!;
+        this.logins.set(owner, current);
+        void current.then(() => {
+          if (this.logins.get(owner) === current) this.logins.delete(owner);
+        });
+      } else this.launch(session, run);
       return { id: s.id };
     }
     requireThat(s, "Session unavailable");
