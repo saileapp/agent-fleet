@@ -354,8 +354,18 @@ member's credentials or existing worker login are imported.
 ## Durability and limits
 
 - Fleet records the request and lease before dispatch. Request IDs deduplicate
-  retries. One task per session, two leases per member and four total. At most
-  100 sessions per membership including archives. There is no automatic purge.
+  retries. Each session runs one task at a time. At most 100 sessions per
+  membership including archives. There is no automatic purge.
+- Set `AF_SANDBOX_MEMBER_LIMIT` (default 2) and `AF_SANDBOX_TOTAL_LIMIT`
+  (default 4) on the broker and restart it. For example, use 12 and 20 for
+  twelve concurrent sandboxes per member and twenty across the broker.
+  Use positive integers. The member limit cannot exceed 100 or the total.
+  Active jobs, warm machines and pending cleanup reserve slots. Sleeping
+  and archived sessions release them. Lowering a limit preserves existing
+  machines and blocks new reservations until enough slots are free.
+- Check provider quotas and cost limits before increasing capacity. The
+  broker transfers one checkpoint at a time to bound memory usage. Commands
+  can run concurrently, subject to any shared login restrictions.
 - Tasks have a 10-minute timeout. Fleet stores the input, exit status and last
   32 KiB of combined output. The UI shows the latest 20 tasks.
 - After each completed command, including a nonzero exit, Fleet atomically

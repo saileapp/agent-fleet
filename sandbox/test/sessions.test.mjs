@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
-import { Sessions } from "../src/sessions.ts";
+import { Sessions, sandboxLimits } from "../src/sessions.ts";
 import { server } from "../src/server.ts";
 
 const programs = { example: { start: ["first"], resume: ["resume"] } };
 
-function setup(t, checkpointKey) {
+function setup(t, checkpointKey, limits) {
   let time = 1_000_000;
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -37,6 +37,7 @@ function setup(t, checkpointKey) {
           return { exit: 0, output: files };
         },
         async get() {
+          if (provider.beforeSave) await provider.beforeSave();
           if (provider.failSave) throw new Error("offline");
           return Buffer.from(files);
         },
@@ -53,7 +54,7 @@ function setup(t, checkpointKey) {
       boxes.delete(lease.ticket);
     },
   };
-  const open = () => new Sessions(db, provider, () => time, checkpointKey);
+  const open = () => new Sessions(db, provider, () => time, checkpointKey, false, undefined, undefined, limits);
   let sessions = open();
   const send = (body, owner = "A") => sessions.dispatch(owner, programs, body);
   const run = (input, id, request = randomUUID()) => send({ action: "run", input, id, agent: "example", request }).id;
@@ -110,6 +111,57 @@ test("capacity and member isolation cover archive, export and task requests", as
     assert.throws(() => f.send({ action,id,request: randomUUID(),input:"probe" }, "B"));
   }
   assert.deepEqual(f.send({action:"list"}, "B").sessions, []);
+});
+
+test("configured limits count reserved machines per member and across the broker", async t => {
+  const f = setup(t, undefined, sandboxLimits("12", "20"));
+  const start = owner => f.send({ action: "run", request: randomUUID(), agent: "example", input: "check" }, owner).id;
+  const first = start("A");
+  for (let i = 1; i < 12; i++) start("A");
+  assert.throws(() => start("A"), /capacity/);
+  for (let i = 0; i < 8; i++) start("B");
+  assert.throws(() => start("C"), /capacity/);
+  await f.drain();
+  assert.equal(f.boxes.size, 20);
+  f.run("reuse", first);
+  await f.drain();
+  f.send({ action: "sleep", id: first });
+  await f.drain();
+  start("C");
+  await f.drain();
+  assert.equal(f.boxes.size, 20);
+});
+
+test("reject invalid broker limits", () => {
+  assert.deepEqual(sandboxLimits(), { member: 2, total: 4 });
+  for (const bad of ["", "0", "-1", "1.5", "12x", "1e2", "9007199254740992"]) {
+    assert.throws(() => sandboxLimits(bad, "10"), /Invalid sandbox limits/);
+    assert.throws(() => sandboxLimits("1", bad), /Invalid sandbox limits/);
+  }
+  assert.throws(() => sandboxLimits("5", "4"));
+  assert.throws(() => sandboxLimits("101", "200"));
+});
+
+test("commands overlap but checkpoint transfers queue and recover after errors", async t => {
+  const f = setup(t);
+  const gate = Promise.withResolvers();
+  let saves = 0;
+  f.provider.beforeSave = async () => {
+    if (++saves === 1) {
+      await gate.promise;
+      throw Error("first save failed");
+    }
+  };
+  const a = f.run("a");
+  const b = f.run("b");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls.length, 2);
+  assert.equal(saves, 1);
+  gate.resolve();
+  await f.drain();
+  assert.equal(saves, 2);
+  assert.equal(f.get(a).status, "save_failed");
+  assert.equal(f.get(b).status, "ready");
 });
 
 test("a failed checkpoint cannot replace the last good version or trigger idle release", async t => {

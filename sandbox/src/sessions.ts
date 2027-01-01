@@ -36,6 +36,14 @@ function requireThat(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Refusal(reason);
 }
 
+export function sandboxLimits(member = "2", total = "4") {
+  if (![member, total].every(value => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value))) ||
+      Number(member) > Number(total) || Number(member) > 100) {
+    throw new Error("Invalid sandbox limits. Use positive integers with member <= total and member <= 100.");
+  }
+  return { member: Number(member), total: Number(total) };
+}
+
 export class Sessions {
   private db: DatabaseSync;
   private provider: Provider;
@@ -46,9 +54,13 @@ export class Sessions {
   private authorize?: Authorize;
   private logins = new Map<string, Promise<void>>();
   private tails = new Map<string, () => string>();
+  private limits: ReturnType<typeof sandboxLimits>;
+  private transfers = Promise.resolve();
   private jobs = new Map<string, Promise<void>>();
 
-  constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize, google?: GoogleLogins) {
+  constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize,
+    google?: GoogleLogins, limits = sandboxLimits()) {
+    this.limits = limits;
     this.google = google;
     this.authorize = authorize;
     this.bootstrapCodex = bootstrapCodex;
@@ -200,23 +212,40 @@ export class Sessions {
     this.update(s, "starting");
     await machine.prepare?.();
     if (s.signIn && !isNative(s.signIn)) await prepareCodex(machine, this.bootstrapCodex);
-    if (s.repository && s.version) {
+    if (s.version) await this.transfer(() => this.restoreCheckpoint(s, machine));
+    else await restore(machine, undefined, !!(s.signIn || s.repository));
+    return machine;
+  }
+
+  // Keep large archive buffers out of concurrent requests. A failed transfer
+  // still rejects its own job, but must not block the next save or restore.
+  private transfer(action: () => Promise<void>) {
+    const result = this.transfers.then(action);
+    this.transfers = result.catch(() => {});
+    return result;
+  }
+
+  private async restoreCheckpoint(s: Session, machine: Machine) {
+    if (s.repository) {
       const select = this.db.prepare("SELECT data FROM repository_parts WHERE session=? AND version=? AND part=?");
       await restoreRepository(machine, s.parts ?? 0, i => {
         const data = select.get(s.id, s.version, i)?.data;
         if (!(data instanceof Uint8Array)) throw Error("Missing checkpoint part");
         return this.unseal(s, data, i);
       });
-      return machine;
+      return;
     }
     const archive = this.snapshot(s);
-    if (s.version && !archive) throw new Error("Missing checkpoint");
-    await restore(machine, archive ?? undefined, !!(s.signIn || s.repository));
-    return machine;
+    if (!archive) throw new Error("Missing checkpoint");
+    await restore(machine, archive, !!s.signIn);
   }
 
   private async checkpoint(s: Session, machine?: Machine) {
     this.update(s, "saving");
+    return this.transfer(() => this.saveCheckpoint(s, machine));
+  }
+
+  private async saveCheckpoint(s: Session, machine?: Machine) {
     if (!machine && s.lease?.provider === this.provider.name) machine = (await this.provider.attach(s.lease)) ?? undefined;
     if (!machine) throw new Error("Sandbox unavailable");
     const next = { ...s, version: s.version + 1, resume: s.pendingResume ?? s.resume };
@@ -367,7 +396,8 @@ export class Sessions {
       const session = s;
       const reserved = (x: Session) => x.lease || this.jobs.has(x.id);
       if (!s.lease) {
-        requireThat(rows.filter(reserved).length < 2 && this.all().filter(reserved).length < 4, "Sandbox capacity reached");
+        requireThat(rows.filter(reserved).length < this.limits.member &&
+          this.all().filter(reserved).length < this.limits.total, "Sandbox capacity reached");
       }
       this.db.exec("BEGIN");
       try {
