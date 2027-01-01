@@ -207,7 +207,7 @@ export class Sessions {
       ...(s.claudeSecret && { claudeSecret: s.claudeSecret }),
       ...((s.signIn || s.repository) && { unprivileged: true }) };
     this.update(s, "starting");
-    const machine = await this.provider.create(s.lease);
+    const machine = await this.provider.create(s.lease, s.repository);
     s.lease.id = machine.id;
     s.lease.expires = machine.expires;
     this.update(s, "starting");
@@ -285,6 +285,7 @@ export class Sessions {
     this.update(s, "starting");
     const machine = await this.acquire(s, size);
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
+      if (s.repository) await machine.prepareRepository?.();
       this.update(s, "running");
       try {
         const turn = (model?: string) => execute(machine, { ...program, model, env: { ...program.env, ...env } },

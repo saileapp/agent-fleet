@@ -23,6 +23,8 @@ export interface Machine {
   id: string;
   expires: number;
   prepare?(): Promise<void>;
+  // Only for fresh machines, after checkout or checkpoint restoration.
+  prepareRepository?(): Promise<void>;
   run(command: Run): Promise<Result>;
   put(path: string, bytes: Uint8Array): Promise<void>;
   get(path: string, limit: number): Promise<Uint8Array>;
@@ -33,7 +35,7 @@ export interface Provider {
   readonly projectSecrets?: boolean;
   readonly resources?: { cpu: number; memoryMib: number; diskMib: number };
   readonly fullStackResources?: Provider["resources"];
-  create(lease: Lease): Promise<Machine>;
+  create(lease: Lease, repository?: string): Promise<Machine>;
   // Return null only for a confirmed absence. A transient error must not
   // cause Fleet to start a second sandbox for the same session.
   attach(lease: Lease): Promise<Machine | null>;

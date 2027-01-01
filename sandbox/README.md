@@ -187,6 +187,24 @@ the default on the next allocation. Sizing leaves repository permissions,
 Docker access and checkpoint identity unchanged. The list response reports
 overrides in `computeByAgent`, keyed by profile name.
 
+### Optional repository image
+
+An operator can publish a private `prebuild/current.json` beside the broker
+socket. Write a temporary file with mode 0600 and rename it after verifying
+a fresh boot. Set `base` to the active image ID, `image` to the captured
+Daytona image ID and `repository` to the string returned by `repositoryId`
+for the exact installation, name and access. This single entry applies to
+full-stack profiles with Docker enabled. Removing it restores the base
+image for new machines. Existing machines keep their disks.
+
+Use an isolated builder with no sign-ins, user checkpoints or production
+data. Keep image permissions separate from the runtime. A matching image
+must boot as a non-root user and supply `/usr/local/bin/fleet-prebuild`.
+Fleet runs that helper once as the image user after checkout or restore,
+before the first command. Keep it independent of checkout scripts and
+ignore stale dependencies when lockfiles differ. Only promote trusted
+images. They receive private checkpoints and may contain private artifacts.
+
 Only enable this for trusted members. Docker access is effectively
 administrative access to the disposable machine, including its files
 and login. In a Shell session use `docker compose` directly. In a Codex

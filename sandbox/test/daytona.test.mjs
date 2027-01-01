@@ -2,9 +2,42 @@ import test from "node:test";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { Daytona } from "@daytona/sdk";
 import { DaytonaProvider } from "../src/daytona.ts";
+
+test("a repository image is scoped to its grant, size and base and is read on each allocation", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "prebuild-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "current.json");
+  const lease = { ticket: randomUUID(), size: "full-stack", unprivileged: true, expires: Date.now()+600000 };
+  const used = [];
+  const client = { async create(image, options) {
+    used.push(image);
+    return { id: "box", name: options.name, labels: options.labels, user: "node",
+      image: { id: image }, state: "started", async refreshData() {},
+      lifecyclePolicy: { onTimeout: "delete", timeoutAt: new Date(lease.expires).toISOString() },
+      async exec({ argv }, opts) {
+        assert.deepEqual(argv, ["/usr/local/bin/fleet-prebuild"]);
+        assert.equal(opts.user, "node");
+        return { exitCode: 0 };
+      } };
+  } };
+  const provider = new DaytonaProvider(client, "img_base", true, path);
+  const entry = { repository: "grant", base: "img_base", image: "img_prepared" };
+  await provider.create(lease, "grant");
+  writeFileSync(path, JSON.stringify(entry));
+  await provider.create(lease, "other");
+  await provider.create({ ...lease, size: undefined }, "grant");
+  await provider.create(lease);
+  await (await provider.create(lease, "grant")).prepareRepository();
+  writeFileSync(path, JSON.stringify({ ...entry, base: "img_old" }));
+  await provider.create(lease, "grant");
+  assert.deepEqual(used, ["img_base","img_base","img_base","img_base","img_prepared","img_base"]);
+});
 
 test("full-stack leases raise both reservations and limits without changing other machines", async () => {
   const requests = [];

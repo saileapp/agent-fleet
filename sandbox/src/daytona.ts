@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { Daytona } from "@daytona/sdk";
 import type { Sandbox } from "@daytona/sdk/v2";
 import type { Lease, Machine, Provider } from "./provider.ts";
@@ -14,7 +14,7 @@ function owned(s: Sandbox, lease: Lease) {
   }
 }
 
-function machine(s: Sandbox, lease: Lease, setup?: string): Machine {
+function machine(s: Sandbox, lease: Lease, setup?: string, prebuilt = false): Machine {
   owned(s, lease);
   const expires = Date.parse(s.lifecyclePolicy?.timeoutAt ?? "");
   if (s.state !== "started" || s.lifecyclePolicy?.onTimeout !== "delete" ||
@@ -23,6 +23,12 @@ function machine(s: Sandbox, lease: Lease, setup?: string): Machine {
   }
   return {
     id: s.id, expires,
+    ...(prebuilt && { async prepareRepository() {
+      const result = await s.exec({ argv: ["/usr/local/bin/fleet-prebuild"] }, {
+        user: s.user, cwd: "/tmp", executionTimeoutSeconds: 180, timeoutSeconds: 195,
+      });
+      if (result.exitCode !== 0) throw Error("Repository prebuild setup failed");
+    } }),
     ...(setup && { async prepare() {
       const user = lease.unprivileged ? (s.user || "nobody") : (s.user || "root");
       const result = await s.exec({ argv: ["sh", "-c", setup, "fleet-setup", user] }, {
@@ -52,8 +58,10 @@ export class DaytonaProvider implements Provider {
   private setup?: string;
   private client: Client;
   private image: string | undefined;
+  private registry?: string;
 
-  constructor(client: Client, image: string | undefined, devTools = false) {
+  constructor(client: Client, image: string | undefined, devTools = false, registry?: string) {
+    this.registry = registry;
     this.compose = devTools;
     this.resources = devTools ? { cpu: 2, memoryMib: 4096, diskMib: 20480 } : { cpu: 1, memoryMib: 2048, diskMib: 10240 };
     if (devTools) this.setup = readFileSync(new URL("./dev-tools.sh", import.meta.url), "utf8");
@@ -61,10 +69,23 @@ export class DaytonaProvider implements Provider {
     this.image = image;
   }
 
-  async create(lease: Lease) {
+  private prebuild(lease: Lease, repository?: string): string | undefined {
+    if (!this.compose || !this.image || !this.registry || !repository ||
+        !lease.unprivileged || lease.size !== "full-stack" || !existsSync(this.registry)) return;
+    // The operator atomically publishes verified image IDs. A different
+    // installation, permission level or base must never inherit this disk.
+    const entry = JSON.parse(readFileSync(this.registry, "utf8"));
+    if (entry.repository !== repository || entry.base !== this.image) return;
+    if (typeof entry.image !== "string" || !/^img_[a-zA-Z0-9_-]+$/.test(entry.image))
+      throw Error("Invalid repository image");
+    return entry.image;
+  }
+
+  async create(lease: Lease, repository?: string) {
     const resources = lease.size === "full-stack" ? this.fullStackResources : this.resources;
+    const prebuilt = this.prebuild(lease, repository);
     const deadline = Date.now() + 120_000;
-    const s = await this.client.create(this.image, {
+    const s = await this.client.create(prebuilt ?? this.image, {
       // The standard Linux image defaults to root. A custom image
       // supplies its own non-root user, verified before private restore.
       ...(lease.unprivileged && !this.image && { user: "nobody" }),
@@ -83,7 +104,11 @@ export class DaytonaProvider implements Provider {
     // Detail reads carrying labels and expiry can lag the batch wait endpoint.
     do {
       await s.refreshData();
-      if (s.state === "started") return machine(s, lease, this.setup);
+      if (s.state === "started") {
+        if (prebuilt && (!s.user || s.user === "root" || s.user === "0" || s.image?.id !== prebuilt))
+          throw Error("Unexpected prebuilt machine");
+        return machine(s, lease, this.setup, !!prebuilt);
+      }
       await delay(500);
     } while (Date.now() < deadline);
     throw new Error("Startup timed out");
