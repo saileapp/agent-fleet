@@ -6,10 +6,12 @@ import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Daytona } from "@daytona/sdk";
 import { DaytonaProvider } from "./daytona.ts";
-import { googleLogins, tokenFile } from "./google-login.ts";
+import { googleLogins } from "./google-login.ts";
+import { finishEnrollment, loginCommand, prepareEnrollment } from "./google-enrollment.ts";
 import type { Grant } from "./server.ts";
 
 process.umask(0o077);
+let stage = "checking the private configuration";
 async function main() {
   const socket = process.env.AF_SANDBOX_SOCKET ?? "";
   const dir = dirname(socket);
@@ -53,18 +55,24 @@ async function main() {
       if ((await terminal.question("Continue? [y/N] ")).trim().toLowerCase() !== "y") return;
       const lease = {provider:provider.name, ticket:randomUUID(), unprivileged:true, expires:Date.now()+600000};
       try {
+        stage = "creating the temporary Daytona machine";
         const machine = await provider.create(lease);
-        const result = await machine.run({argv:["sh","-ec",
-          'test "$(id -u)" -gt 0; umask 077; mkdir -p /var/tmp/fleet/home; agy --version'],seconds:15});
-        if (result.exit !== 0) throw Error();
+        stage = "preparing the image user and login command";
+        await prepareEnrollment(machine);
         console.log("Open the terminal for fleet-" + lease.ticket + " in your private Daytona dashboard.");
-        console.log("Run this there as the image user, sign in with Google, then exit agy to list models.");
-        console.log("cd /tmp && export HOME=/var/tmp/fleet/home && agy; agy models");
-        console.log("Enter the authorization code only in agy. Return here with the Gemini model name only.");
-        const model = (await terminal.question("Gemini model (as listed): ",{signal:AbortSignal.timeout(480000)})).trim();
-        const bytes = await machine.get(tokenFile,65536);
-        accounts.connect(owner,model,bytes);
-        console.log("Google login saved. Start a new Gemini session in Fleet.");
+        console.log("Run this in that terminal and enter any authorization code only in agy.");
+        console.log(loginCommand);
+        console.log("When you see Login file ready, enter the model here. Type cancel to discard this sandbox.");
+        const deadline = Math.min(Date.now()+480000,machine.expires-30000);
+        stage = "waiting for the model selection before the login deadline";
+        const saved = await finishEnrollment(machine, async () => {
+          const left = deadline - Date.now();
+          if (left <= 0) throw Error();
+          return terminal.question("Gemini model (as listed): ",{signal:AbortSignal.timeout(left)});
+        }, (model,bytes) => { accounts.connect(owner,model,bytes); },
+        message => console.log(message + " Retry here before the sandbox expires, or type cancel."));
+        if (saved) console.log("Google login saved. Start a new Gemini session in Fleet.");
+        else console.log("Google enrollment cancelled.");
       } finally {
         try { await provider.destroy(lease); console.log("Temporary login sandbox deleted."); }
         catch { console.error("Could not confirm deletion. Check fleet-" + lease.ticket + " in Daytona."); process.exitCode=1; }
@@ -74,6 +82,6 @@ async function main() {
 }
 
 main().catch(() => {
-  console.error("Google enrollment failed. Check the private configuration, CLI login and model selection.");
+  console.error("Google enrollment failed while " + stage + ".");
   process.exitCode=1;
 });

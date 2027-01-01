@@ -6,14 +6,27 @@ const dir = "/var/tmp/fleet/home/.gemini/antigravity-cli";
 export const tokenFile = dir + "/antigravity-oauth-token";
 const maxBytes = 65536;
 
+// Only static, non-sensitive validation messages may reach the terminal.
+export class GoogleLoginError extends Error {}
+
+export function validateGoogleModel(model: string) {
+  if (!/^gemini[-. ][a-z0-9 ._()-]{1,100}$/i.test(model))
+    throw new GoogleLoginError("Enter only the Gemini model name printed by agy models.");
+}
+
 function parse(bytes: Uint8Array) {
-  if (!bytes.length || bytes.length > maxBytes) throw Error("Invalid Google login size");
+  if (!bytes.length || bytes.length > maxBytes) throw new GoogleLoginError("Google login file is empty or too large.");
   let login;
   try { login = JSON.parse(Buffer.from(bytes).toString("utf8")); }
-  catch { throw Error("Invalid Google login"); }
-  if (login?.auth_method !== "consumer" || typeof login.token?.refresh_token !== "string"
-      || !login.token.refresh_token.trim() || (login.id_token_email != null && typeof login.id_token_email !== "string"))
-    throw Error("Expected a personal Antigravity login");
+  catch { throw new GoogleLoginError("Google login file is not valid JSON. Sign in again in this sandbox."); }
+  // Native CLI files may omit the method. A non-consumer selection
+  // or an API key is never accepted as a personal subscription.
+  if ((login?.auth_method !== undefined && login.auth_method !== "consumer") || login?.api_key || login?.GEMINI_API_KEY)
+    throw new GoogleLoginError("Unsupported Google login method. Use a personal Google sign-in.");
+  if (typeof login?.token?.refresh_token !== "string" || !login.token.refresh_token.trim())
+    throw new GoogleLoginError("The native Google file has no refresh token. Complete sign-in in agy.");
+  if (login.id_token_email != null && typeof login.id_token_email !== "string")
+    throw new GoogleLoginError("Unexpected account field in the Google login file.");
   return { refresh: login.token.refresh_token as string, email: login.id_token_email?.trim().toLowerCase() as string | undefined };
 }
 
@@ -51,7 +64,7 @@ export function googleLogins(file: string, key: Buffer) {
     disconnect: (owner: string) => db.prepare("DELETE FROM google_logins WHERE owner=?").run(owner),
     connect(owner: string, model: string, bytes: Uint8Array) {
       parse(bytes);
-      if (!/^gemini[-. ][a-z0-9 ._()-]{1,100}$/i.test(model)) throw Error("Choose a Gemini model from agy models");
+      validateGoogleModel(model);
       const connection = randomUUID();
       const {revision, encrypted} = seal(owner, connection, model, bytes);
       db.prepare("INSERT OR REPLACE INTO google_logins VALUES(?,?,?,?,?)").run(owner, connection, revision, model, encrypted);

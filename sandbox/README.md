@@ -287,9 +287,12 @@ with access to that private Daytona project. From the broker directory
 with its normal environment and private socket configuration, run
 `node src/connect-google.ts connect`. Append the tenant and member IDs
 when more than one membership is configured. The helper prints the
-machine name. Sign in directly through `agy` in its Daytona terminal,
+machine name. Run `bash /var/tmp/fleet/login` in that Daytona terminal,
+sign in directly through `agy`,
 exit, then enter the exact Gemini model from `agy models` in the helper.
-The helper removes the machine. No personal profile disk is needed.
+If a validation check fails, correct it in the same sandbox and retry
+at the prompt. Type `cancel` to abort. The helper removes the machine
+on completion, cancellation or timeout. No profile disk is needed.
 
 Fleet stores the selected model and encrypted personal login in
 `google.sqlite` alongside the broker database. Each turn receives its
