@@ -19,6 +19,7 @@ interface Session {
   version: number;
   resume: boolean;
   signIn?: Program["signIn"];
+  trustedDevelopment?: boolean;
   claudeSecret?: string;
   googleConnection?: string;
   loginSlot?: string;
@@ -368,12 +369,15 @@ export class Sessions {
         requireThat(rows.length < 100, "Session storage limit reached");
         s = { id: randomUUID(), owner, agent, title: input.trim().split("\n")[0].slice(0, 72),
           repository: programs[agent].repository && repositoryId(programs[agent].repository),
+          trustedDevelopment: programs[agent].trustedDevelopment,
           claudeSecret: programs[agent].secret, loginSlot: programs[agent].loginSlot,
           googleConnection: programs[agent].signIn === "gemini-member" ? this.google?.connection(owner) : undefined,
           signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
       }
       requireThat(s && Object.hasOwn(programs, s.agent), "Session or agent unavailable");
       requireThat(s.signIn === programs[s.agent].signIn, "Profile changed. Start a new session.");
+      requireThat(!s.trustedDevelopment || programs[s.agent].trustedDevelopment === true,
+        "Development access revoked. Start a new session.");
       requireThat(s.loginSlot === programs[s.agent].loginSlot, "Login changed. Start a new session.");
       if (s.signIn === "claude-member") {
         requireThat(this.provider.projectSecrets && s.claudeSecret && s.claudeSecret === programs[s.agent].secret,
@@ -412,7 +416,9 @@ export class Sessions {
         if (this.db.isTransaction) this.db.exec("ROLLBACK");
         throw e;
       }
-      const program = compose ? { start: compose } : programs[session.agent];
+      // Never elevate an existing checkpoint when an operator enables development.
+      const program: Program = compose ? { start: compose }
+        : { ...programs[session.agent], trustedDevelopment: session.trustedDevelopment };
       const run = () => this.run(session, request, input, program, !!compose);
       if (program.signIn === "codex-member") {
         // Wait before allocating compute or issuing Git credentials. Only one

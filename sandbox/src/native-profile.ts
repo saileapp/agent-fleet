@@ -5,17 +5,17 @@ export const isNative = (mode?: Program["signIn"]) => mode === "claude-member" |
 // A reference names a user-controlled project secret. The provider, not
 // the broker, attaches it to only the requesting Claude sandbox.
 export function nativeProfile(program: Program, owner: string, assigned: Map<string,string>): Program {
-  const { signIn, secret, repository } = program;
+  const { signIn, secret, repository, trustedDevelopment } = program;
   if (Object.hasOwn(program,"volume")) throw Error("Remove the obsolete profile disk setting");
   if (signIn === "claude-member") {
     if (typeof secret !== "string" || !/^[A-Z][A-Z0-9_]{2,100}$/.test(secret))
       throw Error("Expected a project secret name");
     if (assigned.has(secret) && assigned.get(secret) !== owner) throw Error("Secret already assigned");
     assigned.set(secret, owner);
-    return { signIn, secret, repository, start: ["claude"] };
+    return { signIn, secret, repository, trustedDevelopment, start: ["claude"] };
   }
   if (signIn !== "gemini-member" || secret !== undefined) throw Error("Invalid native profile");
-  return { signIn, repository, start: ["agy"] };
+  return { signIn, repository, trustedDevelopment, start: ["agy"] };
 }
 
 // Runs *inside* the sandbox. Keep
@@ -24,7 +24,7 @@ export function nativeProfile(program: Program, owner: string, assigned: Map<str
 export const nativeRunner = String.raw`
 const {readFileSync} = require("node:fs");
 const {spawnSync} = require("node:child_process");
-const [cli, previous, model] = process.argv.slice(1);
+const [cli, previous, model, mode] = process.argv.slice(1);
 const claude = cli === "claude";
 const fail = message => { console.log(message); process.exit(1); };
 const login = claude ? "Check your personal Claude project secret." : "Check the saved Antigravity login and Gemini model.";
@@ -44,6 +44,22 @@ if (claude) {
 }
 const input = readFileSync(0,"utf8");
 const args = ["--output-format","json"];
+if (mode === "development") {
+  if (claude) args.push("--allowedTools", "Bash", "Edit", "Write");
+  else {
+    // The login manager creates this private home before each turn.
+    // Seed once. Keep subsequent user settings and explicit deny rules.
+    const path = process.env.HOME + "/.gemini/antigravity-cli/settings.json";
+    try {
+      require("node:fs").writeFileSync(path, JSON.stringify({
+        enableTerminalSandbox: false, permissions: { allow: ["command(*)"] },
+      }), { flag: "wx", mode: 0o600 });
+    } catch (err) {
+      if (err.code !== "EEXIST") fail("Could not initialize development settings.");
+    }
+    args.push("--mode=accept-edits");
+  }
+}
 if (previous) args.push(claude ? "--resume" : "--conversation", previous);
 if (claude) args.push("--print");
 else args.push("--disable-slash-commands", "--model", model, "--print=" + input);

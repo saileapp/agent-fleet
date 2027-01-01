@@ -188,6 +188,24 @@ Agent text never triggers either operation. The CLI's workspace-write
 policy remains enabled. Docker containers, volumes and images are
 ephemeral. Recreate services after sleep. Use disposable development data.
 
+### Trusted development profiles
+
+An operator can add `"trustedDevelopment": true` to a repository program
+in the private `members.json` and restart the broker. This requires
+`AF_SANDBOX_DEV_TOOLS=1`, a custom Daytona image and a Codex, Claude or
+Gemini member login. The setting applies to new sessions. Existing
+restricted sessions stay restricted. Revoking the setting blocks further
+tasks on trusted sessions. Release those machines after revocation.
+
+Enable this only for a trusted user working on trusted code. The agent can
+run shell commands without a human prompt and control Docker inside the
+disposable machine. This includes access to credentials and files there.
+Never mount a host socket or run untrusted pull requests in this profile.
+Codex uses full access inside Daytona for both new and resumed tasks.
+Claude preapproves Bash, Edit and Write. Gemini uses accept-edits mode
+and a private command allow rule. No other member profile inherits this
+setting. The explicit Compose buttons remain available.
+
 For a project with its own startup sequence, use a **Shell** session
 and run its documented setup and build scripts there. **Start services**
 only runs Compose. It won't generate an environment file, launch a

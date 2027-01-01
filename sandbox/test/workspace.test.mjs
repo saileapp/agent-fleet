@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codexDevice, execute, restore, save } from "../src/workspace.ts";
+import { codexDevice, execute, restore, save, validateDevelopment } from "../src/workspace.ts";
 
 // Only fixed test scripts and synthetic files. Map all sandbox paths to a
 // fresh private directory and never inherit credentials from the runner.
@@ -88,4 +88,30 @@ test("failed sign-in never runs a prompt and does not return the login transcrip
     assert.doesNotMatch(e.stdout, /one-time-code/);
     return true;
   });
+});
+
+test("development requires operator opt-in on an isolated member repository", () => {
+  const p = { trustedDevelopment:true, signIn:"codex-member", repository:{name:"org/example", installation:23} };
+  validateDevelopment({}, false, "default");
+  for (const signIn of ["codex-member","gemini-member","claude-member"])
+    validateDevelopment({...p,signIn}, true, "agent");
+  for (const other of [{repository:undefined},{signIn:"codex-device"},{signIn:undefined},{trustedDevelopment:"true"}])
+    assert.throws(() => validateDevelopment({...p,...other}, true, "agent"));
+  assert.throws(() => validateDevelopment(p,false,"agent"));
+  assert.throws(() => validateDevelopment(p,true,"default"));
+});
+
+test("trusted Codex uses the same outer boundary for both new and resumed tasks", async () => {
+  for (const resume of [false,true]) {
+    let args;
+    const m = {async put(){}, async run({argv}) { args = argv.slice(5); return {exit:0,output:"ok"}; }};
+    const profile = {...codexDevice,signIn:"codex-member"};
+    await execute(m, profile, "hello", resume);
+    assert.ok(!args.includes("danger-full-access"));
+    await execute(m, {...profile,trustedDevelopment:true}, "hello", resume);
+    assert.equal(args[args.indexOf("--sandbox")+1], "danger-full-access");
+    assert.ok(args.includes('approval_policy="never"'));
+    assert.ok(args.includes('cli_auth_credentials_store="file"'));
+    assert.equal(args.includes("resume"), resume);
+  }
 });

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Daytona } from "@daytona/sdk";
 import { DaytonaProvider } from "./daytona.ts";
-import { codexDevice } from "./workspace.ts";
+import { codexDevice, validateDevelopment } from "./workspace.ts";
 import { googleSigner } from "./cloud-kms.ts";
 import { githubApp, repositoryId } from "./repository.ts";
 import { Sessions, sandboxLimits } from "./sessions.ts";
@@ -29,10 +29,13 @@ const grants: Grant[] = JSON.parse(readFileSync(join(dir, "members.json"), "utf8
 const bootstrapCodex = process.env.AF_SANDBOX_CODEX_BOOTSTRAP === "1";
 let checkpointKey: Buffer | undefined;
 let authorize: ReturnType<typeof githubApp> | undefined;
+const image = required("AF_SANDBOX_IMAGE");
+const devTools = process.env.AF_SANDBOX_DEV_TOOLS === "1";
 const assigned = new Map<string,string>();
 for (const grant of grants) {
   if (!grant.tenant || !grant.member || !grant.programs) throw new Error("Invalid membership");
   for (const [name, program] of Object.entries(grant.programs)) {
+    validateDevelopment(program, devTools, image);
     if (program.repository !== undefined) {
       repositoryId(program.repository);
       authorize ??= githubApp(required("AF_SANDBOX_GITHUB_APP_ID"), googleSigner(
@@ -57,7 +60,7 @@ for (const grant of grants) {
     if (program.signIn !== undefined) {
       if (program.signIn !== "codex-device" && program.signIn !== "codex-member") throw new Error("Unsupported sign-in");
       if (required("AF_SANDBOX_IMAGE") === "default" && !bootstrapCodex) throw new Error("Use an agent image or enable Codex setup");
-      grant.programs[name] = { ...codexDevice, signIn: program.signIn, loginSlot: program.loginSlot, repository: program.repository };
+      grant.programs[name] = { ...codexDevice, trustedDevelopment: program.trustedDevelopment, signIn: program.signIn, loginSlot: program.loginSlot, repository: program.repository };
       if (program.signIn === "codex-member") {
         const fileStore = ["-c", 'cli_auth_credentials_store="file"'];
         grant.programs[name].start = ["codex", ...fileStore, ...codexDevice.start.slice(1)];
@@ -70,9 +73,7 @@ for (const grant of grants) {
 }
 
 const client = new Daytona({ apiKey: required("DAYTONA_API_KEY"), events: { enabled: false } });
-const image = required("AF_SANDBOX_IMAGE");
-const provider = new DaytonaProvider(client.v2, image === "default" ? undefined : image,
-  process.env.AF_SANDBOX_DEV_TOOLS === "1");
+const provider = new DaytonaProvider(client.v2, image === "default" ? undefined : image, devTools);
 const db = new DatabaseSync(join(dir, "sessions.sqlite"));
 // Acquire the process lock before replacing a socket left by a crash.
 db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");

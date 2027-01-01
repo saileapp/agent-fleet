@@ -5,6 +5,7 @@ import type { Repository } from "./repository.ts";
 
 export interface Program {
   repository?: Repository;
+  trustedDevelopment?: boolean;
   signIn?: "codex-device" | "codex-member" | "claude-member" | "gemini-member";
   secret?: string;
   loginSlot?: string;
@@ -21,6 +22,15 @@ export const codexDevice: Program = {
   resume: ["codex", "exec", "resume", "--last", "--skip-git-repo-check", "-"],
   env: { NO_COLOR: "1", TERM: "dumb" },
 };
+
+// Only the operator can opt a repository profile into the outer sandbox.
+export function validateDevelopment(program: Program, devTools: boolean, image: string) {
+  if (program.trustedDevelopment === undefined || program.trustedDevelopment === false) return;
+  if (program.trustedDevelopment !== true || !program.repository || !devTools || !image || image === "default" ||
+      !(program.signIn === "codex-member" || isNative(program.signIn))) {
+    throw Error("Trusted development requires a repository, member login, agent image and isolated Docker");
+  }
+}
 
 export const taskSeconds = 600;
 export const maxBytes = 32 * 1024 * 1024;
@@ -138,9 +148,15 @@ export async function execute(machine: Machine, program: Program, input: string,
   const file = "/tmp/input-" + randomUUID();
   const native = isNative(program.signIn);
   if (native && resume && !conversation) throw Error("Missing conversation ID");
-  const argv = native
-    ? ["node", "-e", nativeRunner, program.start[0], conversation ?? "", program.model ?? ""]
-    : resume && program.resume ? program.resume : program.start;
+  let argv = resume && program.resume ? program.resume : program.start;
+  if (native) {
+    argv = ["node", "-e", nativeRunner, program.start[0], conversation ?? "", program.model ?? ""];
+    if (program.trustedDevelopment) argv.push("development");
+  } else if (program.signIn === "codex-member" && program.trustedDevelopment) {
+    argv = ["codex", "-c", 'cli_auth_credentials_store="file"', "-c", 'approval_policy="never"',
+      "exec", "--sandbox", "danger-full-access", ...(resume ? ["resume", "--last"] : []),
+      "--skip-git-repo-check", "-"];
+  }
   await machine.put(file, Buffer.from(input));
   // A prompt is data on stdin. Only the explicitly configured shell profile
   // interprets it as a script. Limit output before it crosses the SDK.

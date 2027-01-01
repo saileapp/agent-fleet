@@ -188,7 +188,7 @@ test("Google sessions share one login, retain the first rotation and reject a fo
 
 test("native runner uses explicit IDs for both CLIs and never emits account or diagnostic JSON", () => {
   const id = randomUUID();
-  for (const cli of ["claude","agy"]) {
+  for (const cli of ["claude","agy"]) for (const development of [false,true]) {
     const lines = [];
     const calls = [];
     const spawnSync = (command,args,options) => {
@@ -199,12 +199,18 @@ test("native runner uses explicit IDs for both CLIs and never emits account or d
         : cli === "claude" ? {session_id:id,result:"response"} : {conversation_id:id,response:"response"};
       return {status:0,stdout:JSON.stringify(data),stderr:"private"};
     };
+    let settings;
     runInNewContext(nativeRunner,{
-      require: () => ({readFileSync:()=>"--user-input",spawnSync}), Buffer,
-      process:{argv:["node",cli,id,"gemini-test"],env:cli==="claude"?{CLAUDE_CODE_OAUTH_TOKEN:"fixture"}:{},getuid:()=>1000,exit:()=>assert.fail("unexpected exit")},
+      require: () => ({readFileSync:()=>"--user-input",spawnSync,
+        writeFileSync:(_path,value,options)=>{assert.equal(options.flag,"wx");settings=JSON.parse(value);}}), Buffer,
+      process:{argv:["node",cli,id,"gemini-test",development?"development":""],env:cli==="claude"?{CLAUDE_CODE_OAUTH_TOKEN:"fixture"}:{},getuid:()=>1000,exit:()=>assert.fail("unexpected exit")},
       console:{log:line=>lines.push(line)},
     });
     const {args,options} = calls.at(-1);
+    assert.equal(args.includes("--allowedTools"), development && cli==="claude");
+    assert.equal(args.includes("--mode=accept-edits"), development && cli==="agy");
+    assert.equal(!!settings, development && cli==="agy");
+    if (settings) assert.deepEqual(settings.permissions.allow,["command(*)"]);
     assert.ok(args.includes(id));
     assert.ok(args.includes(cli==="claude"?"--resume":"--conversation"));
     assert.ok(!args.includes("--continue"));
@@ -212,4 +218,25 @@ test("native runner uses explicit IDs for both CLIs and never emits account or d
     else assert.ok(args.includes("--print=--user-input"));
     assert.deepEqual(lines,[id,"response"]);
   }
+});
+
+test("a request cannot elevate an old session and revocation blocks a trusted checkpoint", async t => {
+  const {sessions,machines,provider} = fixture(t);
+  provider.attach = async lease => machines.find(m => m.id===lease.id);
+  const p = {signIn:"claude-member",secret:"TEST_CLAUDE",start:["claude"]};
+  const run = id => sessions.dispatch("a",{agent:p},{action:"run",agent:"agent",id,input:"test",
+    request:randomUUID(),trustedDevelopment:true}).id;
+  const old = run();
+  await sessions.drain();
+  assert.ok(!machines[0].argv.includes("development"));
+  p.trustedDevelopment = true;
+  run(old);
+  await sessions.drain();
+  assert.equal(sessions.dispatch("a",{agent:p},{action:"get",id:old}).version,2);
+  assert.ok(!machines[0].argv.includes("development"));
+  const fresh = run();
+  await sessions.drain();
+  assert.ok(machines.at(-1).argv.includes("development"));
+  p.trustedDevelopment = false;
+  assert.throws(() => run(fresh), /revoked/);
 });
