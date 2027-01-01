@@ -20,6 +20,7 @@ test("installation tokens require one matching repository and only requested per
   for (const name of ["https://github.com/a/b", "a/..", "-o/x", "a/b\n", "a/b/c"])
     assert.throws(() => repositoryId({ ...repo, name }));
   const requests = [];
+  assert.throws(() => repositoryId({ ...repo, size: "unknown" }), /Invalid repository/);
   let result;
   const issue = githubApp("123", async () => Buffer.from("test-signature"), async (url, options) => {
     requests.push({ url, ...options });
@@ -66,9 +67,12 @@ test("real Git branches, commits, staged and dirty files survive a machine repla
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial");
   git("branch", "topic");
   let box, issued = 0, revoked = 0, fail = false;
+  const sizes = [];
   const provider = {
     name: "test",
+    fullStackResources: { cpu: 4, memoryMib: 12288, diskMib: 32768 },
     async create(lease) {
+      sizes.push(lease.size);
       assert.ok(lease.unprivileged);
       const dir = directory(t);
       const local = path => path.replace(/^\/(?:var\/)?tmp\//, dir + "/");
@@ -147,8 +151,11 @@ test("real Git branches, commits, staged and dirty files survive a machine repla
   assert.match(send("get").tasks.at(-1).output, /preserved/);
   send("sleep");
   await sessions.drain();
+  programs.shell.repository = { ...repo, size: "full-stack" };
+  assert.equal(send("list").computeByAgent.shell.memoryMib, 12288);
   send("run", check);
   await sessions.drain();
+  assert.deepEqual(sizes, [undefined, undefined, "full-stack"]);
   assert.equal(send("get").status, "ready");
   assert.match(send("get").tasks.at(-1).output, /preserved/);
   assert.equal(issued, 4);

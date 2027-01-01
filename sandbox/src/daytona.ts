@@ -47,6 +47,7 @@ export class DaytonaProvider implements Provider {
   readonly name = "daytona-v2";
   readonly projectSecrets = true;
   readonly resources;
+  readonly fullStackResources = { cpu: 4, memoryMib: 12288, diskMib: 32768 };
   readonly compose: boolean;
   private setup?: string;
   private client: Client;
@@ -61,6 +62,7 @@ export class DaytonaProvider implements Provider {
   }
 
   async create(lease: Lease) {
+    const resources = lease.size === "full-stack" ? this.fullStackResources : this.resources;
     const deadline = Date.now() + 120_000;
     const s = await this.client.create(this.image, {
       // The standard Linux image defaults to root. A custom image
@@ -69,8 +71,8 @@ export class DaytonaProvider implements Provider {
       ...(lease.claudeSecret && { secrets: [{ name: lease.claudeSecret, env: "CLAUDE_CODE_OAUTH_TOKEN" }] }),
       name: name(lease), idempotencyKey: lease.ticket,
       labels: { "fleet-ticket": lease.ticket },
-      resources: { ...this.resources, cpuMax: this.resources.cpu, memoryMaxMib: this.resources.memoryMib,
-        diskMaxMib: this.resources.diskMib },
+      resources: { ...resources, cpuMax: resources.cpu, memoryMaxMib: resources.memoryMib,
+        diskMaxMib: resources.diskMib },
       lifecyclePolicy: { timeoutSeconds: Math.floor((lease.expires - Date.now()) / 1000),
         onTimeout: "delete", wakeOnRequest: false },
       waitSeconds: 0, createTimeoutSeconds: 120,

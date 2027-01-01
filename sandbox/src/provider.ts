@@ -3,6 +3,7 @@
 export interface Lease {
   provider: string;
   ticket: string;
+  size?: "full-stack";
   unprivileged?: boolean;
   claudeSecret?: string;
   id?: string;
@@ -31,6 +32,7 @@ export interface Provider {
   readonly compose?: boolean;
   readonly projectSecrets?: boolean;
   readonly resources?: { cpu: number; memoryMib: number; diskMib: number };
+  readonly fullStackResources?: Provider["resources"];
   create(lease: Lease): Promise<Machine>;
   // Return null only for a confirmed absence. A transient error must not
   // cause Fleet to start a second sandbox for the same session.

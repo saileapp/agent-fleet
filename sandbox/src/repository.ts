@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import type { Machine } from "./provider.ts";
+import type { Lease, Machine } from "./provider.ts";
 
 export interface Repository {
   name: string;
   installation: number;
   access?: "read" | "write";
+  size?: Lease["size"];
 }
 export type Authorize = (repo: Repository) => Promise<{ token: string; revoke(): Promise<void> }>;
 
@@ -13,6 +14,7 @@ export function repositoryId(repo: Repository) {
       !/^[a-z0-9][a-z0-9-]*\/[a-z0-9_.-]+$/i.test(repo.name) ||
       /\/(?:\.|\.\.)$|\.git$/i.test(repo.name) ||
       !Number.isSafeInteger(repo.installation) || repo.installation < 1 ||
+      (repo.size !== undefined && repo.size !== "full-stack") ||
       (repo.access !== undefined && repo.access !== "read" && repo.access !== "write")) {
     throw Error("Invalid repository grant");
   }

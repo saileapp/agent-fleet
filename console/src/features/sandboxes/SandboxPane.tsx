@@ -23,7 +23,7 @@ export function SandboxPane(props: Props) {
 }
 
 function SessionView({ paneId, id, headerActions, access }: Props & { access: NonNullable<ReturnType<typeof useSandboxes>> }) {
-  const { agents, scope, refresh, compute } = access;
+  const { agents, scope, refresh } = access;
   const tr = useT();
   const confirm = useConfirm();
   const [session, setSession] = useState<Detail>();
@@ -99,7 +99,9 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   }
 
   const canRun = !id || (session && ["ready", "sleeping"].includes(session.status) && agents.includes(session.agent));
-  const shell = (session?.agent ?? agent) === "shell";
+  const selected = session?.agent ?? agent;
+  const compute = access.computeByAgent?.[selected] ?? access.compute;
+  const shell = selected === "shell";
   const title = session?.title ?? (id ? tr("sandbox.loading") : tr("sandbox.new"));
   const lost = session && ["interrupted", "save_failed"].includes(session.status);
   return <div className="mirrorview sb-pane">

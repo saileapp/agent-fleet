@@ -6,6 +6,22 @@ import { createServer } from "node:http";
 import { Daytona } from "@daytona/sdk";
 import { DaytonaProvider } from "../src/daytona.ts";
 
+test("full-stack leases raise both reservations and limits without changing other machines", async () => {
+  const requests = [];
+  const client = { async create(_, opts) {
+    requests.push(opts.resources);
+    throw Error("captured");
+  } };
+  const provider = new DaytonaProvider(client, "fixture", true);
+  for (const size of ["full-stack", undefined]) {
+    await assert.rejects(provider.create({ size, ticket: randomUUID(), expires: Date.now() + 3600000 }), /captured/);
+  }
+  assert.deepEqual(requests, [
+    { cpu: 4, cpuMax: 4, memoryMib: 12288, memoryMaxMib: 12288, diskMib: 32768, diskMaxMib: 32768 },
+    { cpu: 2, cpuMax: 2, memoryMib: 4096, memoryMaxMib: 4096, diskMib: 20480, diskMaxMib: 20480 },
+  ]);
+});
+
 test("v2 SDK creates, waits, executes, transfers and verifies ownership before deletion", async t => {
   const lease = { provider: "daytona-v2", ticket: randomUUID(), expires: Date.now() + 3600000 };
   const id = "sbx_fixture";

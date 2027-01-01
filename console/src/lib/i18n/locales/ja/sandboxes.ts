@@ -54,7 +54,7 @@ export const sandboxes = {
   "sandbox.send": "送信",
   "sandbox.checkpoint": "チェックポイント {n}",
   "sandbox.exit": "終了コード {n}",
-  "sandbox.compute": "{provider} · {cpu} vCPU · メモリ {ram} GiB · ディスク {disk} GiB",
+  "sandbox.compute": "{provider} · CPU {cpu} コア · メモリ {ram} GiB · ディスク {disk} GiB",
   "sandbox.starting": "起動中",
   "sandbox.running": "実行中",
   "sandbox.saving": "保存中",

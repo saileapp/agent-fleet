@@ -40,7 +40,12 @@ async function mount(enabled = true, device = false) {
     const body = JSON.parse(String(init.body));
     requests.push(body);
     const session = { id, title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
-    if (body.action === "list") return Response.json({ sessions: status ? [session] : [], agents: device ? ["Codex"] : ["shell"], compose: device, deviceLogin: device ? ["Codex"] : [] });
+    if (body.action === "list") return Response.json({
+      sessions: status ? [session] : [], agents: device ? ["Codex"] : ["shell", "builder"],
+      compose: device, deviceLogin: device ? ["Codex"] : [],
+      compute: { provider: "test", cpu: 2, memoryMib: 4096, diskMib: 20480 },
+      computeByAgent: { builder: { provider: "test", cpu: 4, memoryMib: 12288, diskMib: 32768 } },
+    });
     if (body.action === "get") return Response.json({ ...session,
       tasks: [{ input: "pwd", output: "saved output", created: 1, exit: 0 }] });
     status = body.action === "sleep" ? "sleeping" : "ready";
@@ -67,6 +72,18 @@ const click = async (title: string) => {
   expect(button, title).toBeTruthy();
   await act(async () => button!.click());
 };
+
+it("shows the selected profile's allocation before launch", async () => {
+  history.replaceState({}, "", "/?sandbox=new");
+  await mount();
+  const select = host.querySelector<HTMLSelectElement>(".sb-toolbar select")!;
+  expect(host.textContent).toContain("4 GiB RAM");
+  await act(async () => {
+    select.value = "builder";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(host.textContent).toContain("12 GiB RAM · 32 GiB disk");
+});
 
 it("launches a sandbox in a real layout tab and keeps its history after sleep without starting the worker", async () => {
   const requests = await mount();

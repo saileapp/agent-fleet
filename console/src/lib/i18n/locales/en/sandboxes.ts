@@ -56,7 +56,7 @@ export const sandboxes: Record<keyof typeof jaSandboxes, string> = {
   "sandbox.send": "Send",
   "sandbox.checkpoint": "Checkpoint {n}",
   "sandbox.exit": "Exit {n}",
-  "sandbox.compute": "{provider} · {cpu} vCPU · {ram} GiB RAM · {disk} GiB disk",
+  "sandbox.compute": "{provider} · {cpu} CPU cores · {ram} GiB RAM · {disk} GiB disk",
   "sandbox.starting": "starting",
   "sandbox.running": "running",
   "sandbox.saving": "saving",

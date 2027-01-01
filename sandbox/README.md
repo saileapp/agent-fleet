@@ -178,6 +178,15 @@ root inside the sandbox before any workspace restore. Never
 run that script on a control-plane host. It starts a private Docker
 daemon inside the sandbox. There is no external Docker socket.
 
+For a repository that needs more memory to build and run its services,
+set `"size": "full-stack"` inside that profile's `repository` object in
+`members.json`. Daytona reserves 4 cores, 12 GiB RAM and 32 GiB disk for
+each new machine on this profile. Restart the idle broker after editing.
+Warm machines keep their size until released. Removing the setting restores
+the default on the next allocation. Sizing leaves repository permissions,
+Docker access and checkpoint identity unchanged. The list response reports
+overrides in `computeByAgent`, keyed by profile name.
+
 Only enable this for trusted members. Docker access is effectively
 administrative access to the disposable machine, including its files
 and login. In a Shell session use `docker compose` directly. In a Codex

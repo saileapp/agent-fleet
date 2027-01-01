@@ -193,7 +193,7 @@ export class Sessions {
     }
   }
 
-  private async acquire(s: Session) {
+  private async acquire(s: Session, size: Lease["size"]) {
     if (s.lease) {
       requireThat(s.lease.provider === this.provider.name, "Provider unavailable");
       if (s.lease.expires > this.now() + (taskSeconds + 120) * 1000) {
@@ -203,7 +203,7 @@ export class Sessions {
         await this.provider.destroy(s.lease);
       }
     }
-    s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute,
+    s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute, size,
       ...(s.claudeSecret && { claudeSecret: s.claudeSecret }),
       ...((s.signIn || s.repository) && { unprivileged: true }) };
     this.update(s, "starting");
@@ -281,9 +281,9 @@ export class Sessions {
     }
   }
 
-  private async run(s: Session, request: string, input: string, program: Program, compose = false) {
+  private async run(s: Session, request: string, input: string, program: Program, size: Lease["size"], compose: boolean) {
     this.update(s, "starting");
-    const machine = await this.acquire(s);
+    const machine = await this.acquire(s, size);
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
       this.update(s, "running");
       try {
@@ -353,6 +353,11 @@ export class Sessions {
         memberLogin: Object.keys(programs).filter(name => programs[name].signIn === "codex-member"),
       }),
       ...(this.provider.resources && { compute: { provider: this.provider.name, ...this.provider.resources } }),
+      ...(this.provider.fullStackResources && {
+        computeByAgent: Object.fromEntries(Object.entries(programs)
+          .filter(([, p]) => p.repository?.size === "full-stack")
+          .map(([name]) => [name, { provider: this.provider.name, ...this.provider.fullStackResources }])),
+      }),
     };
     let s = rows.find(item => item.id === id);
     if (action === "run" || compose) {
@@ -392,6 +397,7 @@ export class Sessions {
       const repo = programs[s.agent].repository;
       requireThat(s.repository === (repo && repositoryId(repo)), "Repository grant changed. Start a new session.");
       if (repo) {
+        requireThat(!repo.size || this.provider.fullStackResources, "Full-stack sizing unavailable");
         requireThat(this.authorize, "Repository authorization unavailable");
         requireThat(!compose || s.version > 0, "Run a task to initialize the repository");
       }
@@ -419,7 +425,7 @@ export class Sessions {
       // Never elevate an existing checkpoint when an operator enables development.
       const program: Program = compose ? { start: compose }
         : { ...programs[session.agent], trustedDevelopment: session.trustedDevelopment };
-      const run = () => this.run(session, request, input, program, !!compose);
+      const run = () => this.run(session, request, input, program, repo?.size, !!compose);
       if (program.signIn === "codex-member") {
         // Wait before allocating compute or issuing Git credentials. Only one
         // CLI per saved sign-in may hold the renewable login at a time.
