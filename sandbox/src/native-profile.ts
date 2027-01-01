@@ -24,7 +24,7 @@ export function nativeProfile(program: Program, owner: string, assigned: Map<str
 export const nativeRunner = String.raw`
 const {readFileSync} = require("node:fs");
 const {spawnSync} = require("node:child_process");
-const [cli, previous, model, mode] = process.argv.slice(1);
+const [cli, previous, model, mode, effort] = process.argv.slice(1);
 const claude = cli === "claude";
 const fail = message => { console.log(message); process.exit(1); };
 const login = claude ? "Check your personal Claude project secret." : "Check the saved Antigravity login and Gemini model.";
@@ -61,7 +61,11 @@ if (mode === "development") {
   }
 }
 if (previous) args.push(claude ? "--resume" : "--conversation", previous);
-if (claude) args.push("--print");
+if (claude) {
+  if (model) args.push("--model", model);
+  if (effort) args.push("--effort", effort);
+  args.push("--print");
+}
 else args.push("--disable-slash-commands", "--model", model, "--print=" + input);
 const result = spawnSync(cli,args,{...options, input:claude ? input : ""});
 if (result.status !== 0) fail("CLI request failed. " + login);

@@ -1,3 +1,4 @@
+import { engine, validSelection, type Catalog } from "./models.ts";
 import type { Previews, PreviewSession } from "./previews.ts";
 import type { GoogleLogins } from "./google-login.ts";
 import { isNative } from "./native-profile.ts";
@@ -15,6 +16,9 @@ interface Session {
   owner: string;
   agent: string;
   title: string;
+  model?: string;
+  effort?: string;
+  baseBranch?: string;
   status: Status;
   changed: number;
   version: number;
@@ -58,12 +62,14 @@ export class Sessions {
   private logins = new Map<string, Promise<void>>();
   private tails = new Map<string, () => string>();
   private previews?: Previews;
+  private models: Catalog;
   private limits: ReturnType<typeof sandboxLimits>;
   private transfers = Promise.resolve();
   private jobs = new Map<string, Promise<void>>();
 
   constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize,
-    google?: GoogleLogins, limits = sandboxLimits(), previews?: Previews) {
+    google?: GoogleLogins, limits = sandboxLimits(), previews?: Previews, models: Catalog = {}) {
+    this.models = models;
     this.previews = previews;
     this.limits = limits;
     this.google = google;
@@ -101,6 +107,8 @@ export class Sessions {
       );
       CREATE INDEX IF NOT EXISTS history ON tasks(session, created);
     `);
+    if (!db.prepare("PRAGMA table_info(tasks)").all().some(column => column.name === "launch"))
+      db.exec("ALTER TABLE tasks ADD COLUMN launch TEXT");
     // An interrupted network call might have produced side effects. Never
     // replay a prompt or claim a partial checkpoint after a process restart.
     for (const s of this.all()) {
@@ -317,7 +325,7 @@ export class Sessions {
       if (s.repository && !preview) await machine.prepareRepository?.();
       this.update(s, "running");
       try {
-        const turn = (model?: string) => execute(machine, { ...program, model, env: { ...program.env, ...env } },
+        const turn = (model?: string) => execute(machine, { ...program, model: program.model || model, env: { ...program.env, ...env } },
           compose ? "" : input, s.resume, read => {
             let output = "";
             let next = 0;
@@ -348,7 +356,7 @@ export class Sessions {
         // Revoke the checkout grant before running repository startup code.
         // Waking just the app never needs Git or a model login.
         if (!s.version && program.repository && this.authorize) {
-          await withRepository(machine, program.repository, this.authorize, "fleet/" + s.id, async () => {});
+          await withRepository(machine, program.repository, this.authorize, "fleet/" + s.id, async () => {}, s.baseBranch);
         }
         await machine.prepareRepository?.();
         s.application = "starting";
@@ -366,12 +374,12 @@ export class Sessions {
       result = startApp
         ? { exit: s.application === "ready" ? 0 : 1, output: s.application === "ready" ? "Application ready" : "Application startup failed" }
         : program.repository && this.authorize
-        ? await withRepository(machine, program.repository, this.authorize, s.version || preview ? undefined : "fleet/" + s.id, invoke)
+        ? await withRepository(machine, program.repository, this.authorize, s.version || preview ? undefined : "fleet/" + s.id, invoke, s.baseBranch)
         : await invoke({}, text => text);
     } catch (error) {
       if (s.status === "starting" && program.repository) {
         this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?").run(
-          "Repository setup failed. Check the GitHub App installation, repository grant and Git availability.",
+          "Repository setup failed. Check the GitHub App installation, repository grant, base branch and Git availability.",
           1, s.owner, request);
       }
       throw error;
@@ -395,6 +403,14 @@ export class Sessions {
     const input = startApp ? "Start application" : compose ? compose.join(" ") : data.input;
     const rows = this.all(owner);
     if (action === "list") return {
+      profiles: Object.fromEntries(Object.entries(programs).map(([key, p]) => [key, {
+        engine: engine(p), repository: p.repository?.name, access: p.repository && (p.repository.access ?? "read"),
+        development: p.trustedDevelopment === true,
+        preview: this.previews?.allows({ owner, id: "", agent: key, repository: p.repository && repositoryId(p.repository),
+          trustedDevelopment: p.trustedDevelopment, signIn: p.signIn }) ?? false,
+      }])),
+      models: Object.fromEntries(Object.entries(this.models).filter(([kind]) =>
+        Object.values(programs).some(p => engine(p) === kind))),
       agents: Object.keys(programs), sessions: rows.map(s => this.describe(s)),
       ...(this.provider.compose && { compose: true }),
       ...(Object.values(programs).some(p => p.signIn) && {
@@ -417,15 +433,23 @@ export class Sessions {
       if (compose) requireThat(this.provider.compose && s?.signIn && data.confirm === true, "Confirm service action");
       requireThat(typeof request === "string" && /^[0-9a-f-]{36}$/.test(request), "Missing request ID");
       requireThat(typeof input === "string" && input.trim() && input.length <= 16000, "Invalid input");
-      const old = this.db.prepare("SELECT session,input FROM tasks WHERE owner=? AND request=?").get(owner, request);
+      const { model, effort, title, baseBranch } = data;
+      requireThat(title === undefined || (action === "run" && !id && typeof title === "string" &&
+        title.length <= 100 && !/[\x00-\x1f\x7f]/.test(title)), "Invalid session title");
+      requireThat(baseBranch === undefined || (action === "run" && !id && typeof baseBranch === "string" &&
+        /^[a-zA-Z0-9_][a-zA-Z0-9._/-]{0,199}$/.test(baseBranch) && !/\.\.|\/\.|\/\/|[./]$|\.lock(\/|$)/.test(baseBranch)),
+        "Invalid base branch");
+      const launch = JSON.stringify({ action, agent: id ? undefined : agent, model, effort, title, baseBranch });
+      const old = this.db.prepare("SELECT session,input,launch FROM tasks WHERE owner=? AND request=?").get(owner, request);
       if (old) {
-        requireThat(old.input === input && (!id || old.session === id), "Request ID conflict");
+        requireThat(old.input === input && (!id || old.session === id) && (old.launch === null || launch === old.launch), "Request ID conflict");
         return { id: old.session };
       }
       if (id === undefined) {
         requireThat(typeof agent === "string" && Object.hasOwn(programs, agent), "Agent unavailable");
         requireThat(rows.length < 100, "Session storage limit reached");
-        s = { id: randomUUID(), owner, agent, title: input.trim().split("\n")[0].slice(0, 72),
+        requireThat(!baseBranch || programs[agent].repository, "A base branch requires a repository");
+        s = { id: randomUUID(), owner, agent, baseBranch, title: title?.trim() || input.trim().split("\n")[0].slice(0, 72),
           repository: programs[agent].repository && repositoryId(programs[agent].repository),
           trustedDevelopment: programs[agent].trustedDevelopment,
           claudeSecret: programs[agent].secret, loginSlot: programs[agent].loginSlot,
@@ -433,6 +457,14 @@ export class Sessions {
           signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
       }
       requireThat(s && Object.hasOwn(programs, s.agent), "Session or agent unavailable");
+      if (action === "run") {
+        const selected = model === undefined ? s.model ?? "" : model;
+        const level = effort === undefined ? (model === undefined ? s.effort ?? "" : "") : effort;
+        requireThat(typeof selected === "string" && typeof level === "string" &&
+          validSelection(this.models, programs[s.agent], selected, level), "Model or effort unavailable");
+        s.model = selected || undefined;
+        s.effort = level || undefined;
+      }
       requireThat(s.signIn === programs[s.agent].signIn, "Profile changed. Start a new session.");
       requireThat(!s.trustedDevelopment || programs[s.agent].trustedDevelopment === true,
         "Development access revoked. Start a new session.");
@@ -468,8 +500,8 @@ export class Sessions {
           this.db.prepare("INSERT OR IGNORE INTO claude_owners(secret,owner) VALUES(?,?)").run(s.claudeSecret,owner);
         }
         this.update(s, "starting");
-        this.db.prepare("INSERT INTO tasks(owner,request,session,input,created) VALUES(?,?,?,?,?)")
-          .run(owner, request, s.id, input, this.now());
+        this.db.prepare("INSERT INTO tasks(owner,request,session,input,created,launch) VALUES(?,?,?,?,?,?)")
+          .run(owner, request, s.id, input, this.now(), launch);
         this.db.exec("COMMIT");
       } catch (e) {
         if (this.db.isTransaction) this.db.exec("ROLLBACK");
@@ -477,7 +509,7 @@ export class Sessions {
       }
       // Never elevate an existing checkpoint when an operator enables development.
       const program: Program = startApp ? { start: [] } : compose ? { start: compose }
-        : { ...programs[session.agent], trustedDevelopment: session.trustedDevelopment };
+        : { ...programs[session.agent], model: session.model, effort: session.effort, trustedDevelopment: session.trustedDevelopment };
       const run = () => this.run(session, request, input, program, repo?.size, !!compose, startApp);
       if (program.signIn === "codex-member") {
         // Wait before allocating compute or issuing Git credentials. Only one
@@ -530,5 +562,6 @@ function codexLogin(s: Session) {
 
 function summary(s: Session) {
   const { id, title, agent, status, version, changed } = s;
-  return { id, title, agent, status, version, changed, ...((s.signIn || s.repository) && { privateCheckpoint: true }) };
+  return { id, title, agent, status, version, changed, ...(s.model && { model: s.model }),
+    ...(s.effort && { effort: s.effort }), ...(s.baseBranch && { baseBranch: s.baseBranch }), ...((s.signIn || s.repository) && { privateCheckpoint: true }) };
 }

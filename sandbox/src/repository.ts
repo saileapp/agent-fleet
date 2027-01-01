@@ -95,7 +95,7 @@ export function gitEnv(path: string, name: string) {
 }
 
 export async function withRepository<T>(machine: Machine, repo: Repository, authorize: Authorize,
-  branch: string | undefined, task: (env: Record<string, string>, scrub: (text: string) => string) => Promise<T>) {
+  branch: string | undefined, task: (env: Record<string, string>, scrub: (text: string) => string) => Promise<T>, baseBranch?: string) {
   repositoryId(repo);
   const folder = "/tmp/fleet-git-" + randomUUID();
   const path = folder + "/helper";
@@ -111,11 +111,14 @@ export async function withRepository<T>(machine: Machine, repo: Repository, auth
         'umask 077', 'chmod 700 "$1"', 'chmod 600 "$1.token"',
         'if [ -n "$2" ]; then',
         '  git clone --quiet --filter=blob:none --no-single-branch -- "https://github.com/$FLEET_GIT_REPO.git" .',
-        '  git switch --no-track -c "$2"',
+        '  if [ -n "$3" ]; then',
+        '    git check-ref-format "refs/heads/$3"',
+        '    git switch --no-track -c "$2" "refs/remotes/origin/$3"',
+        '  else git switch --no-track -c "$2"; fi',
         '  git config user.name "Fleet Agent"',
         '  git config user.email "agent@fleet.invalid"',
         'fi',
-      ].join("\n"), "checkout", path, branch ?? ""],
+      ].join("\n"), "checkout", path, branch ?? "", baseBranch ?? ""],
       env: { ...env, HOME: "/var/tmp/fleet/home" }, cwd: "/var/tmp/fleet/work", seconds: 240,
     });
     if (result.exit !== 0) throw Error("Repository setup failed");

@@ -10,6 +10,7 @@ export interface Program {
   secret?: string;
   loginSlot?: string;
   model?: string;
+  effort?: string;
   start: string[];
   resume?: string[];
   env?: Record<string, string>;
@@ -151,11 +152,17 @@ export async function execute(machine: Machine, program: Program, input: string,
   let argv = resume && program.resume ? program.resume : program.start;
   if (native) {
     argv = ["node", "-e", nativeRunner, program.start[0], conversation ?? "", program.model ?? ""];
-    if (program.trustedDevelopment) argv.push("development");
+    if (program.trustedDevelopment || program.effort) argv.push(program.trustedDevelopment ? "development" : "");
+    if (program.effort) argv.push(program.effort);
   } else if (program.signIn === "codex-member" && program.trustedDevelopment) {
     argv = ["codex", "-c", 'cli_auth_credentials_store="file"', "-c", 'approval_policy="never"',
       "exec", "--sandbox", "danger-full-access", ...(resume ? ["resume", "--last"] : []),
       "--skip-git-repo-check", "-"];
+  }
+  if (program.signIn?.startsWith("codex-") && program.model) {
+    const options = ["--model", program.model];
+    if (program.effort) options.push("-c", "model_reasoning_effort=" + JSON.stringify(program.effort));
+    argv = [...argv.slice(0, -1), ...options, "-"];
   }
   await machine.put(file, Buffer.from(input));
   // A prompt is data on stdin. Only the explicitly configured shell profile

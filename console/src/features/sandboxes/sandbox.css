@@ -19,4 +19,48 @@
 .sb-composer { margin: 10px 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--panel); }
 .sb-composer:focus-within { border-color: var(--accent); }
 .sb-composer textarea { min-width: 0; width: 100%; color: var(--fg); font: inherit; background: transparent; border: none; resize: vertical; max-height: 32vh; }
-.sb-composer > div { display: flex; justify-content: space-between; align-items: center; }
+.sb-composer > div:not(.sb-model-fields) { display: flex; justify-content: space-between; align-items: center; }
+
+.ui-modal.sb-launch { width: min(640px, 96vw); }
+.sb-task-page { flex: 1; overflow: auto; padding: clamp(10px, 4%, 40px); }
+.sb-task-page .sb-task { margin: 0 auto; max-width: 660px; border: 1px solid var(--border); background: var(--panel); border-radius: 10px; }
+.sb-task { display: flex; flex-direction: column; min-height: 0; container-type: inline-size; }
+.sb-task-scroll { min-height: 0; overflow: auto; }
+.sb-task fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-inline-size: 0; margin: 0; padding: 20px; border: 0; }
+.sb-task-top, .sb-model-fields { display: flex; gap: 12px; align-items: start; min-width: 0; }
+.sb-task-top > *, .sb-model-fields > * { flex: 1; min-width: 0; }
+.sb-task-top > :first-child, .sb-model-fields > :first-child { flex: 1.7; }
+.sb-task .ui-field :is(input, select, textarea), .sb-model-fields select { min-width: 0; max-width: 100%; min-height: 36px; }
+.sb-task .ui-field-label { font-weight: 500; }
+.sb-engines { display: flex; flex-wrap: wrap; gap: 6px; }
+.sb-engines .ui-btn { flex: 1 1 90px; padding: 10px 6px; border: 1px solid var(--border); color: var(--fg); gap: 7px; justify-content: center; }
+.sb-engines .ui-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border-color: var(--accent); color: var(--accent); }
+.sb-task-text textarea { line-height: 1.55; padding: 12px; resize: vertical; min-height: 94px; max-height: 40vh; }
+.sb-task small, .sb-task details p, .sb-facts { color: var(--muted); font-size: var(--fs-12); line-height: 1.5; }
+.sb-task summary { cursor: pointer; width: fit-content; font-size: 13px; }
+.sb-task details .sb-task-top { margin-top: 12px; }
+.sb-task details p { margin-bottom: 0; }
+.sb-facts, .sb-facts span, .sb-task-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.sb-facts span { gap: 5px; }
+.sb-facts + small { margin-top: -10px; }
+.sb-task-actions { flex-shrink: 0; padding: 14px 20px; border-top: 1px solid var(--border); }
+.sb-task-actions .ui-btn-primary { padding: 8px 16px; }
+.sb-task [role="alert"] { color: var(--err, var(--fg)); }
+.sb-row .sb-row-model { display: block; overflow: hidden; text-overflow: ellipsis; }
+.sb-composer .sb-model-fields { margin-bottom: 12px; flex-wrap: wrap; }
+.sb-composer .sb-model-fields > * { min-width: min(135px, 100%); }
+@container (max-width: 500px) {
+  .sb-task fieldset { padding: 14px; gap: 12px; }
+  .sb-task-top, .sb-model-fields { gap: 8px; }
+  .sb-task-top > :first-child { flex: 1; }
+  .sb-task-text textarea { height: 108px; }
+  .sb-facts { gap: 4px 12px; }
+  .sb-engines .ui-btn { flex-basis: 40%; }
+  .sb-task-actions { padding: 10px; gap: 2px; }
+  .sb-task-actions .ui-btn { padding: 8px 10px; }
+  .sb-task-actions small { display: none; }
+}
+@container (max-width: 340px) {
+  .sb-task-top, .sb-model-fields { flex-direction: column; }
+  .sb-task-top > *, .sb-model-fields > * { width: 100%; }
+}

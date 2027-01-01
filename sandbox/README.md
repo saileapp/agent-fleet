@@ -434,6 +434,38 @@ member's credentials or existing worker login are imported.
   verify cleanup and remove the socket setting from Fleet. Stop the broker
   and retain the private directory. Back up the database with the broker stopped.
 
+## Launch a task
+
+Use **Start** to choose a repository, agent and connection. Open the
+workspace launcher from the same dialog for an ordinary workspace.
+A blank base branch starts from the repository default. Providing an
+existing remote branch starts a new isolated working branch at its tip.
+Only select a trusted base if the profile runs startup scripts. Checkout
+uses the configured GitHub grant. Model selection cannot change that
+grant, the login slot or the sandbox permissions.
+
+The optional private `models.json` next to the broker socket maps CLI
+model IDs to allowed reasoning levels. Use the IDs available to your
+installation. For example, this permits Claude's Sonnet alias at its
+default effort or two explicit effort levels.
+
+```json
+{ "claude": { "sonnet": ["medium", "high"] } }
+```
+
+Populate `codex` from visible entries in `codex debug models`, and
+`gemini` from the names returned by `agy models` with empty effort arrays.
+Gemini effort variants are distinct models. Refresh the file when the CLI
+image or subscription changes and restart the idle broker. This is a
+deployment allowlist. Provider account availability can vary. Without it
+Fleet keeps the CLI defaults and the model selected at Google enrollment.
+
+The browser remembers the most recently launched profile and its selected
+model and effort on this device for the current identity. Task text, titles
+and branch names are excluded from these preferences. Within a session,
+explicit choices carry forward until changed. The default option omits
+overrides, so resumed threads can retain their provider settings.
+
 ## Private application previews
 
 An operator can opt selected full-stack repository profiles into automatic

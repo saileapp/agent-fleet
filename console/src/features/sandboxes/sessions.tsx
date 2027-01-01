@@ -1,3 +1,4 @@
+import { TaskLauncher, engineIcon, type Profile } from "./TaskLauncher.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { raw } from "../../core/api/client.ts";
@@ -13,6 +14,9 @@ import "./sandbox.css";
 export interface Session {
   id: string;
   title: string;
+  model?: string;
+  effort?: string;
+  baseBranch?: string;
   agent: string;
   version: number;
   privateCheckpoint?: boolean;
@@ -48,6 +52,8 @@ export async function request<T>(data: Record<string, unknown>, signal?: AbortSi
 
 interface Compute { provider: string; cpu: number; memoryMib: number; diskMib: number }
 interface Catalog {
+  profiles?: Record<string, Profile>;
+  models?: Record<string, Record<string, string[]>>;
   agents: string[];
   deviceLogin?: string[];
   memberLogin?: string[];
@@ -59,7 +65,7 @@ interface Catalog {
   compute?: Compute;
   computeByAgent?: Record<string, Compute>;
 }
-interface Access extends Catalog { refresh: () => void; scope: string }
+export interface Access extends Catalog { refresh: () => void; scope: string }
 const Context = createContext<Access | null>(null);
 export const useSandboxes = () => useContext(Context);
 
@@ -120,6 +126,19 @@ export function useSandboxLink(booted: boolean) {
 
 export function SandboxStart({ onClose, onWorkspace }: { onClose: () => void; onWorkspace: () => void }) {
   const tr = useT();
+  const access = useSandboxes();
+  const [locked, setLocked] = useState(false);
+  if (access?.profiles) return <Modal title={tr("sandbox.new_task")} className="sb-launch" onClose={onClose} lockClose={locked}>
+    <TaskLauncher key={access.scope} access={access} setLocked={setLocked}
+      workspace={() => { onClose(); onWorkspace(); }}
+      submit={async body => {
+        const result = await request<{ id: string }>(body);
+        if (access.scope !== identityScope(useTenantStore.getState())) return;
+        access.refresh();
+        onClose();
+        open(result.id);
+      }} />
+  </Modal>;
   return <Modal title={tr("sandbox.launch")} onClose={onClose} className="sb-launch">
     <div className="sb-options">
       <Button icon="cloud" onClick={() => { onClose(); open(null); }}>{tr("sandbox.new")}</Button>
@@ -147,8 +166,10 @@ export function SandboxRail() {
       const current = selected?.kind === "sandbox" && selected.sandboxId === s.id;
       return <div key={s.id} className={"sess-row" + (current ? " sess-row--active" : "")}>
         <Button variant="ghost" className="sess-btn sb-row" title={s.title} aria-current={current} onClick={() => open(s.id)}>
-          <Icon name={active(s) ? "loading" : s.agent === "shell" ? "terminal" : "hubot"} spin={active(s)} />
-          <span className="sess-l1">{s.title}</span>
+          <Icon name={active(s) ? "loading" : engineIcon(access.profiles?.[s.agent]?.engine ?? (s.agent === "shell" ? "shell" : undefined))} spin={active(s)} />
+          <span className="sess-l1">{s.title}
+            {access.profiles?.[s.agent] && <small className="sb-row-model">{s.model || s.agent}{s.effort && " · " + s.effort}</small>}
+          </span>
           <small>{label(s)}</small>
         </Button>
       </div>;

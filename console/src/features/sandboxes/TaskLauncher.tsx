@@ -1,0 +1,220 @@
+import { useRef, useState } from "react";
+import { useT } from "../../lib/i18n/index.ts";
+import { Button } from "../../ui/Button.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { ModelCombo } from "../../ui/ModelCombo.tsx";
+import type { Access } from "./sessions.tsx";
+
+export interface Profile {
+  engine: "codex" | "claude" | "gemini" | "shell" | "command";
+  repository?: string;
+  access?: "read" | "write";
+  development: boolean;
+  preview: boolean;
+}
+
+type Engine = Profile["engine"];
+export interface Selection { model: string; effort: string }
+const engines: Engine[] = ["codex", "claude", "gemini", "shell", "command"];
+const auto = { model: "", effort: "" };
+const pretty = (name: string) => name.slice(0, 1).toUpperCase() + name.slice(1);
+export function engineIcon(kind?: Engine) {
+  return kind === "shell" ? "terminal" : !kind || kind === "command" ? "hubot" : "brand:" + (kind === "gemini" ? "google" : kind);
+}
+
+function read(key: string) {
+  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+
+function restored(access: Access, agent: string): Selection {
+  const kind = access.profiles?.[agent]?.engine;
+  const catalog = kind && access.models?.[kind];
+  if (!catalog) return auto;
+  try {
+    const { model, effort } = JSON.parse(read("af.sandbox.choice." + JSON.stringify([access.scope, agent])));
+    if (typeof model === "string" && Object.hasOwn(catalog, model)) {
+      return { model, effort: catalog[model].includes(effort) ? effort : "" };
+    }
+  } catch { /* First launch or unavailable storage. */ }
+  return auto;
+}
+
+export function ModelFields({ access, agent, value, onChange }: {
+  access: Access; agent: string; value: Selection; onChange: (next: Selection) => void;
+}) {
+  const tr = useT();
+  const kind = access.profiles?.[agent]?.engine;
+  const catalog = kind && access.models?.[kind];
+  if (!catalog || !kind || !Object.keys(catalog).length) return null;
+  const valid = !value.model || Object.hasOwn(catalog, value.model);
+  const levels = valid ? catalog[value.model] ?? [] : [];
+  return <div className="sb-model-fields">
+    <div className="ui-field">
+      <span className="ui-field-label">{tr("sandbox.model")}</span>
+      <ModelCombo kind={kind} key={agent} value={value.model}
+        options={[["", tr("sandbox.auto_model")], ...Object.keys(catalog).map((id): [string,string] =>
+          [id, kind === "claude" ? pretty(id) : id])]}
+        onChange={model => onChange({ model, effort: "" })} />
+      {!valid && <span role="alert">{tr("sandbox.model_gone")}</span>}
+    </div>
+    {kind !== "gemini" && <label className="ui-field">
+      <span className="ui-field-label">{tr("sandbox.effort")}</span>
+      <select value={value.effort} disabled={!levels.length}
+        title={!levels.length ? tr("sandbox.choose_model") : undefined}
+        onChange={e => onChange({ ...value, effort: e.target.value })}>
+        <option value="">{tr("sandbox.auto")}</option>
+        {levels.map(level => <option key={level} value={level}>{level === "xhigh" ? tr("sandbox.extra_high") : pretty(level)}</option>)}
+      </select>
+    </label>}
+  </div>;
+}
+
+interface Props {
+  access: Access;
+  submit: (body: Record<string, unknown>) => Promise<void>;
+  workspace?: () => void;
+  setLocked?: (busy: boolean) => void;
+}
+
+export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
+  const tr = useT();
+  const profiles = access.profiles!;
+  const names = access.agents.filter(name => Object.hasOwn(profiles, name));
+  const pref = "af.sandbox.agent." + access.scope;
+  const preferred = (candidates: string[]) => candidates.find(k => profiles[k].development && profiles[k].engine === "codex")
+    ?? candidates.find(k => access.memberLogin?.includes(k)) ?? candidates.find(k => profiles[k].engine !== "shell") ?? candidates[0];
+  const [agent, setAgent] = useState(() => names.find(k => k === read(pref)) ?? preferred(names));
+  const [connections, setConnections] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, Selection>>({});
+  const [task, setTask] = useState("");
+  const [command, setCommand] = useState("");
+  const [title, setTitle] = useState("");
+  const [branch, setBranch] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef<{ key: string; request: string } | null>(null);
+  const current = profiles[agent];
+  if (!current) return <div role="alert">{tr("sandbox.unavailable")}</div>;
+  const kind = current.engine;
+  const shell = kind === "shell";
+  const input = shell ? command : task;
+  const repo = current.repository ?? "";
+  const repositories = [...new Set(names.map(k => profiles[k].repository ?? ""))].sort((a,b) => Number(!a) - Number(!b));
+  const group = names.filter(k => (profiles[k].repository ?? "") === repo);
+  const available = engines.filter(e => group.some(k => profiles[k].engine === e));
+  const accounts = group.filter(k => profiles[k].engine === kind);
+  const compute = access.computeByAgent?.[agent] ?? access.compute;
+  const selection = choices[agent] ?? restored(access, agent);
+  const unavailable = kind === "gemini" && !access.googleConnected;
+  const select = (name: string) => {
+    setAgent(name);
+    const p = profiles[name];
+    setConnections({ ...connections, [JSON.stringify([p.repository ?? "", p.engine])]: name });
+    setError("");
+  };
+  const pick = (candidates: string[], repository: string, engine: Engine) => {
+    const last = connections[JSON.stringify([repository, engine])];
+    select(candidates.includes(last) ? last : preferred(candidates));
+  };
+  const switchRepo = (next: string) => {
+    setBranch("");
+    const candidates = names.filter(k => (profiles[k].repository ?? "") === next);
+    const same = candidates.filter(k => profiles[k].engine === kind);
+    pick(same.length ? same : candidates, next, kind);
+  };
+  const account = (name: string) => {
+    const p = profiles[name];
+    if (p.engine === "codex" && !access.memberLogin?.includes(name)) return tr("sandbox.device_account");
+    if (p.engine === "codex") {
+      const saved = accounts.filter(k => access.memberLogin?.includes(k));
+      const slot = saved.indexOf(name);
+      if (slot >= 0) return tr("sandbox.main_account", { n: slot + 1 });
+    }
+    return name;
+  };
+  const canSubmit = !!input.trim() && !busy && !unavailable &&
+    (!selection.model || Object.hasOwn(access.models?.[kind] ?? {}, selection.model));
+  async function launch() {
+    if (!canSubmit) return;
+    const body = { action: "run", agent, input, title: title.trim() || undefined,
+      baseBranch: repo ? branch.trim() || undefined : undefined, ...selection };
+    const key = JSON.stringify(body);
+    if (pending.current?.key !== key) pending.current = { key, request: crypto.randomUUID() };
+    setError("");
+    setBusy(true);
+    setLocked?.(true);
+    try {
+      await submit({ ...body, request: pending.current.request });
+      try {
+        localStorage.setItem(pref, agent);
+        localStorage.setItem("af.sandbox.choice." + JSON.stringify([access.scope, agent]), JSON.stringify(selection));
+      } catch { /* Preferences are optional. */ }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr("sandbox.failed"));
+    } finally { setBusy(false); setLocked?.(false); }
+  }
+
+  return <form className="sb-task" onSubmit={e => { e.preventDefault(); void launch(); }}>
+    <div className="sb-task-scroll"><fieldset disabled={busy}>
+      <div className="sb-task-top">
+        <label className="ui-field">
+          <span className="ui-field-label">{tr("sandbox.repository")}</span>
+          <select value={repo} onChange={e => switchRepo(e.target.value)}>
+            {repositories.map(name => <option key={name} value={name}>{name || tr("sandbox.no_repo")}</option>)}
+          </select>
+        </label>
+        {accounts.length > 1 && <label className="ui-field">
+          <span className="ui-field-label">{tr("sandbox.account")}</span>
+          <select value={agent} onChange={e => select(e.target.value)}>
+            {accounts.map(k => <option key={k} value={k}>{account(k)}</option>)}
+          </select>
+        </label>}
+      </div>
+      <div className="sb-engines" role="group" aria-label={tr("sandbox.agent")}>
+        {available.map(e => <Button key={e} variant="ghost" aria-pressed={kind === e}
+          onClick={() => { if (kind !== e) pick(group.filter(k => profiles[k].engine === e), repo, e); }}>
+          <Icon name={engineIcon(e)} />{e === "shell" ? tr("sandbox.shell") : pretty(e)}
+        </Button>)}
+      </div>
+      <ModelFields access={access} agent={agent} value={selection}
+        onChange={next => setChoices({ ...choices, [agent]: next })} />
+      <label className="ui-field sb-task-text">
+        <span className="ui-field-label">{shell ? tr("sandbox.command") : tr("sandbox.task")}</span>
+        <textarea autoFocus rows={5} value={input} maxLength={16000} spellCheck={!shell}
+          onChange={e => (shell ? setCommand : setTask)(e.target.value)}
+          onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+            e.preventDefault(); e.currentTarget.form?.requestSubmit();
+          } }}
+          placeholder={shell ? tr("sandbox.enter") : tr("sandbox.task_hint")} />
+      </label>
+      {shell && <Button small variant="ghost" icon="terminal" onClick={() => setCommand("pwd && git --version")}>{tr("sandbox.try")}</Button>}
+      <details>
+        <summary>{repo ? tr("sandbox.details") : tr("sandbox.task_title")}</summary>
+        <div className="sb-task-top">
+          <label className="ui-field"><span className="ui-field-label">{tr("sandbox.task_title")}</span>
+            <input type="text" value={title} maxLength={100} placeholder={tr("sandbox.title_hint")} onChange={e => setTitle(e.target.value)} /></label>
+          {repo && <label className="ui-field"><span className="ui-field-label">{tr("sandbox.branch")}</span>
+            <input type="text" value={branch} maxLength={200} placeholder={tr("sandbox.default_branch")} onChange={e => setBranch(e.target.value)} /></label>}
+        </div>
+        <p>{agent} · {tr("sandbox.info")}</p>
+      </details>
+      <div className="sb-facts">
+        {compute && <span><Icon name="server" />{compute.cpu} CPU · {compute.memoryMib / 1024} GiB RAM</span>}
+        {repo && <span><Icon name="repo" />{current.access === "write" ? tr("sandbox.git_write") : tr("sandbox.git_read")}</span>}
+        {current.preview && <span><Icon name="globe" />{tr("sandbox.previews")}</span>}
+      </div>
+      <small>{unavailable ? tr("sandbox.google_setup") : shell ? tr("sandbox.shell_note") :
+        kind === "codex" && !access.memberLogin?.includes(agent) ? tr("sandbox.device_login") :
+        current.development ? tr("sandbox.trusted") : tr("sandbox.personal")}</small>
+      {error && <span role="alert">{error}</span>}
+    </fieldset></div>
+    <div className="sb-task-actions">
+      {workspace && <Button variant="ghost" small icon="repo" disabled={busy} onClick={workspace}>{tr("sandbox.workspace_short")}</Button>}
+      <span className="sb-fill" />
+      <small>Ctrl / Cmd + Enter</small>
+      <Button variant="primary" type="submit" icon="play" disabled={!canSubmit}>
+        {busy ? tr("sandbox.starting") : shell ? tr("sandbox.run") : tr("sandbox.start_task")}
+      </Button>
+    </div>
+  </form>;
+}

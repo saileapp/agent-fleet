@@ -1,3 +1,4 @@
+import { TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
@@ -18,6 +19,17 @@ export function SandboxPane(props: Props) {
   const tr = useT();
   const scope = useTenantStore(identityScope);
   const access = useSandboxes();
+  if (access?.profiles && !props.id) return <div className="mirrorview sb-pane">
+    <ViewHead actions={props.headerActions}><Icon name="cloud" /><span className="view-title">{tr("sandbox.new_task")}</span></ViewHead>
+    <div className="sb-task-page"><TaskLauncher key={scope} access={access} submit={async body => {
+      const { id } = await request<{ id: string }>(body);
+      if (scope !== identityScope(useTenantStore.getState())) return;
+      access.refresh();
+      const store = useLayoutStore.getState();
+      const view = viewById(store.layout, props.paneId);
+      if (view?.content.kind === "sandbox" && !view.content.sandboxId) store.setPaneTarget(props.paneId, sandboxTarget(id));
+    }} /></div>
+  </div>;
   if (!access) return <div className="section-empty">{tr("sandbox.wait")}</div>;
   return <SessionView key={JSON.stringify([scope, props.id])} {...props} access={access} />;
 }
@@ -29,6 +41,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const [session, setSession] = useState<Detail>();
   const [agent, setAgent] = useState(agents[0]);
   const [input, setInput] = useState("");
+  const [selection, setSelection] = useState<Selection>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
@@ -80,13 +93,14 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         return;
       }
       if (action === "run" || compose || action === "start-app") {
-        const key = JSON.stringify([action, id, agent, action === "run" ? input : null]);
+        const options = action === "run" ? { input, ...selection } : {};
+        const key = JSON.stringify([action, id, agent, options]);
         if (retry.current?.key !== key) retry.current = { key, request: crypto.randomUUID() };
-        const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : action === "run" ? { input } : {}), request: retry.current.request });
+        const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : options), request: retry.current.request });
         if (!current()) return;
         retry.current = null;
         follow.current = true;
-        if (action === "run") setInput("");
+        if (action === "run") { setInput(""); setSelection(undefined); }
         const store = useLayoutStore.getState();
         const view = viewById(store.layout, paneId);
         if (!id && view?.content.kind === "sandbox" && !view.content.sandboxId) {
@@ -101,12 +115,13 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const canRun = !id || (session && ["ready", "sleeping"].includes(session.status) && agents.includes(session.agent));
   const selected = session?.agent ?? agent;
   const compute = access.computeByAgent?.[selected] ?? access.compute;
-  const shell = selected === "shell";
+  const profile = access.profiles?.[selected];
+  const shell = profile?.engine === "shell" || selected === "shell";
   const title = session?.title ?? (id ? tr("sandbox.loading") : tr("sandbox.new"));
   const lost = session && ["interrupted", "save_failed"].includes(session.status);
   return <div className="mirrorview sb-pane">
     <ViewHead actions={headerActions}>
-      <Icon name={shell ? "terminal" : "hubot"} />
+      <Icon name={engineIcon(profile?.engine ?? (shell ? "shell" : undefined))} />
       <span className="view-title" title={title}>{title}</span>
     </ViewHead>
     <div className="sb-toolbar">
@@ -116,6 +131,8 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       </select>}
       {session && <>
         <strong>{session.agent}</strong>
+        {session.model && <span>{session.model}{session.effort && " · " + session.effort}</span>}
+        {session.baseBranch && <span title={tr("sandbox.branch")}><Icon name="git-branch" /> {session.baseBranch}</span>}
         <span role="status">{active(session) && <Icon name="loading" spin />} {label(session)}</span>
         <span>{tr("sandbox.checkpoint", { n: session.version })}</span>
         <span className="sb-fill" />
@@ -170,6 +187,8 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       <Button small onClick={() => { setError(""); setTick(t => t + 1); refresh(); }}>{tr("sandbox.refresh")}</Button>
     </div>}
     {canRun && <form className="sb-composer" onSubmit={e => { e.preventDefault(); if (input.trim()) void act("run"); }}>
+      {session && <ModelFields access={access} agent={session.agent} onChange={setSelection}
+        value={selection ?? { model: session.model ?? "", effort: session.effort ?? "" }} />}
       <textarea aria-label={shell ? tr("sandbox.command") : tr("sandbox.message")} maxLength={16000} rows={3} value={input} disabled={busy}
         placeholder={shell ? tr("sandbox.enter") : tr("sandbox.send_message")} onChange={e => setInput(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {

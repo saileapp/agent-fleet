@@ -26,7 +26,7 @@ function Shell() {
     {view?.content.kind === "sandbox" && <SandboxPane paneId={view.id} id={view.content.sandboxId} />}
   </>;
 }
-async function mount(enabled = true, device = false, previews = false) {
+async function mount(enabled = true, device = false, previews = false, launcher = false) {
   g.IS_REACT_ACT_ENVIRONMENT = true;
   setLocale("en");
   useTenantStore.setState({ tenant: "test", resolved: true, notProvisioned: false, showPicker: false });
@@ -44,7 +44,16 @@ async function mount(enabled = true, device = false, previews = false) {
       : { state: "off" }) : undefined;
     const session = { id, preview, title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
     if (body.action === "list") return Response.json({
-      sessions: status ? [session] : [], agents: device ? ["Codex"] : ["shell", "builder"],
+      ...(launcher && {
+        agents: ["dev", "assistant", "terminal"],
+        profiles: {
+          dev: { repository: "example/project", engine: "codex", development: true, preview: true },
+          assistant: { repository: "example/project", engine: "claude", development: true },
+          terminal: { repository: "example/project", engine: "shell" },
+        },
+        models: { codex: { alpha: ["low", "high"] }, claude: { sonnet: ["medium"] } },
+      }),
+      sessions: status ? [session] : [], ...(!launcher && { agents: device ? ["Codex"] : ["shell", "builder"] }),
       compose: device, deviceLogin: device ? ["Codex"] : [],
       compute: { provider: "test", cpu: 2, memoryMib: 4096, diskMib: 20480 },
       computeByAgent: { builder: { provider: "test", cpu: 4, memoryMib: 12288, diskMib: 32768 } },
@@ -149,4 +158,45 @@ it("opens private previews and wakes services without submitting a prompt", asyn
   expect(wake).toMatchObject({ id });
   expect(wake).not.toHaveProperty("input");
   expect(links()).toHaveLength(2);
+});
+
+it("starts a named task from the Start dialog and keeps the prompt away from shell input", async () => {
+  history.replaceState({}, "", "/");
+  const requests = await mount(true, false, false, true);
+  await act(async () => host.querySelector<HTMLButtonElement>(".ws-newsession")!.click());
+  const prompt = () => document.querySelector<HTMLTextAreaElement>(".sb-task textarea")!;
+  async function type(el: HTMLTextAreaElement | HTMLInputElement, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  await type(prompt(), "Explain the project");
+  await click("Shell");
+  expect(prompt().value).toBe("");
+  await click("Claude");
+  expect(prompt().value).toBe("Explain the project");
+  await click("Codex");
+  const combo = document.querySelector<HTMLInputElement>(".sb-task [role=combobox]")!;
+  await act(async () => combo.focus());
+  await act(async () => {
+    combo.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+  });
+  await act(async () => {
+    combo.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+  });
+  expect(combo.value).toBe("alpha");
+  const effort = document.querySelector<HTMLSelectElement>(".sb-model-fields select")!;
+  await act(async () => {
+    effort.value = "high";
+    effort.dispatchEvent(new Event("change", {bubbles:true}));
+  });
+  const fields = document.querySelectorAll<HTMLInputElement>(".sb-task details input");
+  await type(fields[0], "Named task");
+  await type(fields[1], "feature/one");
+  await click("Start task");
+  expect(requests.filter(r => r.action === "run")).toMatchObject([{
+    agent:"dev", title:"Named task", input:"Explain the project", model:"alpha", effort:"high", baseBranch:"feature/one",
+  }]);
+  expect(activePane(useLayoutStore.getState().layout)?.content).toEqual({ kind:"sandbox", sandboxId:id });
 });

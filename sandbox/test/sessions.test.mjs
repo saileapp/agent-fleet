@@ -255,7 +255,10 @@ test("broker grants are bound to both authenticated identifiers", async t => {
     body:JSON.stringify(data),
   });
   assert.equal((await send("forged")).status,403);
-  assert.deepEqual(await (await send("t")).json(), {agents:["example"],sessions:[]});
+  assert.deepEqual(await (await send("t")).json(), {
+    agents:["example"], sessions:[], models:{},
+    profiles:{example:{engine:"command",development:false,preview:false}},
+  });
   const { id } = await (await send("t", {
     action: "run", agent: "example", input: "checkpoint", request: randomUUID(),
   })).json();

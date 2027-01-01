@@ -65,7 +65,11 @@ test("real Git branches, commits, staged and dirty files survive a machine repla
   writeFileSync(join(origin, "note"), "start\n");
   git("add", "note");
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial");
-  git("branch", "topic");
+  git("switch", "-c", "topic");
+  writeFileSync(join(origin, "branch-only"), "present");
+  git("add", "branch-only");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "topic");
+  git("switch", "main");
   let box, issued = 0, revoked = 0, fail = false;
   const sizes = [];
   const provider = {
@@ -105,8 +109,9 @@ test("real Git branches, commits, staged and dirty files survive a machine repla
     async () => ({ token: "fixture-" + ++issued, revoke: async () => { revoked++; } }));
   const programs = { shell: { start: ["sh", "-es"], repository: repo } };
   let id;
-  const send = (action, input) => sessions.dispatch("A", programs, { action, agent: "shell", input, id, request: randomUUID() });
+  const send = (action, input) => sessions.dispatch("A", programs, { action, agent: "shell", input, id, baseBranch: id ? undefined : "topic", request: randomUUID() });
   id = send("run", `
+    test -f branch-only || exit 1
     git branch --show-current
     git fetch origin
     git switch topic
