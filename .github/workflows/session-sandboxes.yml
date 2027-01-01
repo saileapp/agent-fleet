@@ -11,6 +11,30 @@ on:
 permissions:
   contents: read
 jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build with an empty context like the remote image builder
+        run: docker build -t fleet-sandbox-test - < sandbox/Dockerfile
+      - name: Check the unprivileged agent environment offline
+        run: |
+          docker run --rm --network none fleet-sandbox-test sh -ec '
+            test "$(id -u)" -gt 0
+            test -f /etc/fleet-dev-tools
+            git --version
+            node -v
+            pnpm -v
+            supabase --version
+            docker compose version
+            docker buildx version
+            codex --version
+            claude --version
+            agy --version
+          '
   broker:
     runs-on: ubuntu-latest
     timeout-minutes: 10

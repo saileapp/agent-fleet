@@ -168,10 +168,13 @@ tokens can remain valid until revoked or expired.
 ## Development tools and Docker Compose
 
 Set `AF_SANDBOX_DEV_TOOLS=1` for dedicated Debian 13 amd64 Daytona
-machines with 2 CPUs, 4 GiB RAM and 20 GiB disk. New machines install
-pinned versions of Node 26, pnpm, Supabase CLI, Docker Engine, Buildx
-and Compose from `src/dev-tools.sh`. This requires outbound package access and
-root setup inside the sandbox before any workspace restore. Never
+machines with 2 CPUs, 4 GiB RAM and 20 GiB disk. The agent image includes
+Node 26, pnpm, Supabase CLI, Docker Engine, Buildx and Compose. Keep
+`AF_SANDBOX_DEV_TOOLS=1` to start the daemon on each boot. In images with
+`/etc/fleet-dev-tools`, `src/dev-tools.sh` checks the pinned versions and
+skips installation. Rebuild the image when the pins change. The default
+image still needs outbound package access to install them. Setup runs as
+root inside the sandbox before any workspace restore. Never
 run that script on a control-plane host. It starts a private Docker
 daemon inside the sandbox. There is no external Docker socket.
 
@@ -212,7 +215,9 @@ The default Linux image may run as root and lack the agent tools. For a
 dedicated Linux amd64 image, submit [the Dockerfile](Dockerfile) to Daytona's
 image builder. It installs Git, Node, Codex and Claude Code, then copies the
 Antigravity CLI from a pinned Paperclip image and verifies its checksum.
-It runs version checks as the unprivileged node user. No repository,
+It runs version checks as the unprivileged node user. The build takes
+only the Dockerfile, with an empty context. The session sandbox workflow
+tests the resulting image without network access. No repository,
 provider key or model login belongs in the image.
 
 Use a separate build credential with image read and write permissions.

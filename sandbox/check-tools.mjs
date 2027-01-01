@@ -11,9 +11,16 @@ const pick = (s, regex) => {
   return v;
 };
 const node = pick(setup, /node_version=([\d.]+)/);
-const pnpm = pick(setup, /pnpm@([\d.]+)/);
+const pnpm = pick(setup, /pnpm_version=([\d.]+)/);
 const codex = pick(cli, /codex-([\d.]+)-linux-x64/);
-for (const pin of ["FROM node:" + node + "-", "pnpm@" + pnpm, "@openai/codex@" + codex]) {
+const engine = pick(setup, /engine=(\S+)/);
+const supabase = pick(setup, /supabase_version=([\d.]+)/);
+for (const pin of [
+  "FROM node:" + node + "-", "pnpm@" + pnpm, "@openai/codex@" + codex,
+  "docker-ce=" + engine, "docker-ce-cli=" + engine, "/v" + supabase + "/supabase_linux_amd64",
+  ...["compose", "buildx", "containerd"].map(key => pick(setup, new RegExp("^" + key + "=(\\S+)", "m"))),
+  ...Array.from(setup.matchAll(/([a-f0-9]{64})  (?:\$key|supabase\.tar\.gz)/g), m => m[1]),
+]) {
   if (!dockerfile.includes(pin)) throw Error("Image and sandbox versions disagree for " + pin);
 }
 const get = async url => {
@@ -27,7 +34,7 @@ const report = (name, pin, latest) => {
   console.log(name, pin, pin === latest ? "current" : "available " + latest);
 };
 const packages = {
-  supabase: pick(setup, /supabase_version=([\d.]+)/),
+  supabase,
   pnpm,
   "@openai/codex": codex,
   "@anthropic-ai/claude-code": pick(dockerfile, /claude-code@([\d.]+)/),
