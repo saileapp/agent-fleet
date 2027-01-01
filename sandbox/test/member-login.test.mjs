@@ -1,3 +1,4 @@
+import { googleLogins, tokenFile } from "../src/google-login.ts";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { nativeProfile, nativeRunner } from "../src/native-profile.ts";
@@ -18,10 +19,10 @@ function fixture(t) {
   const key = randomBytes(32);
   const machines = [];
   const provider = {
-    name: "fixture", profiles: true,
+    name: "fixture", projectSecrets: true,
     async create(lease) {
       const m = {
-        id: lease.ticket, volume: lease.profileVolume, expires: lease.expires,
+        id: lease.ticket, secret: lease.claudeSecret, expires: lease.expires,
         async put(path, bytes) { if (path === auth) m.auth = bytes; },
         async get(path) {
           if (path === auth) return m.auth;
@@ -34,7 +35,7 @@ function fixture(t) {
             if (argv[2].includes("echo yes") && m.auth) return { exit: 0, output: "yes" };
           }
           if (argv[3] === "task") {
-            if (lease.profileVolume) {
+            if (lease.claudeSecret) {
               m.argv = argv;
               return {exit:0,output: "12345678-1234-1234-1234-123456789012\nanswer"};
             }
@@ -99,39 +100,90 @@ test("member login rejects alternate credentials and loses no login during faile
   assert.equal(db.prepare("SELECT * FROM codex_logins").get(),undefined);
 });
 
-test("native profile assigns disks only to a single provider and member", () => {
+test("native profiles reject disk settings and prevent reuse of another member's secret", () => {
   const known = new Map();
-  const p = {signIn:"claude-member",volume:"vol_fixture"};
+  const p = {signIn:"claude-member",secret:"PERSONAL_CLAUDE"};
   assert.equal(nativeProfile(p,"a",known).start[0],"claude");
   assert.throws(()=>nativeProfile(p,"b",known),/already assigned/);
-  const g = {...p,signIn:"gemini-member",model:"gemini-test"};
-  assert.throws(()=>nativeProfile(g,"a",known),/already assigned/);
-  assert.throws(()=>nativeProfile({...g,volume:"other"},"a",known),/dedicated/);
-  assert.throws(()=>nativeProfile({...g,volume:"vol_another",model:"other"},"a",known),/model/);
+  assert.throws(()=>nativeProfile({...p,volume:"vol_fixture"},"a",known),/obsolete/);
+  assert.throws(()=>nativeProfile({...p,signIn:"gemini-member"},"a",known),/Invalid/);
+  assert.throws(()=>nativeProfile({...p,secret:"bad value"},"a",known),/secret name/);
 });
 
-test("native profile keeps exclusive storage until sleep and resumes only the matching conversation", async t => {
+test("native Claude sessions run concurrently, isolated from each other, with only a secret reference", async t => {
   const {sessions,machines} = fixture(t);
-  const agent = nativeProfile({signIn:"gemini-member",model:"gemini-test",volume:"vol_fixture"},"a",new Map());
+  const agent = nativeProfile({signIn:"claude-member",secret:"MY_CLAUDE"},"a",new Map());
   const dispatch = data => sessions.dispatch("a",{agent},data);
-  const start = id => dispatch({action:"run",agent:"agent",input:"test",request:randomUUID(),id,volume:"vol_malicious"});
+  const start = id => dispatch({action:"run",agent:"agent",input:"test",request:randomUUID(),id,secret:"MALICIOUS"});
   const {id} = start();
-  assert.throws(()=>start(),/Sleep/);
+  const other = start();
   await sessions.drain();
-  assert.equal(dispatch({action:"get",id}).status, "ready");
-  assert.throws(()=>start(),/Sleep/);
-  assert.deepEqual(dispatch({action:"list"}).deviceLogin,[]);
-  assert.deepEqual(dispatch({action:"list"}).nativeLogin,["agent"]);
-  assert.equal(JSON.stringify(dispatch({action:"list"})).includes("vol_fixture"),false);
-  assert.equal(machines[0].volume, "vol_fixture");
-  assert.deepEqual(machines[0].argv.slice(-3),["agy","","gemini-test"]);
+  assert.equal(dispatch({action:"get",id}).status,"ready");
+  assert.equal(dispatch({action:"get",id:other.id}).status,"ready");
+  assert.equal(machines.length,2);
+  assert.equal(machines[0].secret,"MY_CLAUDE");
+  assert.equal(machines[1].secret,"MY_CLAUDE");
+  assert.equal(JSON.stringify(dispatch({action:"list"})).includes("MY_CLAUDE"),false);
+  assert.deepEqual(machines[0].argv.slice(-3),["claude","",""]);
   dispatch({action:"sleep",id});
   await sessions.drain();
   assert.throws(()=>sessions.dispatch("b",{agent},{action:"run",agent:"agent",request:randomUUID(),input:"test"}),/already assigned/);
   start(id);
   await sessions.drain();
-  assert.deepEqual(machines[1].argv.slice(-3),["agy","12345678-1234-1234-1234-123456789012","gemini-test"]);
+  assert.deepEqual(machines[2].argv.slice(-3),["claude","12345678-1234-1234-1234-123456789012",""]);
   assert.equal(dispatch({action:"get",id}).tasks[1].output.trim(),"answer");
+});
+
+test("separate Codex sign-ins can overlap without copying the primary credential", async t => {
+  const {sessions,provider,machines,db} = fixture(t);
+  const agent = {signIn:"codex-member",start:["codex"]};
+  const gate = Promise.withResolvers();
+  provider.gate = gate.promise;
+  for(const name of ["first","second"])
+    sessions.dispatch("a",{first:agent,second:{...agent,loginSlot:"second"}},
+      {action:"run",request:randomUUID(),agent:name,input:"test"});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(machines.length,2);
+  gate.resolve();
+  await sessions.drain();
+  assert.equal(db.prepare("SELECT * FROM codex_logins").all().length,2);
+});
+
+test("Google sessions share one login, retain the first rotation and reject a foreign account", async t => {
+  const accounts = googleLogins(":memory:",randomBytes(32));
+  t.after(()=>accounts.close());
+  const token = (refresh,email="one@example.test") => Buffer.from(JSON.stringify({
+    token:{refresh_token:refresh},auth_method:"consumer",id_token_email:email,
+  }));
+  const create = () => ({
+    async put(path,bytes) {assert.equal(path,tokenFile);this.auth=bytes;},
+    async get(path){assert.equal(path,tokenFile);return this.auth;},
+    async run({argv}) {if(argv[2].includes("rm -f")) delete this.auth;return {exit:0,output:""};},
+  });
+  const a=create(), b=create();
+  const id=accounts.connect("a","gemini-test",token("start"));
+  const run=(machine,fn)=>accounts.run("a",id,machine,fn);
+  await assert.rejects(accounts.run("b",id,b,async()=>{}),/changed/);
+  await run(a,async model=>{
+    assert.equal(model,"gemini-test");
+    assert.deepEqual(a.auth,token("start"));
+    await run(b,async()=>{
+      assert.deepEqual(b.auth,token("start"));
+      b.auth=token("new");
+    });
+    a.auth=token("late");
+  });
+  assert.equal(a.auth,undefined);
+  assert.equal(b.auth,undefined);
+  await assert.rejects(run(a,async()=>{
+    assert.deepEqual(a.auth,token("new"));
+    a.auth=token("bad","other@example.test");
+  }),/verify/);
+  assert.equal(a.auth,undefined);
+  await run(a,async()=>{accounts.disconnect("a");a.auth=token("revoked");});
+  assert.equal(accounts.connection("a"),undefined);
+  accounts.connect("a","gemini-test",token("replacement"));
+  await assert.rejects(run(a,async()=>{}),/changed/);
 });
 
 test("native runner uses explicit IDs for both CLIs and never emits account or diagnostic JSON", () => {
@@ -143,13 +195,13 @@ test("native runner uses explicit IDs for both CLIs and never emits account or d
       assert.equal(command, cli);
       calls.push({args,options});
       const data = args[0] === "auth"
-        ? {loggedIn:true,authMethod:"claude.ai",apiProvider:"firstParty",email:"private"}
+        ? {loggedIn:true,authMethod:"oauth_token",apiProvider:"firstParty",email:"private"}
         : cli === "claude" ? {session_id:id,result:"response"} : {conversation_id:id,response:"response"};
       return {status:0,stdout:JSON.stringify(data),stderr:"private"};
     };
     runInNewContext(nativeRunner,{
       require: () => ({readFileSync:()=>"--user-input",spawnSync}), Buffer,
-      process:{argv:["node",cli,id,"gemini-test"],env:{},getuid:()=>1000,exit:()=>assert.fail("unexpected exit")},
+      process:{argv:["node",cli,id,"gemini-test"],env:cli==="claude"?{CLAUDE_CODE_OAUTH_TOKEN:"fixture"}:{},getuid:()=>1000,exit:()=>assert.fail("unexpected exit")},
       console:{log:line=>lines.push(line)},
     });
     const {args,options} = calls.at(-1);

@@ -1,8 +1,10 @@
 import type { sandboxes as jaSandboxes } from "../ja/sandboxes.ts";
 
 export const sandboxes: Record<keyof typeof jaSandboxes, string> = {
-  "sandbox.native_login": "Sign in directly in your private sandbox terminal. The CLI keeps your login and history on your profile disk. Sleep this session before using the same login elsewhere. Only run trusted code.",
-  "sandbox.member_login": "Sign in once with ChatGPT for your Fleet membership. These profiles run one task at a time and reuse your encrypted login across sessions, including after archive. Only use trusted code. Approve only codes you request.",
+  "sandbox.claude_login": "Claude Code uses your personal sandbox project secret. Each session has its own conversation. Only run trusted code.",
+  "sandbox.google_login": "Antigravity uses your saved Google login. Each session has its own conversation. Only run trusted code.",
+  "sandbox.google_setup": "Connect your Google account with the Fleet sign-in helper first. Never paste sign-in codes here.",
+  "sandbox.member_login": "Sign in to ChatGPT once per login slot. Sessions using the same slot take turns. Use a separate slot for parallel tasks. Only run trusted code and approve codes you request.",
   "sandbox.device_login": "Your first message starts ChatGPT device sign-in. Only approve a code you requested. Fleet saves the login in this session’s encrypted checkpoint, including while archived. Downloads are disabled.",
   "sandbox.device_help": "Use the code below only on the official OpenAI device sign-in page. Never paste it in a message.",
   "sandbox.start_services": "Start services",

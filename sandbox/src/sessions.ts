@@ -1,3 +1,4 @@
+import type { GoogleLogins } from "./google-login.ts";
 import { isNative } from "./native-profile.ts";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -18,7 +19,9 @@ interface Session {
   version: number;
   resume: boolean;
   signIn?: Program["signIn"];
-  profileVolume?: string;
+  claudeSecret?: string;
+  googleConnection?: string;
+  loginSlot?: string;
   conversation?: string;
   repository?: string;
   parts?: number;
@@ -38,13 +41,15 @@ export class Sessions {
   private provider: Provider;
   private now: () => number;
   private key?: Buffer;
+  private google?: GoogleLogins;
   private bootstrapCodex: boolean;
   private authorize?: Authorize;
   private logins = new Map<string, Promise<void>>();
   private tails = new Map<string, () => string>();
   private jobs = new Map<string, Promise<void>>();
 
-  constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize) {
+  constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize, google?: GoogleLogins) {
+    this.google = google;
     this.authorize = authorize;
     this.bootstrapCodex = bootstrapCodex;
     this.key = checkpointKey;
@@ -62,8 +67,8 @@ export class Sessions {
         session TEXT NOT NULL, version INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
         PRIMARY KEY (session, version, part)
       );
-      CREATE TABLE IF NOT EXISTS profile_owners (
-        volume TEXT PRIMARY KEY, owner TEXT NOT NULL, mode TEXT NOT NULL
+      CREATE TABLE IF NOT EXISTS claude_owners (
+        secret TEXT PRIMARY KEY, owner TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS codex_logins (
         owner TEXT PRIMARY KEY, encrypted BLOB NOT NULL
@@ -186,7 +191,7 @@ export class Sessions {
       }
     }
     s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute,
-      ...(s.profileVolume && { profileVolume: s.profileVolume }),
+      ...(s.claudeSecret && { claudeSecret: s.claudeSecret }),
       ...((s.signIn || s.repository) && { unprivileged: true }) };
     this.update(s, "starting");
     const machine = await this.provider.create(s.lease);
@@ -252,7 +257,7 @@ export class Sessions {
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
       this.update(s, "running");
       try {
-        const turn = () => execute(machine, { ...program, env: { ...program.env, ...env } },
+        const turn = (model?: string) => execute(machine, { ...program, model, env: { ...program.env, ...env } },
           compose ? "" : input, s.resume, read => {
             let output = "";
             let next = 0;
@@ -266,8 +271,10 @@ export class Sessions {
             });
           }, !!(s.signIn || s.repository), s.conversation);
         const result = program.signIn === "codex-member"
-          ? await withMemberLogin(this.db, this.key!, s.owner, machine, turn)
-          : await turn();
+          ? await withMemberLogin(this.db, this.key!, codexLogin(s), machine, turn)
+          : program.signIn === "gemini-member"
+            ? await this.google!.run(s.owner, s.googleConnection!, machine, turn)
+            : await turn();
         return { ...result, output: scrub(result.output) };
       } finally {
         this.tails.delete(s.id);
@@ -310,7 +317,9 @@ export class Sessions {
       ...(this.provider.compose && { compose: true }),
       ...(Object.values(programs).some(p => p.signIn) && {
         deviceLogin: Object.keys(programs).filter(name => programs[name].signIn?.startsWith("codex-")),
-        nativeLogin: Object.keys(programs).filter(name => isNative(programs[name].signIn)),
+        claudeLogin: Object.keys(programs).filter(name => programs[name].signIn === "claude-member"),
+        googleLogin: Object.keys(programs).filter(name => programs[name].signIn === "gemini-member"),
+        googleConnected: !!this.google?.connection(owner),
         memberLogin: Object.keys(programs).filter(name => programs[name].signIn === "codex-member"),
       }),
       ...(this.provider.resources && { compute: { provider: this.provider.name, ...this.provider.resources } }),
@@ -330,19 +339,22 @@ export class Sessions {
         requireThat(rows.length < 100, "Session storage limit reached");
         s = { id: randomUUID(), owner, agent, title: input.trim().split("\n")[0].slice(0, 72),
           repository: programs[agent].repository && repositoryId(programs[agent].repository),
-          profileVolume: programs[agent].volume, signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
+          claudeSecret: programs[agent].secret, loginSlot: programs[agent].loginSlot,
+          googleConnection: programs[agent].signIn === "gemini-member" ? this.google?.connection(owner) : undefined,
+          signIn: programs[agent].signIn, version: 0, resume: false, status: "sleeping", changed: this.now() };
       }
       requireThat(s && Object.hasOwn(programs, s.agent), "Session or agent unavailable");
       requireThat(s.signIn === programs[s.agent].signIn, "Profile changed. Start a new session.");
-      if (isNative(s.signIn)) {
-        requireThat(this.provider.profiles && s.profileVolume && s.profileVolume === programs[s.agent].volume,
-          "Native profile unavailable or changed. Start a new session.");
-        const { profileVolume, id: active } = s;
-        const bound = this.db.prepare("SELECT owner,mode FROM profile_owners WHERE volume=?").get(profileVolume);
-        requireThat(!bound || (bound.owner === owner && bound.mode === s.signIn), "Profile already assigned");
-        // Hold the disk until deletion is confirmed, including across crashes.
-        requireThat(!this.all().some(other => other.id !== active && other.profileVolume === profileVolume &&
-          (other.lease || this.jobs.has(other.id))), "Sleep the other session using this login first.");
+      requireThat(s.loginSlot === programs[s.agent].loginSlot, "Login changed. Start a new session.");
+      if (s.signIn === "claude-member") {
+        requireThat(this.provider.projectSecrets && s.claudeSecret && s.claudeSecret === programs[s.agent].secret,
+          "Claude login unavailable or changed. Start a new session.");
+        const bound = this.db.prepare("SELECT owner FROM claude_owners WHERE secret=?").get(s.claudeSecret);
+        requireThat(!bound || bound.owner === owner, "Secret already assigned");
+      }
+      if (s.signIn === "gemini-member") {
+        requireThat(s.googleConnection && s.googleConnection === this.google?.connection(owner),
+          "Connect Google with the Fleet sign-in helper, then start a new session.");
       }
       const repo = programs[s.agent].repository;
       requireThat(s.repository === (repo && repositoryId(repo)), "Repository grant changed. Start a new session.");
@@ -359,9 +371,8 @@ export class Sessions {
       }
       this.db.exec("BEGIN");
       try {
-        if (s.profileVolume && s.signIn) {
-          this.db.prepare("INSERT OR IGNORE INTO profile_owners(volume,owner,mode) VALUES(?,?,?)")
-            .run(s.profileVolume, owner, s.signIn);
+        if (s.claudeSecret) {
+          this.db.prepare("INSERT OR IGNORE INTO claude_owners(secret,owner) VALUES(?,?)").run(s.claudeSecret,owner);
         }
         this.update(s, "starting");
         this.db.prepare("INSERT INTO tasks(owner,request,session,input,created) VALUES(?,?,?,?,?)")
@@ -375,13 +386,14 @@ export class Sessions {
       const run = () => this.run(session, request, input, program, !!compose);
       if (program.signIn === "codex-member") {
         // Wait before allocating compute or issuing Git credentials. Only one
-        // CLI per membership may hold the renewable login at a time.
-        const prior = this.logins.get(owner);
+        // CLI per saved sign-in may hold the renewable login at a time.
+        const login = codexLogin(session);
+        const prior = this.logins.get(login);
         this.launch(session, async () => { await prior; await run(); });
         const current = this.jobs.get(session.id)!;
-        this.logins.set(owner, current);
+        this.logins.set(login, current);
         void current.then(() => {
-          if (this.logins.get(owner) === current) this.logins.delete(owner);
+          if (this.logins.get(login) === current) this.logins.delete(login);
         });
       } else this.launch(session, run);
       return { id: s.id };
@@ -413,6 +425,12 @@ export class Sessions {
     } else throw new Refusal("Action unavailable");
     return { id: s.id };
   }
+}
+
+// Preserve existing rows for the primary login. Membership IDs are JSON
+// arrays of two strings, so a named slot has a disjoint namespace.
+function codexLogin(s: Session) {
+  return s.loginSlot ? JSON.stringify([s.owner, "codex", s.loginSlot]) : s.owner;
 }
 
 function summary(s: Session) {

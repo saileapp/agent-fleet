@@ -1,3 +1,4 @@
+import { googleLogins } from "./google-login.ts";
 import { isNative, nativeProfile } from "./native-profile.ts";
 import { existsSync, lstatSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -49,11 +50,14 @@ for (const grant of grants) {
       grant.programs[name] = nativeProfile(program, JSON.stringify([grant.tenant, grant.member]), assigned);
       continue;
     }
-    if (program.volume !== undefined) throw Error("Only native profiles may mount account storage");
+    if (program.secret !== undefined || Object.hasOwn(program, "volume")) throw Error("Invalid profile configuration");
+    if (program.loginSlot !== undefined && (program.signIn !== "codex-member" ||
+        typeof program.loginSlot !== "string" || !/^[a-z0-9-]{1,32}$/.test(program.loginSlot)))
+      throw Error("Invalid Codex login slot");
     if (program.signIn !== undefined) {
       if (program.signIn !== "codex-device" && program.signIn !== "codex-member") throw new Error("Unsupported sign-in");
       if (required("AF_SANDBOX_IMAGE") === "default" && !bootstrapCodex) throw new Error("Use an agent image or enable Codex setup");
-      grant.programs[name] = { ...codexDevice, signIn: program.signIn, repository: program.repository };
+      grant.programs[name] = { ...codexDevice, signIn: program.signIn, loginSlot: program.loginSlot, repository: program.repository };
       if (program.signIn === "codex-member") {
         const fileStore = ["-c", 'cli_auth_credentials_store="file"'];
         grant.programs[name].start = ["codex", ...fileStore, ...codexDevice.start.slice(1)];
@@ -72,7 +76,9 @@ const provider = new DaytonaProvider(client.v2, image === "default" ? undefined 
 const db = new DatabaseSync(join(dir, "sessions.sqlite"));
 // Acquire the process lock before replacing a socket left by a crash.
 db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
-const sessions = new Sessions(db, provider, Date.now, checkpointKey, bootstrapCodex, authorize);
+const google = checkpointKey && grants.some(g => Object.values(g.programs).some(p => p.signIn === "gemini-member"))
+  ? googleLogins(join(dir, "google.sqlite"), checkpointKey) : undefined;
+const sessions = new Sessions(db, provider, Date.now, checkpointKey, bootstrapCodex, authorize, google);
 if (existsSync(socket)) {
   if (!lstatSync(socket).isSocket()) throw new Error("Expected a stale socket");
   unlinkSync(socket);
@@ -86,6 +92,7 @@ api.listen(socket, () => {
     api.close(async () => {
       await sessions.drain();
       await client.close();
+      google?.close();
       db.close();
     });
   };

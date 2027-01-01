@@ -1,4 +1,4 @@
-import { isNative, nativeRunner, profileHome } from "./native-profile.ts";
+import { isNative, nativeRunner } from "./native-profile.ts";
 import { randomUUID } from "node:crypto";
 import type { Machine } from "./provider.ts";
 import type { Repository } from "./repository.ts";
@@ -6,7 +6,8 @@ import type { Repository } from "./repository.ts";
 export interface Program {
   repository?: Repository;
   signIn?: "codex-device" | "codex-member" | "claude-member" | "gemini-member";
-  volume?: string;
+  secret?: string;
+  loginSlot?: string;
   model?: string;
   start: string[];
   resume?: string[];
@@ -93,7 +94,7 @@ async function pack(machine: Machine, path: string, privateSession: boolean) {
   await checked(machine, ["tar", "-C", workspaceRoot(privateSession), "-czf", path,
     "--exclude=node_modules", "--exclude=.cache",
     "--anchored", "--exclude=home/.local/share/pnpm/store",
-    "--exclude=home/.npm/_cacache", "work", "home"]);
+    "--exclude=home/.npm/_cacache", "--exclude=home/.gemini/antigravity-cli/antigravity-oauth-token*", "work", "home"]);
 }
 
 // The management host never assembles or unpacks a repository archive.
@@ -170,7 +171,7 @@ export async function execute(machine: Machine, program: Program, input: string,
   });
   const result = await machine.run({
     argv: ["sh", "-c", script, "task", file, ...argv],
-    env: { ...program.env, HOME: native ? profileHome : root + "/home",
+    env: { ...program.env, HOME: root + "/home",
       ...(program.signIn === "codex-member" && { CODEX_HOME: root + "/home/.codex" }) }, cwd: root + "/work", seconds: taskSeconds,
   });
   if (native && result.exit === 0) {

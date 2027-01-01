@@ -240,14 +240,19 @@ Docker. Avoid printing credentials. Task input and output are retained.
 ```json
 {
   "ChatGPT": { "signIn": "codex-member" },
-  "Claude": { "signIn": "claude-member", "volume": "vol_REPLACE_CLAUDE" },
-  "Gemini": { "signIn": "gemini-member", "volume": "vol_REPLACE_GEMINI", "model": "gemini-REPLACE" }
+  "ChatGPT-2": { "signIn": "codex-member", "loginSlot": "second" },
+  "Claude": { "signIn": "claude-member", "secret": "PERSONAL_CLAUDE" },
+  "Gemini": { "signIn": "gemini-member" }
 }
 ```
 
 ### ChatGPT
 
-Use Codex device sign-in on the first task. One login belongs to one
+Use Codex device sign-in on the first task. The optional second profile
+performs a separate device sign-in for parallel tasks. Omit `loginSlot`
+for the primary login. Set the same slot on profiles that should take
+turns using one account. Never copy a refresh token between slots.
+One login belongs to one
 tenant and member. The broker serializes tasks for that login. It loads
 the encrypted file into the session, lets the CLI refresh it, checks the
 account and removes the file before saving the workspace. A crash during
@@ -256,31 +261,51 @@ Archive retains the account. To disconnect, revoke the login with OpenAI,
 stop the broker and remove the member's record from `codex_logins` in the
 private database. See [OpenAI's guidance for trusted runners](https://learn.chatgpt.com/docs/auth/ci-cd-auth).
 
-### Claude Code and Gemini via Antigravity
+### Claude Code
 
-Use the agent image. In the same Daytona project, provision a private
-disk volume for each member and CLI. Use its immutable ID. Storage charges
-can continue after the sandbox is deleted. Never reuse an old disk for
-another account. Only the selected CLI's disk is mounted. Fleet keeps
-project checkpoints centrally and the native CLI keeps its account,
-settings and conversation history on disk. Restrict project access to
-people you trust with those profiles.
+Use an isolated Daytona project. Its runtime key needs `read:secrets`
+to attach a secret and can potentially attach others in the same project.
+Keep unrelated secrets elsewhere. Each member should use the unmodified
+Claude CLI's `claude setup-token` flow and enter their own result directly
+in a Daytona HTTPS project secret restricted to `api.anthropic.com`.
+Check [Anthropic's hosting conditions](https://code.claude.com/docs/en/legal-and-compliance)
+before enabling this integration. Never put a credential in Fleet or the image.
 
-1. Start a new session with a harmless prompt. Before sign-in, expect a
-   login reminder. Open that sandbox's terminal in Daytona as the image's
-   non-root user. Verify the mount with `mountpoint /mnt/fleet-profile`.
-2. Run `cd /tmp && export HOME=/mnt/fleet-profile/home` in that terminal.
-   For Claude run `claude auth login --claudeai`. For Gemini run `agy`,
-   sign in to Google and exit the interactive CLI. Run `agy models` and
-   use an available Gemini model in the grant. Only enter login details
-   in the official flows. Never paste a token or authorization code into
-   Fleet chat. Check [Claude Code's hosted usage conditions](https://code.claude.com/docs/en/legal-and-compliance)
-   and [Google's CLI migration notice](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals).
-3. Retry the prompt. Sleep the session before starting another that uses
-   that disk. Resume each session to verify separate conversations.
-   The broker uses the specific conversation ID and returns final text.
-   Sign out through the CLI or revoke the login with the provider before
-   retiring a profile. Archiving a session retains its profile disk.
+Configure only the project secret name in `secret`. The provider attaches
+it as `CLAUDE_CODE_OAUTH_TOKEN` to that member's Claude machines only.
+Use a separate name per member. Session homes and conversations stay
+separate, even for simultaneous tasks. The provider must support secret
+aliases and HTTPS substitution for the CLI. Verify a signed-in request
+before relying on this feature. Revoke the credential and retire active
+machines before removing or changing a grant.
+
+### Gemini via Antigravity
+
+The operator signs in on a clean, short-lived Daytona machine using the
+agent image, without a repository. Reserve this for a trusted operator
+with access to that private Daytona project. From the broker directory
+with its normal environment and private socket configuration, run
+`node src/connect-google.ts connect`. Append the tenant and member IDs
+when more than one membership is configured. The helper prints the
+machine name. Sign in directly through `agy` in its Daytona terminal,
+exit, then enter the exact Gemini model from `agy models` in the helper.
+The helper removes the machine. No personal profile disk is needed.
+
+Fleet stores the selected model and encrypted personal login in
+`google.sqlite` alongside the broker database. Each turn receives its
+own copy. Fleet removes the token before taking the checkpoint. A late
+task cannot replace a newer refresh token or undo a disconnect.
+Native CLI history remains in the encrypted session checkpoint. If
+Google requires a new sign-in, reconnect and start a new session.
+Use `status` or `disconnect` in place of `connect` to check or remove
+the central login. Revoke access with Google to invalidate active copies.
+
+### Checking isolation
+
+Run two new sessions with different harmless prompts, sleep each,
+then resume in reverse order. Verify they recall only their respective
+conversation. No task should require sleeping a sibling to release
+profile storage. The ordinary sandbox capacity limits still apply.
 
 ## Codex with ChatGPT
 

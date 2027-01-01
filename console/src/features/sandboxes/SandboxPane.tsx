@@ -134,7 +134,8 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         <Icon name="cloud" />
         <strong>{shell ? tr("sandbox.prompt") : tr("sandbox.chat")}</strong>
         <p>{tr("sandbox.info")}</p>
-        {access.nativeLogin?.includes(agent) ? <p>{tr("sandbox.native_login")}</p> :
+        {access.claudeLogin?.includes(agent) ? <p>{tr("sandbox.claude_login")}</p> :
+          access.googleLogin?.includes(agent) ? <p>{access.googleConnected ? tr("sandbox.google_login") : tr("sandbox.google_setup")}</p> :
           access.memberLogin?.includes(agent) ? <p>{tr("sandbox.member_login")}</p> :
           access.deviceLogin?.includes(agent) && <p>{tr("sandbox.device_login")}</p>}
         {shell && <Button small icon="terminal" onClick={() => setInput("pwd && git --version")}>{tr("sandbox.try")}</Button>}
