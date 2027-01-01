@@ -3,7 +3,7 @@ import type { Program } from "./workspace.ts";
 export const isNative = (mode?: Program["signIn"]) => mode === "claude-member" || mode === "gemini-member";
 
 // A reference names a user-controlled project secret. The provider, not
-// the broker, attaches it to only the requesting Claude sandbox.
+// the broker, attaches it to the member's Claude and explicitly shared sandboxes.
 export function nativeProfile(program: Program, owner: string, assigned: Map<string,string>): Program {
   const { signIn, secret, repository, trustedDevelopment } = program;
   if (Object.hasOwn(program,"volume")) throw Error("Remove the obsolete profile disk setting");
@@ -24,7 +24,7 @@ export function nativeProfile(program: Program, owner: string, assigned: Map<str
 export const nativeRunner = String.raw`
 const {readFileSync} = require("node:fs");
 const {spawnSync} = require("node:child_process");
-const [cli, previous, model, mode, effort] = process.argv.slice(1);
+const [cli, previous, model, mode, effort, peers] = process.argv.slice(1);
 const claude = cli === "claude";
 const fail = message => { console.log(message); process.exit(1); };
 const login = claude ? "Check your personal Claude project secret." : "Check the saved Antigravity login and Gemini model.";
@@ -34,7 +34,7 @@ for (const key of ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CONFIG_DIR
   "GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_APPLICATION_CREDENTIALS","GOOGLE_GENAI_USE_VERTEXAI"])
   if (process.env[key]) fail("Use a clean subscription profile.");
 const options = { encoding:"utf8", maxBuffer:4*1024*1024, timeout:550000 };
-if (claude !== Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN)) fail(login);
+if ((claude || peers === "shared") !== Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN)) fail(login);
 if (claude) {
   const status = spawnSync(cli,["auth","status","--json"],{...options, timeout:15000});
   try {

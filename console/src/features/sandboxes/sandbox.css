@@ -82,3 +82,8 @@
 .sb-login label:hover, .sb-login label:focus-within { background: var(--panel); }
 .sb-login input { margin: 4px 0 0; accent-color: var(--accent); }
 .sb-login small { display: block; margin-top: 2px; }
+
+.sb-peers { display: flex; align-items: flex-start; gap: 8px; font-size: var(--fs-12); cursor: pointer; }
+.sb-peers input { accent-color: var(--accent); margin: 2px 0 0; }
+.sb-peers small { display: block; color: var(--muted); line-height: 1.45; margin-top: 2px; }
+.sb-composer .sb-peers { margin-bottom: 10px; }

@@ -291,6 +291,31 @@ Docker. Avoid printing credentials. Task input and output are retained.
 }
 ```
 
+### Calling other agents in a trusted checkout
+
+Sharing is off by default. Select **Let Codex, Claude and Gemini call
+each other** before submitting a task or a follow-up. This enables the
+three native CLIs in that session until archive. Existing warm Claude
+sessions can opt in directly. Sleep other warm sessions first so the
+provider can attach the Claude secret at creation. Sleep stops previews
+and discards ephemeral containers and volumes.
+
+Only use this with trusted repositories and processes. All code in the
+sandbox can use all three accounts during the turn. The Claude secret
+alias remains attached for the machine lifetime. A shared turn reserves
+the primary ChatGPT login even if no helper is called. The broker removes
+the ChatGPT and Google login files before checkpointing. This cannot
+prevent a process in the sandbox from copying them. Use a fresh session
+without sharing for isolated work.
+
+The same member needs matching trusted development profiles for the
+same repository grant, a primary Codex login, a single Claude secret
+and a connected Google account. Complete primary ChatGPT sign-in first.
+The broker rechecks grants on subsequent tasks. It supplies the lead CLI
+with instructions for calling the other two in the current checkout.
+The agents share working files, not conversation IDs. Helper calls use
+subscription quota and share the original turn's timeout.
+
 ### ChatGPT
 
 Use Codex device sign-in on the first task. The optional second profile
@@ -317,7 +342,7 @@ Check [Anthropic's hosting conditions](https://code.claude.com/docs/en/legal-and
 before enabling this integration. Never put a credential in Fleet or the image.
 
 Configure only the project secret name in `secret`. The provider attaches
-it as `CLAUDE_CODE_OAUTH_TOKEN` to that member's Claude machines only.
+it as `CLAUDE_CODE_OAUTH_TOKEN` to that member's Claude and shared machines.
 Use a separate name per member. Session homes and conversations stay
 separate, even for simultaneous tasks. The provider must support secret
 aliases and HTTPS substitution for the CLI. Verify a signed-in request

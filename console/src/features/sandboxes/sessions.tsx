@@ -19,6 +19,7 @@ export interface Session {
   baseBranch?: string;
   agent: string;
   version: number;
+  peers?: boolean;
   privateCheckpoint?: boolean;
   preview?: { state: "off" | "starting" | "ready" | "failed"; app?: string; mail?: string };
   changed: number;

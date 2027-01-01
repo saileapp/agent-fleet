@@ -1,4 +1,8 @@
 export const sandboxes = {
+  "sandbox.peers": "Codex、Claude、Gemini の相互呼び出しを許可",
+  "sandbox.peers_hint": "このセッションが終了するまで、サンドボックス内のコードは3つのログイン情報にアクセスできます。メインの ChatGPT ログインを共有するタスクは順番に実行されます。",
+  "sandbox.peers_sleep": "先にスリープすると、次回起動時に Claude のログインを追加できます。スリープするとプレビューが停止し、ローカルのコンテナとボリュームが削除されます。",
+  "sandbox.peers_on": "エージェント連携中",
   "sandbox.claude_login": "Claude Code はサンドボックスの個人用プロジェクトシークレットを使用します。会話はセッションごとに独立しています。信頼できるコードのみを実行してください。",
   "sandbox.google_login": "Antigravity は保存済みの Google ログインを使用します。会話はセッションごとに独立しています。信頼できるコードのみを実行してください。",
   "sandbox.google_setup": "最初に Fleet のログインヘルパーで Google アカウントを接続してください。ここに認証コードを貼り付けないでください。",

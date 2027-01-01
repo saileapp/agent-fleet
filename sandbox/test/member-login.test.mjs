@@ -188,7 +188,8 @@ test("Google sessions share one login, retain the first rotation and reject a fo
 
 test("native runner uses explicit IDs for both CLIs and never emits account or diagnostic JSON", () => {
   const id = randomUUID();
-  for (const cli of ["claude","agy"]) for (const development of [false,true]) {
+  for (const cli of ["claude","agy"]) for (const mode of ["standard","development","shared"]) {
+    const development = mode !== "standard";
     const lines = [];
     const calls = [];
     const spawnSync = (command,args,options) => {
@@ -203,7 +204,7 @@ test("native runner uses explicit IDs for both CLIs and never emits account or d
     runInNewContext(nativeRunner,{
       require: () => ({readFileSync:()=>"--user-input",spawnSync,
         writeFileSync:(_path,value,options)=>{assert.equal(options.flag,"wx");settings=JSON.parse(value);}}), Buffer,
-      process:{argv:["node",cli,id,"gemini-test",development?"development":""],env:cli==="claude"?{CLAUDE_CODE_OAUTH_TOKEN:"fixture"}:{},getuid:()=>1000,exit:()=>assert.fail("unexpected exit")},
+      process:{argv:["node",cli,id,"gemini-test",development?"development":"","",mode],env:cli==="claude" || mode==="shared"?{CLAUDE_CODE_OAUTH_TOKEN:"fixture"}:{},getuid:()=>1000,exit:()=>assert.fail("unexpected exit")},
       console:{log:line=>lines.push(line)},
     });
     const {args,options} = calls.at(-1);
@@ -239,4 +240,110 @@ test("a request cannot elevate an old session and revocation blocks a trusted ch
   assert.ok(machines.at(-1).argv.includes("development"));
   p.trustedDevelopment = false;
   assert.throws(() => run(fresh), /revoked/);
+});
+
+function sharedFixture(t) {
+  const db = new DatabaseSync(":memory:");
+  const key = randomBytes(32);
+  const google = googleLogins(":memory:", key);
+  t.after(() => { db.close(); google.close(); });
+  google.connect("a","gemini-example",Buffer.from(JSON.stringify({token:{refresh_token:"sample"}})));
+  const repository = {name:"example/project", installation:1};
+  const trusted = {trustedDevelopment:true,repository};
+  const profiles = {
+    claude: {...trusted,signIn:"claude-member",start:["claude"],secret:"TEST_CLAUDE"},
+    codex: {...trusted,signIn:"codex-member",start:["codex"]},
+    gemini: {...trusted,signIn:"gemini-member",start:["agy"]},
+  };
+  const calls = [], checkpoints = [], machines = new Map();
+  const provider = {
+    name:"fixture", projectSecrets:true,
+    async create(lease) {
+      const files = new Map();
+      const m = {
+        id:lease.ticket, expires:lease.expires,
+        async put(path,value) { files.set(path,value); },
+        async get(path) { return files.get(path) ?? Buffer.from("data"); },
+        async run({argv,env}) {
+          const [bin,,,action] = argv;
+          if (action === "account" || action === "google") {
+            if (argv[2].includes("rm -f")) files.delete(action === "account" ? auth : tokenFile);
+            if (argv[2].includes("echo yes") && files.has(auth)) return {exit:0,output:"yes"};
+          }
+          if (action === "task") {
+            calls.push({ input:files.get(argv[4]).toString(),env,argv,secret:lease.claudeSecret,
+              codex:files.has(auth), google:files.has(tokenFile) });
+            await provider.gate;
+            if (argv[5] === "codex") files.set(auth,login("updated"));
+            return {exit:0,output:randomUUID()+"\nanswer"};
+          }
+          if (bin === "tar") checkpoints.push([files.has(auth),files.has(tokenFile)]);
+          return {exit:0,output:bin === "stat" ? "4" : ""};
+        },
+      };
+      machines.set(m.id,m);
+      return m;
+    },
+    async attach(lease) { return machines.get(lease.id); },
+    async destroy(lease) { machines.delete(lease.id); },
+  };
+  const sessions = new Sessions(db,provider,Date.now,key,false,
+    async () => ({token:"sample",revoke:async()=>{}}), google, {member:8,total:8});
+  const send = body => sessions.dispatch("a",profiles,body);
+  const run = (agent,options) => send({action:"run",request:randomUUID(),input:"review",agent,...options}).id;
+  return {profiles,calls,checkpoints,sessions,send,run,provider};
+}
+
+test("shared turns offer the other two CLIs and remove member files before checkpointing", async t => {
+  const {run,sessions,calls,checkpoints,send,profiles} = sharedFixture(t);
+  const lead = run("claude");
+  await sessions.drain();
+  assert.equal(calls[0].codex,false);
+  assert.equal(calls[0].google,false);
+  run("codex");
+  await sessions.drain();
+  for (const agent of ["claude","codex","gemini"]) {
+    const id = run(agent,{peers:true,...(agent === "claude" && {id:lead})});
+    await sessions.drain();
+    assert.equal(send({action:"get",id}).status,"ready");
+    const last = calls.at(-1);
+    assert.ok(last.codex && last.google);
+    assert.equal(last.secret,profiles.claude.secret);
+    assert.equal(last.env.FLEET_GEMINI_MODEL,"gemini-example");
+    assert.equal(last.env.CODEX_HOME,"/var/tmp/fleet/home/.codex");
+    for (const [name,cmd] of Object.entries({claude:"claude -p",codex:"codex exec",gemini:"agy --"}))
+      assert.equal(last.input.includes(cmd),name !== agent);
+    if (agent !== "codex") assert.ok(last.argv.includes("shared"));
+  }
+  assert.deepEqual(checkpoints,Array(5).fill([false,false]));
+  send({action:"sleep",id:lead});
+  await sessions.drain();
+  run("claude",{id:lead});
+  await sessions.drain();
+  assert.ok(calls.at(-1).codex && calls.at(-1).google);
+  assert.throws(()=>run("claude",{id:lead,peers:"yes"}),/Invalid agent sharing/);
+  profiles.codex.repository = {name:"example/other",installation:1};
+  assert.throws(()=>run("claude",{id:lead}),/Matching trusted/);
+  assert.equal(send({action:"list"}).profiles.claude.peers,undefined);
+});
+
+test("shared sessions require an existing primary login and wait for its current holder", async t => {
+  const {run,sessions,calls,send,provider,profiles} = sharedFixture(t);
+  const first = run("claude",{peers:true});
+  await sessions.drain();
+  assert.match(send({action:"get",id:first}).tasks[0].output,/primary ChatGPT/);
+  assert.equal(calls.length,0);
+  const gate = Promise.withResolvers();
+  provider.gate = gate.promise;
+  const current = run("codex");
+  run("gemini",{peers:true});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length,1);
+  gate.resolve();
+  await sessions.drain();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].codex,true);
+  assert.throws(()=>run("codex",{id:current,peers:true}),/Sleep/);
+  profiles.codex.loginSlot = "second";
+  assert.throws(()=>run("claude",{peers:true}),/Matching trusted/);
 });

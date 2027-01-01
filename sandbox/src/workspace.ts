@@ -10,6 +10,8 @@ export interface Program {
   secret?: string;
   loginSlot?: string;
   model?: string;
+  // Set by the broker only for a shared turn, after opening the Google login.
+  peerModel?: string;
   effort?: string;
   start: string[];
   resume?: string[];
@@ -101,19 +103,20 @@ export async function restoreRepository(machine: Machine, count: number, read: (
     "restore", dest, workspaceRoot(true)]);
 }
 
-async function pack(machine: Machine, path: string, privateSession: boolean) {
+async function pack(machine: Machine, path: string, privateSession: boolean, shared = false) {
   await checked(machine, ["tar", "-C", workspaceRoot(privateSession), "-czf", path,
     "--exclude=node_modules", "--exclude=.cache",
     "--anchored", "--exclude=home/.local/share/pnpm/store",
+    ...(shared ? ["--exclude=home/.codex/auth.json*"] : []),
     "--exclude=home/.npm/_cacache", "--exclude=home/.gemini/antigravity-cli/antigravity-oauth-token*", "work", "home"]);
 }
 
 // The management host never assembles or unpacks a repository archive.
 // Staging a new version must leave the last completed version readable.
-export async function saveRepository(machine: Machine, write: (i: number, data: Uint8Array) => void) {
+export async function saveRepository(machine: Machine, write: (i: number, data: Uint8Array) => void, shared = false) {
   const path = "/tmp/checkpoint-" + randomUUID();
   try {
-    await pack(machine, path, true);
+    await pack(machine, path, true, shared);
     const result = await machine.run({ argv: ["stat", "-c", "%s", path], seconds: 10 });
     const size = Number(result.output);
     if (result.exit || !Number.isSafeInteger(size) || size <= 0 || size > maxParts * partBytes)
@@ -153,7 +156,8 @@ export async function execute(machine: Machine, program: Program, input: string,
   if (native) {
     argv = ["node", "-e", nativeRunner, program.start[0], conversation ?? "", program.model ?? ""];
     if (program.trustedDevelopment || program.effort) argv.push(program.trustedDevelopment ? "development" : "");
-    if (program.effort) argv.push(program.effort);
+    if (program.effort || program.peerModel) argv.push(program.effort ?? "");
+    if (program.peerModel) argv.push("shared");
   } else if (program.signIn === "codex-member" && program.trustedDevelopment) {
     argv = ["codex", "-c", 'cli_auth_credentials_store="file"', "-c", 'approval_policy="never"',
       "exec", "--sandbox", "danger-full-access", ...(resume ? ["resume", "--last"] : []),
@@ -163,6 +167,18 @@ export async function execute(machine: Machine, program: Program, input: string,
     const options = ["--model", program.model];
     if (program.effort) options.push("-c", "model_reasoning_effort=" + JSON.stringify(program.effort));
     argv = [...argv.slice(0, -1), ...options, "-"];
+  }
+  if (program.peerModel) {
+    const commands = [
+      !native ? "" : "Codex: codex exec --ephemeral - (prompt on stdin)",
+      program.signIn === "claude-member" ? "" : "Claude: claude -p (prompt on stdin)",
+      program.signIn === "gemini-member" ? "" : 'Gemini: agy --disable-slash-commands --model "$FLEET_GEMINI_MODEL" --print="prompt"',
+    ].filter(Boolean);
+    input = [
+      "Fleet session: you may ask these signed-in CLIs for help in this checkout when needed.",
+      "Run one at a time. Do not request further delegation or print credentials.",
+      ...commands, "", input,
+    ].join("\n");
   }
   await machine.put(file, Buffer.from(input));
   // A prompt is data on stdin. Only the explicitly configured shell profile
@@ -195,7 +211,8 @@ export async function execute(machine: Machine, program: Program, input: string,
   const result = await machine.run({
     argv: ["sh", "-c", script, "task", file, ...argv],
     env: { ...program.env, HOME: root + "/home",
-      ...(program.signIn === "codex-member" && { CODEX_HOME: root + "/home/.codex" }) }, cwd: root + "/work", seconds: taskSeconds,
+      ...(program.peerModel && { FLEET_GEMINI_MODEL: program.peerModel }),
+      ...((program.signIn === "codex-member" || program.peerModel) && { CODEX_HOME: root + "/home/.codex" }) }, cwd: root + "/work", seconds: taskSeconds,
   });
   if (native && result.exit === 0) {
     const match = /^([0-9a-f-]{36})\n/i.exec(result.output);

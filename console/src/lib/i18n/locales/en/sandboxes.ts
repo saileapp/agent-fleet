@@ -1,6 +1,10 @@
 import type { sandboxes as jaSandboxes } from "../ja/sandboxes.ts";
 
 export const sandboxes: Record<keyof typeof jaSandboxes, string> = {
+  "sandbox.peers": "Let Codex, Claude and Gemini call each other",
+  "sandbox.peers_hint": "For the rest of this session, code in this sandbox can access all three logins. Tasks sharing the primary ChatGPT login run one at a time.",
+  "sandbox.peers_sleep": "Choose Sleep first to attach the Claude login on the next start. Sleep stops previews and removes local containers and volumes.",
+  "sandbox.peers_on": "Agent sharing on",
   "sandbox.claude_login": "Claude Code uses your personal sandbox project secret. Each session has its own conversation. Only run trusted code.",
   "sandbox.google_login": "Antigravity uses your saved Google login. Each session has its own conversation. Only run trusted code.",
   "sandbox.google_setup": "Connect your Google account with the Fleet sign-in helper first. Never paste sign-in codes here.",

@@ -51,7 +51,7 @@ async function mount(enabled = true, device = false, previews = false, launcher 
           device: { repository: "example/project", engine: "codex" },
           second: { repository: "example/project", engine: "codex" },
           dev: { repository: "example/project", engine: "codex", development: true, preview: true },
-          assistant: { repository: "example/project", engine: "claude", development: true },
+          assistant: { repository: "example/project", engine: "claude", development: true, peers: true },
           terminal: { repository: "example/project", engine: "shell" },
         },
         models: { codex: { alpha: ["low", "high"] }, claude: { sonnet: ["medium"] } },
@@ -232,4 +232,26 @@ it("explains Codex logins and retains the alternate login when switching agents"
   });
   await click("Start task");
   expect(requests.find(r => r.action === "run")).toMatchObject({ agent: "second", input: "hello" });
+});
+
+it("requires a fresh opt-in for sharing when the selected profile changes", async () => {
+  history.replaceState({}, "", "/?sandbox=new");
+  const requests = await mount(true, false, false, true);
+  const checkbox = () => host.querySelector<HTMLInputElement>(".sb-peers input");
+  expect(checkbox()).toBeNull();
+  await click("Claude");
+  expect(checkbox()?.checked).toBe(false);
+  await act(async () => checkbox()!.click());
+  await click("Codex");
+  expect(checkbox()).toBeNull();
+  await click("Claude");
+  expect(checkbox()?.checked).toBe(false);
+  await act(async () => {
+    checkbox()!.click();
+    const input = host.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "review");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Start task");
+  expect(requests.find(r => r.action === "run")).toMatchObject({ agent: "assistant", input: "review", peers: true });
 });

@@ -9,6 +9,7 @@ export interface Profile {
   engine: "codex" | "claude" | "gemini" | "shell" | "command";
   repository?: string;
   access?: "read" | "write";
+  peers?: boolean;
   development: boolean;
   preview: boolean;
 }
@@ -69,6 +70,17 @@ export function ModelFields({ access, agent, value, onChange }: {
   </div>;
 }
 
+export function AgentSharing({ checked, toggle, needsSleep, disabled }: {
+  checked: boolean; toggle: (next: boolean) => void; needsSleep?: boolean; disabled?: boolean;
+}) {
+  const tr = useT();
+  return <label className="sb-peers">
+    <input type="checkbox" checked={checked} disabled={disabled || needsSleep}
+      onChange={e => toggle(e.target.checked)} />
+    <span>{tr("sandbox.peers")}<small>{tr(needsSleep ? "sandbox.peers_sleep" : "sandbox.peers_hint")}</small></span>
+  </label>;
+}
+
 interface Props {
   access: Access;
   submit: (body: Record<string, unknown>) => Promise<void>;
@@ -90,6 +102,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
     return initial ? { [JSON.stringify([initial.repository ?? "", initial.engine])]: agent } : {};
   });
   const [choices, setChoices] = useState<Record<string, Selection>>({});
+  const [peers, setPeers] = useState(false);
   const [task, setTask] = useState("");
   const [command, setCommand] = useState("");
   const [title, setTitle] = useState("");
@@ -111,6 +124,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
   const selection = choices[agent] ?? restored(access, agent);
   const unavailable = kind === "gemini" && !access.googleConnected;
   const select = (name: string) => {
+    setPeers(false);
     setAgent(name);
     const p = profiles[name];
     setConnections({ ...connections, [JSON.stringify([p.repository ?? "", p.engine])]: name });
@@ -142,7 +156,8 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
   async function launch() {
     if (!canSubmit) return;
     const body = { action: "run", agent, input, title: title.trim() || undefined,
-      baseBranch: repo ? branch.trim() || undefined : undefined, ...selection };
+      baseBranch: repo ? branch.trim() || undefined : undefined, ...selection,
+      ...(current.peers && peers && { peers: true }) };
     const key = JSON.stringify(body);
     if (pending.current?.key !== key) pending.current = { key, request: crypto.randomUUID() };
     setError("");
@@ -205,6 +220,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
       </details>}
       <ModelFields access={access} agent={agent} value={selection}
         onChange={next => setChoices({ ...choices, [agent]: next })} />
+      {current.peers && <AgentSharing checked={peers} toggle={setPeers} />}
       <label className="ui-field sb-task-text">
         <span className="ui-field-label">{shell ? tr("sandbox.command") : tr("sandbox.task")}</span>
         <textarea autoFocus rows={5} value={input} maxLength={16000} spellCheck={!shell}

@@ -1,4 +1,4 @@
-import { TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
+import { AgentSharing, TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
@@ -40,6 +40,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const confirm = useConfirm();
   const [session, setSession] = useState<Detail>();
   const [agent, setAgent] = useState(agents[0]);
+  const [peers, setPeers] = useState(false);
   const [input, setInput] = useState("");
   const [selection, setSelection] = useState<Selection>();
   const [busy, setBusy] = useState(false);
@@ -93,14 +94,14 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         return;
       }
       if (action === "run" || compose || action === "start-app") {
-        const options = action === "run" ? { input, ...selection } : {};
+        const options = action === "run" ? { input, ...selection, ...(peers && !session?.peers && { peers: true }) } : {};
         const key = JSON.stringify([action, id, agent, options]);
         if (retry.current?.key !== key) retry.current = { key, request: crypto.randomUUID() };
         const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : options), request: retry.current.request });
         if (!current()) return;
         retry.current = null;
         follow.current = true;
-        if (action === "run") { setInput(""); setSelection(undefined); }
+        if (action === "run") { setInput(""); setSelection(undefined); setPeers(false); }
         const store = useLayoutStore.getState();
         const view = viewById(store.layout, paneId);
         if (!id && view?.content.kind === "sandbox" && !view.content.sandboxId) {
@@ -131,6 +132,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       </select>}
       {session && <>
         <strong>{session.agent}</strong>
+        {session.peers && <span title={tr("sandbox.peers_hint")}>{tr("sandbox.peers_on")}</span>}
         {session.model && <span>{session.model}{session.effort && " · " + session.effort}</span>}
         {session.baseBranch && <span title={tr("sandbox.branch")}><Icon name="git-branch" /> {session.baseBranch}</span>}
         <span role="status">{active(session) && <Icon name="loading" spin />} {label(session)}</span>
@@ -189,6 +191,8 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
     {canRun && <form className="sb-composer" onSubmit={e => { e.preventDefault(); if (input.trim()) void act("run"); }}>
       {session && <ModelFields access={access} agent={session.agent} onChange={setSelection}
         value={selection ?? { model: session.model ?? "", effort: session.effort ?? "" }} />}
+      {session && profile?.peers && !session.peers && <AgentSharing checked={peers} toggle={setPeers}
+        disabled={busy} needsSleep={session.status === "ready" && profile.engine !== "claude"} />}
       <textarea aria-label={shell ? tr("sandbox.command") : tr("sandbox.message")} maxLength={16000} rows={3} value={input} disabled={busy}
         placeholder={shell ? tr("sandbox.enter") : tr("sandbox.send_message")} onChange={e => setInput(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {

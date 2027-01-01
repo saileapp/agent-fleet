@@ -25,6 +25,7 @@ interface Session {
   resume: boolean;
   signIn?: Program["signIn"];
   trustedDevelopment?: boolean;
+  peers?: true;
   claudeSecret?: string;
   googleConnection?: string;
   loginSlot?: string;
@@ -41,6 +42,19 @@ const minute = 60_000;
 export class Refusal extends Error {}
 function requireThat(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Refusal(reason);
+}
+
+// A browser can opt in, but cannot choose credentials or widen a repository
+// grant. Keep the alternate Codex slot independent of shared sessions.
+function peerSecret(programs: Programs, current: Program) {
+  if (!current.trustedDevelopment || !current.repository || current.loginSlot ||
+      !(current.signIn === "codex-member" || isNative(current.signIn))) return;
+  const repo = repositoryId(current.repository);
+  const matches = Object.values(programs).filter(p => p.trustedDevelopment && p.repository &&
+    repositoryId(p.repository) === repo && !p.loginSlot);
+  const claude = matches.filter(p => p.signIn === "claude-member");
+  if (claude.length === 1 && matches.some(p => p.signIn === "codex-member") &&
+      matches.some(p => p.signIn === "gemini-member")) return claude[0].secret;
 }
 
 export function sandboxLimits(member = "2", total = "4") {
@@ -273,7 +287,7 @@ export class Sessions {
       try {
         next.parts = await saveRepository(machine, (i, data) => {
           insert.run(s.id, next.version, i, this.seal(next, data, i));
-        });
+        }, s.peers);
       } catch (error) {
         this.db.prepare("DELETE FROM repository_parts WHERE session=? AND version=?").run(s.id, next.version);
         throw error;
@@ -319,13 +333,24 @@ export class Sessions {
 
   private async run(s: Session, request: string, input: string, program: Program, size: Lease["size"], compose: boolean, startApp: boolean) {
     this.update(s, "starting");
+    // Check after the login queue drains. An active turn removes its row.
+    const shared = !!(s.peers && program.signIn);
+    if (shared && !this.db.prepare("SELECT 1 FROM codex_logins WHERE owner=?").get(codexLogin(s))) {
+      this.db.prepare("UPDATE tasks SET output=?, exit=1 WHERE owner=? AND request=?")
+        .run("Sign in with the primary ChatGPT login in a separate Codex task first.", s.owner, request);
+      this.update(s, s.lease ? "ready" : "sleeping");
+      return;
+    }
     const machine = await this.acquire(s, size);
     const preview = this.previews?.allows(s) && !compose ? this.previews : undefined;
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
       if (s.repository && !preview) await machine.prepareRepository?.();
       this.update(s, "running");
       try {
-        const turn = (model?: string) => execute(machine, { ...program, model: program.model || model, env: { ...program.env, ...env } },
+        const turn = (googleModel?: string) => execute(machine, {
+          ...program, model: program.model || (program.signIn === "gemini-member" ? googleModel : undefined),
+          peerModel: shared ? googleModel : undefined, env: { ...program.env, ...env },
+        },
           compose ? "" : input, s.resume, read => {
             let output = "";
             let next = 0;
@@ -338,11 +363,12 @@ export class Sessions {
               return output;
             });
           }, !!(s.signIn || s.repository), s.conversation);
-        const result = program.signIn === "codex-member"
-          ? await withMemberLogin(this.db, this.key!, codexLogin(s), machine, turn)
-          : program.signIn === "gemini-member"
-            ? await this.google!.run(s.owner, s.googleConnection!, machine, turn)
-            : await turn();
+        const run = (googleModel?: string) => shared || program.signIn === "codex-member"
+          ? withMemberLogin(this.db, this.key!, codexLogin(s), machine, () => turn(googleModel))
+          : turn(googleModel);
+        const result = shared || program.signIn === "gemini-member"
+          ? await this.google!.run(s.owner, s.googleConnection!, machine, run)
+          : await run();
         return { ...result, output: scrub(result.output) };
       } finally {
         this.tails.delete(s.id);
@@ -394,7 +420,8 @@ export class Sessions {
   }
 
   dispatch(owner: string, programs: Programs, data: Record<string, unknown>) {
-    const { action, id, agent, request } = data;
+    const { action, id, agent, request, peers } = data;
+    requireThat(peers === undefined || (peers === true && action === "run"), "Invalid agent sharing request");
     // Service actions are separate owner requests. Agent output and prompts
     // are never parsed as requests to control Docker.
     const compose = action === "compose-up" ? ["docker", "compose", "up", "-d", "--wait"]
@@ -406,6 +433,7 @@ export class Sessions {
       profiles: Object.fromEntries(Object.entries(programs).map(([key, p]) => [key, {
         engine: engine(p), repository: p.repository?.name, access: p.repository && (p.repository.access ?? "read"),
         development: p.trustedDevelopment === true,
+        ...(this.provider.projectSecrets && peerSecret(programs, p) && { peers: true }),
         preview: this.previews?.allows({ owner, id: "", agent: key, repository: p.repository && repositoryId(p.repository),
           trustedDevelopment: p.trustedDevelopment, signIn: p.signIn }) ?? false,
       }])),
@@ -439,7 +467,7 @@ export class Sessions {
       requireThat(baseBranch === undefined || (action === "run" && !id && typeof baseBranch === "string" &&
         /^[a-zA-Z0-9_][a-zA-Z0-9._/-]{0,199}$/.test(baseBranch) && !/\.\.|\/\.|\/\/|[./]$|\.lock(\/|$)/.test(baseBranch)),
         "Invalid base branch");
-      const launch = JSON.stringify({ action, agent: id ? undefined : agent, model, effort, title, baseBranch });
+      const launch = JSON.stringify({ action, agent: id ? undefined : agent, model, effort, title, baseBranch, peers });
       const old = this.db.prepare("SELECT session,input,launch FROM tasks WHERE owner=? AND request=?").get(owner, request);
       if (old) {
         requireThat(old.input === input && (!id || old.session === id) && (old.launch === null || launch === old.launch), "Request ID conflict");
@@ -469,13 +497,24 @@ export class Sessions {
       requireThat(!s.trustedDevelopment || programs[s.agent].trustedDevelopment === true,
         "Development access revoked. Start a new session.");
       requireThat(s.loginSlot === programs[s.agent].loginSlot, "Login changed. Start a new session.");
-      if (s.signIn === "claude-member") {
-        requireThat(this.provider.projectSecrets && s.claudeSecret && s.claudeSecret === programs[s.agent].secret,
+      const profile = programs[s.agent];
+      const secret = (peers || s.peers) && peerSecret(programs, profile);
+      if (peers || s.peers) {
+        requireThat(s.trustedDevelopment && secret, "Matching trusted agent profiles required");
+        if (!s.peers) {
+          requireThat(!s.lease || s.lease.claudeSecret === secret, "Sleep this session before enabling other agents");
+          if (s.signIn !== "claude-member") s.claudeSecret = secret;
+          if (s.signIn !== "gemini-member") s.googleConnection = this.google?.connection(owner);
+          s.peers = true;
+        }
+      }
+      if (s.signIn === "claude-member" || s.peers) {
+        requireThat(this.provider.projectSecrets && s.claudeSecret && s.claudeSecret === (secret || profile.secret),
           "Claude login unavailable or changed. Start a new session.");
         const bound = this.db.prepare("SELECT owner FROM claude_owners WHERE secret=?").get(s.claudeSecret);
         requireThat(!bound || bound.owner === owner, "Secret already assigned");
       }
-      if (s.signIn === "gemini-member") {
+      if (s.signIn === "gemini-member" || s.peers) {
         requireThat(s.googleConnection && s.googleConnection === this.google?.connection(owner),
           "Connect Google with the Fleet sign-in helper, then start a new session.");
       }
@@ -511,7 +550,7 @@ export class Sessions {
       const program: Program = startApp ? { start: [] } : compose ? { start: compose }
         : { ...programs[session.agent], model: session.model, effort: session.effort, trustedDevelopment: session.trustedDevelopment };
       const run = () => this.run(session, request, input, program, repo?.size, !!compose, startApp);
-      if (program.signIn === "codex-member") {
+      if (program.signIn === "codex-member" || (session.peers && program.signIn)) {
         // Wait before allocating compute or issuing Git credentials. Only one
         // CLI per saved sign-in may hold the renewable login at a time.
         const login = codexLogin(session);
@@ -562,6 +601,6 @@ function codexLogin(s: Session) {
 
 function summary(s: Session) {
   const { id, title, agent, status, version, changed } = s;
-  return { id, title, agent, status, version, changed, ...(s.model && { model: s.model }),
+  return { id, title, agent, status, version, changed, ...(s.peers && { peers: true }), ...(s.model && { model: s.model }),
     ...(s.effort && { effort: s.effort }), ...(s.baseBranch && { baseBranch: s.baseBranch }), ...((s.signIn || s.repository) && { privateCheckpoint: true }) };
 }
