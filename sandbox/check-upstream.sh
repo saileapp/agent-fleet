@@ -33,7 +33,7 @@ if grep -q '^<<<<<<< ' "$golden"; then
   echo "Route count regenerated. Refresh the same fixture when merging."
 fi
 grep -Fx 'POST /api/sandbox-sessions' "$golden"
-(cd control-plane && go test -p 2 -count=1 -run 'TestSandboxRelayMembership|TestRouteTable|TestWireMapGolden|TestMainFilesAllowlist' .)
+(cd control-plane && go test -p 2 -count=1 -run 'TestSandboxMCP|TestSandboxRelayMembership|TestRouteTable|TestWireMapGolden|TestMainFilesAllowlist' . ./internal/mcpsrv)
 (cd sandbox && npm ci --ignore-scripts --no-audit --no-fund && npm run check && npm test)
 cd console
 npm ci --no-audit --no-fund

@@ -1,3 +1,4 @@
+import { sandboxTool } from "../src/mcp.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -393,4 +394,72 @@ test("history pages stay scoped and stable when new tasks arrive with the same t
   await f.drain();
   assert.throws(()=>f.send({action:"get",id:other,before}),/Invalid history cursor/);
   assert.throws(()=>f.send({action:"get",id,before},"other"),/Session unavailable/);
+});
+
+test("MCP and console share owned AI sessions without waking idle machines", async t => {
+  const f = setup(t, Buffer.alloc(32, 2));
+  const profiles = { ...programs, primary: { start: ["first"], signIn: "codex-member" },
+    alt: { start: ["first"], signIn: "codex-member", loginSlot: "alt" } };
+  const call = (tool, args, owner = "A", kinds = ["codex"]) =>
+    sandboxTool(f.sessions, owner, profiles, { tool, args, kinds });
+  assert.throws(() => call("create_session", { kind: "shell" }));
+  assert.throws(() => call("create_session", { kind: "codex", dir: "org/other" }));
+  assert.throws(() => call("create_session", { kind: "codex" }, "A", []));
+  const { name } = call("create_session", { kind: "codex", title: "Draft" });
+  assert.equal(f.get(name).agent, "primary");
+  assert.equal(f.get(name).tasks.length, 0);
+  assert.deepEqual(call("list_my_sessions").sessions.map(s => s.name), [name]);
+  assert.equal(call("resume_session", { name }).readyForPrompt, true);
+  assert.equal(f.boxes.size, 0);
+  assert.throws(() => call("get_session_output", { name }, "B"));
+  assert.throws(() => call("send_to_session", { name, prompt: "no" }, "B"));
+  assert.throws(() => call("get_session_status", { name }, "A", []));
+  assert.throws(() => call("export", { name }));
+  const pending = Promise.withResolvers();
+  f.provider.wait = pending.promise;
+  call("send_to_session", { name, prompt: "work" });
+  assert.throws(() => call("archive_session", { name }));
+  assert.equal(call("stop_session", { name }).sleepAfterTurn, true);
+  pending.resolve();
+  await f.drain();
+  assert.equal(f.get(name).status, "sleeping");
+  assert.equal(f.get(name).version, 1);
+  const { output, cursor } = call("get_session_output", { name });
+  assert.match(output, /work/);
+  assert.equal(call("get_session_output", { name, since: cursor }).output, "");
+  assert.equal(f.boxes.size, 0);
+  call("send_to_session", { name, prompt: "follow up" });
+  await f.drain();
+  assert.equal(f.get(name).version, 2);
+  assert.throws(() => call("archive_session", { name }));
+  call("stop_session", { name });
+  await f.drain();
+  call("archive_session", { name });
+  await f.drain();
+  assert.equal(f.get(name).status, "archived");
+  assert.equal(call("list_my_sessions").sessions.length, 0);
+  assert.equal(f.boxes.size, 0);
+});
+
+test("the private MCP route requires the grant and excludes previously configured shell sessions", async t => {
+  const f = setup(t, Buffer.alloc(32, 3));
+  const owner = JSON.stringify(["t","m"]);
+  const { id } = f.sessions.dispatch(owner, programs, { action: "run", agent: "example",
+    input: "private", request: randomUUID() });
+  await f.drain();
+  const renamed = { example: { start: ["first"], signIn: "codex-member" } };
+  const api = server(f.sessions, [{ tenant: "t", member: "m", programs: renamed }]);
+  api.listen(0,"127.0.0.1");
+  await once(api, "listening");
+  t.after(() => api.close());
+  const post = (member, tool, args) => fetch("http://127.0.0.1:" + api.address().port + "/mcp", {
+    method: "POST", headers: { "x-fleet-tenant":"t","x-fleet-member":member },
+    body: JSON.stringify({ tool, args, kinds: ["codex"], member: "m" }),
+  });
+  assert.equal((await post("forged","list_my_sessions")).status, 403);
+  assert.equal((await post("m","get_session_output",{name:id})).status, 409);
+  assert.equal((await (await post("m","list_my_sessions")).json()).sessions.length, 0);
+  const created = await (await post("m","create_session",{ kind:"codex",initial_prompt:"hello" })).json();
+  await f.drain();
+  assert.equal(f.sessions.dispatch(owner,renamed,{action:"get",id:created.name}).tasks[0].input,"hello");
 });

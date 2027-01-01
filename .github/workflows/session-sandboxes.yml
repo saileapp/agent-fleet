@@ -6,6 +6,7 @@ on:
     paths:
       - "sandbox/**"
       - "control-plane/internal/sandboxrelay/**"
+      - "control-plane/internal/mcpsrv/sandbox_mcp*.go"
       - "console/public/sandboxes.*"
       - "console/src/features/sandboxes/**"
 permissions:
@@ -80,5 +81,5 @@ jobs:
         with:
           go-version-file: control-plane/go.mod
           cache-dependency-path: control-plane/go.sum
-      - run: go test -p 2 -count=1 -run 'TestSandboxRelayMembership|TestRouteTable|TestWireMapGolden|TestMainFilesAllowlist' .
+      - run: go test -p 2 -count=1 -run 'TestSandboxMCP|TestSandboxRelayMembership|TestRouteTable|TestWireMapGolden|TestMainFilesAllowlist' . ./internal/mcpsrv
       - run: go vet -p 2 ./internal/sandboxrelay .

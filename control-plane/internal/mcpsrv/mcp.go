@@ -404,6 +404,9 @@ func (a API) instructions() string {
 	if a.memoryOnly {
 		return mcpMemoryInstructions
 	}
+	if sandboxMCPEnabled() {
+		return "Manage the caller's sandbox AI sessions. Use list_my_sessions for IDs and available repositories. Send a prompt to wake a sleeping session. The legacy workspace is not used."
+	}
 	return mcpInstructions
 }
 
@@ -998,6 +1001,9 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 // The memory-only endpoint stops after the memory tools. That is the whole of its boundary:
 // mcpToolCall picks from this list, so a session or admin tool is refused by name as well.
 func (a API) toolsFor(ctx context.Context, prin *mcpPrincipal) []mcpTool {
+	if sandboxMCPEnabled() {
+		return a.sandboxTools(prin)
+	}
 	var out []mcpTool
 	if !a.memoryOnly {
 		tenantID, known := a.tenantOf(ctx, prin)

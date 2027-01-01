@@ -79,6 +79,7 @@ export class Sessions {
   private models: Catalog;
   private limits: ReturnType<typeof sandboxLimits>;
   private transfers = Promise.resolve();
+  private sleepAfterTurn = new Set<string>();
   private jobs = new Map<string, Promise<void>>();
 
   constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize,
@@ -189,6 +190,15 @@ export class Sessions {
       if (s.status === "saving") this.update(s, "save_failed");
       else if (s.status === "running") this.update(s, "interrupted");
       else this.update(s, "cleanup_pending");
+    }).then(async () => {
+      if (!this.sleepAfterTurn.delete(s.id)) return;
+      // Checkpointing commits a new copy of the metadata. Never release
+      // from the stale pre-checkpoint object or discard a failed save.
+      const saved = this.all(s.owner).find(row => row.id === s.id);
+      if (saved?.status === "ready") {
+        try { await this.release(saved, "sleeping"); }
+        catch { this.update(saved, "cleanup_pending"); }
+      }
     }).finally(() => this.jobs.delete(s.id));
     this.jobs.set(s.id, job);
   }
@@ -419,8 +429,25 @@ export class Sessions {
     await this.checkpoint(s, machine);
   }
 
-  dispatch(owner: string, programs: Programs, data: Record<string, unknown>) {
+  // Resolve eligibility from persisted metadata as well as the current grant.
+  // Renaming a shell profile to an AI profile must never expose old shell output.
+  aiSessions(owner: string, programs: Programs) {
+    return this.all(owner).filter(s => {
+      const p = Object.hasOwn(programs, s.agent) && programs[s.agent];
+      return p && s.signIn && s.signIn === p.signIn &&
+        s.repository === (p.repository && repositoryId(p.repository)) && s.loginSlot === p.loginSlot;
+    }).map(summary);
+  }
+
+  stopAfterTurn(owner: string, id: string) {
+    const s = this.all(owner).find(item => item.id === id);
+    requireThat(s && this.jobs.has(id) && ["starting","running","saving"].includes(s.status), "No active turn");
+    this.sleepAfterTurn.add(id);
+  }
+
+  dispatch(owner: string, programs: Programs, data: Record<string, unknown>, draft = false) {
     const { action, id, agent, request, peers } = data;
+    requireThat(!draft || (action === "run" && id === undefined && !peers), "Invalid draft");
     requireThat(peers === undefined || (peers === true && action === "run"), "Invalid agent sharing request");
     // Service actions are separate owner requests. Agent output and prompts
     // are never parsed as requests to control Docker.
@@ -460,7 +487,7 @@ export class Sessions {
       if (startApp) requireThat(s && s.version > 0 && this.previews?.allows(s), "Preview unavailable");
       if (compose) requireThat(this.provider.compose && s?.signIn && data.confirm === true, "Confirm service action");
       requireThat(typeof request === "string" && /^[0-9a-f-]{36}$/.test(request), "Missing request ID");
-      requireThat(typeof input === "string" && input.trim() && input.length <= 16000, "Invalid input");
+      requireThat(typeof input === "string" && (draft || input.trim()) && input.length <= 16000, "Invalid input");
       const { model, effort, title, baseBranch } = data;
       requireThat(title === undefined || (action === "run" && !id && typeof title === "string" &&
         title.length <= 100 && !/[\x00-\x1f\x7f]/.test(title)), "Invalid session title");
@@ -527,6 +554,11 @@ export class Sessions {
       }
       if (s.signIn || s.repository) requireThat(this.key?.length === 32, "Private checkpoint key unavailable");
       requireThat(["ready","sleeping"].includes(s.status) && !this.jobs.has(s.id), "Session busy or inactive");
+      if (draft) {
+        s.title ||= s.agent;
+        this.update(s, "sleeping");
+        return { id: s.id };
+      }
       const session = s;
       const reserved = (x: Session) => x.lease || this.jobs.has(x.id);
       if (!s.lease) {

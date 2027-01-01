@@ -28,6 +28,33 @@ The list of previous Workspace sessions and their files is untouched.
 This is a Console setting. It does not turn off separately exposed
 Workspace APIs, migration tools or provisioned worker resources.
 
+## Use MCP with sandbox sessions
+
+On an OAuth-enabled control plane set `AF_SANDBOX_MCP=1` alongside
+`AF_SANDBOX_SOCKET` and restart it after upgrading the broker. This mode
+replaces the operations catalog with eight OAuth session tools. Existing
+read grants can list AI sessions and read status and latest output. Write
+grants also allow creation, sending prompts, resuming, stopping and
+archiving. The operations endpoint offers no PAT, shell, administration,
+memory or deletion tools in this mode. Disable the flag to restore the
+original catalog. Refresh cached tool descriptions after switching.
+
+The control plane binds calls to the live membership and tenant. The
+broker uses the same session records, repository grants, subscription
+logins and limits as the Console. Write access can execute code, including
+in trusted development sessions with Docker or already shared logins.
+MCP cannot enable sharing. Limit grants to trusted callers.
+
+Use `list_my_sessions` to find allowed targets. Give `create_session` a
+`kind` and the target's `dir` (owner/repository). Omit the directory for a
+non-repository session. Creation chooses the primary member login. An
+optional `branch` selects the base of a fresh checkout. Without an
+`initial_prompt` this only creates a sleeping session. Send a prompt to
+allocate compute. Reading history and resuming readiness are free of
+sandbox starts. Output is the last 32,000 characters of the latest turn.
+A stop during a turn schedules sleep after a successful save. Archive
+requires an already sleeping session. Restore archives through the Console.
+
 ## Keep a fork current
 
 From the repository root in a disposable checkout with a trusted upstream
