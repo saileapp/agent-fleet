@@ -1,6 +1,7 @@
 import { AgentSharing, TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { MarkdownView } from "../viewer/MarkdownView.tsx";
+import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from "react";
 import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { viewById } from "../../layout/ops.ts";
@@ -10,8 +11,24 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { active, label, request, sandboxTarget, useSandboxes, type Session } from "./sessions.tsx";
 
-interface Task { input: string; output: string | null; exit: number | null; created: number }
-interface Detail extends Session { tasks: Task[] }
+interface Task { request: string; input: string; output: string | null; exit: number | null; created: number }
+interface Detail extends Session { tasks: Task[]; more?: boolean }
+
+function Reply({ task, engine }: { task: Task; engine?: string }) {
+  const tr = useT();
+  const output = task.output || "";
+  if (task.exit !== 0 || !engine || engine === "shell" || engine === "command") return <pre>{output}</pre>;
+  // Codex emits a diagnostic transcript and then repeats the final answer
+  // after the usage line. Preserve the full log for inspection.
+  const marker = engine === "codex" && /\ntokens used\r?\n[\d,]+\r?\n(?=\S)/.exec(output);
+  if (!marker && engine === "codex" && /OpenAI Codex v/.test(output)) return <pre>{output}</pre>;
+  const reply = marker ? output.slice(marker.index + marker[0].length) : output;
+  return <>
+    {marker && <details className="sb-log"><summary>{tr("sandbox.log")}</summary>
+      <pre>{output.slice(0,marker.index + marker[0].length)}</pre></details>}
+    <MarkdownView source={reply} />
+  </>;
+}
 interface Props { paneId: string; id: string | null; headerActions?: ReactNode }
 const errorText = (err: unknown) => err instanceof Error ? err.message : t("sandbox.failed");
 
@@ -47,6 +64,28 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
   const history = useRef<HTMLDivElement>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const prepend = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (history.current && prepend.current !== null) {
+      history.current.scrollTop = history.current.scrollHeight - prepend.current;
+      prepend.current = null;
+    }
+  }, [session?.tasks[0]?.request]);
+  async function earlier() {
+    const before = session?.tasks[0]?.request;
+    if (!before || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await request<Detail>({ action: "get", id, before });
+      if (!current() || page.id !== id || !history.current) return;
+      follow.current = false;
+      prepend.current = history.current.scrollHeight - history.current.scrollTop;
+      setSession(latest => latest?.tasks[0]?.request === before ?
+        { ...latest, tasks: [...page.tasks, ...latest.tasks], more: page.more } : latest);
+    } catch (e) { setError(errorText(e)); }
+    finally { setLoadingOlder(false); }
+  }
   const follow = useRef(true);
   const retry = useRef<{ key: string; request: string } | null>(null);
   const changed = access.sessions.find(s => s.id === id)?.changed;
@@ -59,7 +98,11 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       try {
         const next = await request<Detail>({ action: "get", id }, controller.signal);
         if (controller.signal.aborted) return;
-        setSession(next);
+        setSession(prev => {
+          const start = next.tasks[0]?.request;
+          const overlap = start && prev ? prev.tasks.findIndex(task => task.request === start) : -1;
+          return prev && overlap > 0 ? { ...next, tasks: [...prev.tasks.slice(0,overlap), ...next.tasks], more: prev.more } : next;
+        });
         if (active(next)) timer = window.setTimeout(load, 1600);
       } catch (e) { if (!controller.signal.aborted) setError(errorText(e)); }
     }
@@ -171,12 +214,15 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       </div>}
       {session && access.deviceLogin?.includes(session.agent) && session.status === "running" && (!session.version || access.memberLogin?.includes(session.agent)) &&
         <div className="sb-toolbar">{tr("sandbox.device_help")}</div>}
-      {session?.tasks.length === 20 && <small>{tr("sandbox.recent")}</small>}
-      {session?.tasks.map((task, i) => <div key={task.created + "-" + i}>
+      {session?.more && <Button small className="sb-older" disabled={loadingOlder} onClick={earlier}>
+        {tr("sandbox.older")}
+      </Button>}
+      {session?.tasks.map((task, i) => <div key={task.request || task.created + "-" + i}>
         <div className="mirror-turn user"><strong className="mt-who">{tr("sandbox.you")}</strong><pre>{task.input}</pre></div>
         <div className="mirror-turn">
           <strong className="mt-who">{session.agent}</strong>
-          <pre>{task.output || (task.exit === null ? (i === session.tasks.length - 1 && active(session) ? tr("sandbox.working") : tr("sandbox.unknown")) : tr("sandbox.silent"))}</pre>
+          {task.output ? <Reply task={task} engine={profile?.engine} /> :
+            <pre>{task.exit === null ? (i === session.tasks.length - 1 && active(session) ? tr("sandbox.working") : tr("sandbox.unknown")) : tr("sandbox.silent")}</pre>}
           <small>{new Date(task.created).toLocaleString()}{task.exit !== null && " · " + tr("sandbox.exit", { n: task.exit })}</small>
         </div>
       </div>)}

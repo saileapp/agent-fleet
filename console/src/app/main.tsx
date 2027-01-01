@@ -1,6 +1,7 @@
 // Console entry (docs/log/22 rebuild). Loaded by index.html.
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { SandboxConsole } from "../features/sandboxes/SandboxConsole.tsx";
 import { SandboxProvider } from "../features/sandboxes/sessions.tsx";
 import { App } from "./App.tsx";
 import { ToastProvider } from "../ui/ToastProvider.tsx";
@@ -44,20 +45,23 @@ wireViewport();
 // Pop-out tab boot (?pane=<nonce>): redeem the handoff descriptor, pin the
 // tenant and set the tab mode BEFORE anything renders or fetches — synchronous
 // and once-only here, so StrictMode's double effects can't re-consume it.
-consumePopoutBoot();
+const sandboxOnly = import.meta.env.VITE_SESSION_MODE === "sandbox";
+if (!sandboxOnly) consumePopoutBoot();
 
 // Install the Web Share Target service worker so the installed PWA can receive shares
 // from Android's share sheet into the memo queue (docs/log/21 image attachments). Best-effort.
-registerShareSW();
-listenPushOpen();
+if (!sandboxOnly) {
+  registerShareSW();
+  listenPushOpen();
+}
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ToastProvider>
-      <LaunchDeliveryRecovery />
+      {!sandboxOnly && <LaunchDeliveryRecovery />}
       <ConfirmProvider>
         <PaneHoverProvider>
-          <SandboxProvider><App /></SandboxProvider>
+          <SandboxProvider standalone={sandboxOnly}>{sandboxOnly ? <SandboxConsole /> : <App />}</SandboxProvider>
         </PaneHoverProvider>
       </ConfirmProvider>
     </ToastProvider>

@@ -66,15 +66,15 @@ interface Catalog {
   compute?: Compute;
   computeByAgent?: Record<string, Compute>;
 }
-export interface Access extends Catalog { refresh: () => void; scope: string }
+export interface Access extends Catalog { standalone?: boolean; refresh: () => void; scope: string }
 const Context = createContext<Access | null>(null);
 export const useSandboxes = () => useContext(Context);
 
 // The broker can be present for just one member. Clear previous results on
 // account changes and never let a delayed list response cross a tenant switch.
-export function SandboxProvider({ children }: { children: ReactNode }) {
+export function SandboxProvider({ children, standalone = false }: { children: ReactNode; standalone?: boolean }) {
   const scope = useTenantStore(identityScope);
-  const ready = useTenantStore(s => s.resolved && !s.notProvisioned && !s.showPicker);
+  const ready = useTenantStore(s => s.resolved && !s.notProvisioned && (!s.showPicker || (standalone && !!s.tenant)));
   const [catalog, setCatalog] = useState<(Catalog & { scope: string }) | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick(n => n + 1), []);
@@ -103,7 +103,7 @@ export function SandboxProvider({ children }: { children: ReactNode }) {
     void update();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [scope, ready, tick]);
-  return <Context.Provider value={ready && catalog?.scope === scope ? { ...catalog, refresh } : null}>
+  return <Context.Provider value={ready && catalog?.scope === scope ? { ...catalog, refresh, standalone } : null}>
     {children}
   </Context.Provider>;
 }
@@ -148,32 +148,53 @@ export function SandboxStart({ onClose, onWorkspace }: { onClose: () => void; on
   </Modal>;
 }
 
-export function SandboxRail() {
+export function SandboxRail({ onOpen = open }: { onOpen?: (id: string | null) => void }) {
   const tr = useT();
   const access = useSandboxes();
   const selected = useLayoutStore(s => activePane(s.layout)?.content);
   const [archived, setArchived] = useState(false);
+  const [query, setQuery] = useState("");
+  const selectedId = selected?.kind === "sandbox" ? selected.sandboxId : null;
+  const status = access?.sessions.find(s => s.id === selectedId)?.status;
+  useEffect(() => {
+    if (status) setArchived(status === "archived");
+  }, [selectedId, status === "archived"]);
   if (!access) return null;
-  const visible = access.sessions.filter(s => (s.status === "archived") === archived).sort((a, b) => b.changed - a.changed);
-  return <Section id="sandbox-sessions" title={archived ? tr("sandbox.archives") : tr("sandbox.sessions")}
-    icon="cloud" count={visible.length} actions={<>
-      <IconButton icon="add" label={tr("sandbox.new")} onClick={() => { setArchived(false); open(null); }} />
+  const filter = query.trim().toLocaleLowerCase();
+  const repo = (s: Session) => access.profiles?.[s.agent]?.repository ?? "";
+  const visible = access.sessions.filter(s => (s.status === "archived") === archived &&
+    [s.title, s.model, s.agent, s.baseBranch, repo(s), label(s)].join(" ").toLocaleLowerCase().includes(filter))
+    .sort((a,b) => b.changed - a.changed);
+  const groups = new Map<string, Session[]>();
+  for (const s of visible) {
+    const key = repo(s);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(s);
+  }
+  return <Section id="sandbox-sessions" title={archived ? tr("sandbox.past") : tr(access.standalone ? "sandbox.list" : "sandbox.sessions")}
+    icon="history" count={visible.length} actions={<>
+      {!access.standalone && <IconButton icon="add" label={tr("sandbox.new")} onClick={() => { setArchived(false); onOpen(null); }} />}
       <IconButton icon={archived ? "arrow-left" : "archive"} label={archived ? tr("sandbox.current") : tr("sandbox.past")}
-        onClick={() => setArchived(!archived)} />
+        onClick={() => { setQuery(""); setArchived(!archived); }} />
     </>}>
-    {!visible.length && <div className="section-empty">{archived ? tr("sandbox.empty") :
-      <Button small variant="ghost" icon="add" onClick={() => open(null)}>{tr("sandbox.start")}</Button>}</div>}
-    {visible.map(s => {
-      const current = selected?.kind === "sandbox" && selected.sandboxId === s.id;
-      return <div key={s.id} className={"sess-row" + (current ? " sess-row--active" : "")}>
-        <Button variant="ghost" className="sess-btn sb-row" title={s.title} aria-current={current} onClick={() => open(s.id)}>
-          <Icon name={active(s) ? "loading" : engineIcon(access.profiles?.[s.agent]?.engine ?? (s.agent === "shell" ? "shell" : undefined))} spin={active(s)} />
-          <span className="sess-l1">{s.title}
-            {access.profiles?.[s.agent] && <small className="sb-row-model">{s.model || s.agent}{s.effort && " · " + s.effort}</small>}
-          </span>
-          <small>{label(s)}</small>
-        </Button>
-      </div>;
-    })}
+    <input className="sb-filter" type="search" value={query} aria-label={tr("sandbox.filter")}
+      placeholder={tr("sandbox.filter")} onChange={e => setQuery(e.target.value)} />
+    {!visible.length && <div className="section-empty">{filter ? tr("sandbox.no_results") : archived ? tr("sandbox.empty") :
+      <Button small variant="ghost" icon="add" onClick={() => onOpen(null)}>{tr("sandbox.new_task")}</Button>}</div>}
+    {[...groups].map(([name, items]) => <details key={name} className="sb-group" open>
+      <summary><Icon name={name ? "repo" : "folder"} /><span>{name || tr("sandbox.no_repo")}</span><small>{items.length}</small></summary>
+      {items.map(s => {
+        const current = selected?.kind === "sandbox" && selected.sandboxId === s.id;
+        return <div key={s.id} className={"sess-row" + (current ? " sess-row--active" : "")}>
+          <Button variant="ghost" className="sess-btn sb-row" title={s.title} aria-current={current} onClick={() => onOpen(s.id)}>
+            <Icon name={active(s) ? "loading" : engineIcon(access.profiles?.[s.agent]?.engine ?? (s.agent === "shell" ? "shell" : undefined))} spin={active(s)} />
+            <span className="sess-l1">{s.title}
+              {access.profiles?.[s.agent] && <small className="sb-row-model">{s.model || s.agent}{s.baseBranch && " · " + s.baseBranch}{s.effort && " · " + s.effort}</small>}
+            </span>
+            <small>{label(s)}</small>
+          </Button>
+        </div>;
+      })}
+    </details>)}
   </Section>;
 }

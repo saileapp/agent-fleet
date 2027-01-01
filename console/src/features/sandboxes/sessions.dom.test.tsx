@@ -26,7 +26,7 @@ function Shell() {
     {view?.content.kind === "sandbox" && <SandboxPane paneId={view.id} id={view.content.sandboxId} />}
   </>;
 }
-async function mount(enabled = true, device = false, previews = false, launcher = false) {
+async function mount(enabled = true, device = false, previews = false, launcher = false, older = false) {
   g.IS_REACT_ACT_ENVIRONMENT = true;
   setLocale("en");
   useTenantStore.setState({ tenant: "test", resolved: true, notProvisioned: false, showPicker: false });
@@ -62,7 +62,8 @@ async function mount(enabled = true, device = false, previews = false, launcher 
       computeByAgent: { builder: { provider: "test", cpu: 4, memoryMib: 12288, diskMib: 32768 } },
     });
     if (body.action === "get") return Response.json({ ...session,
-      tasks: [{ input: "pwd", output: "saved output", created: 1, exit: 0 }] });
+      more: older && !body.before, tasks: body.before ? [{ request: "first", input: "before", output: "old answer", created: 0, exit: 0 }] :
+      [{ request: "latest", input: "pwd", output: "saved output", created: 1, exit: 0 }] });
     status = body.action === "sleep" ? "sleeping" : "ready";
     return Response.json({ id });
   });
@@ -114,6 +115,20 @@ it("launches a sandbox in a real layout tab and keeps its history after sleep wi
   expect(host.querySelector(".sb-toolbar")?.textContent).toContain("sleeping");
   expect(host.querySelector(".sb-history")?.textContent).toContain("saved output");
   expect(useWorkspaceStore.getState().state).toBe("stopped");
+});
+
+it("loads older tasks and preserves them across a status refresh", async () => {
+  history.replaceState({}, "", "/?sandbox=new");
+  const requests = await mount(true, false, false, false, true);
+  await click("Try a command");
+  await click("Run");
+  await click("Load earlier messages");
+  expect(requests.some(r => r.action === "get" && r.id === id && r.before === "latest")).toBe(true);
+  await click("Sleep");
+  const log = host.querySelector(".sb-history")?.textContent ?? "";
+  expect(log).toContain("old answer");
+  expect(log.indexOf("saved output")).toBeGreaterThan(log.indexOf("old answer"));
+  expect(log).not.toContain("Load earlier messages");
 });
 
 it("opens the legacy launcher link after boot and consumes it once", async () => {

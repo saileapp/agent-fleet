@@ -567,11 +567,22 @@ export class Sessions {
     requireThat(s, "Session unavailable");
     const session = s;
     if (action === "get") {
-      const tasks = this.db.prepare("SELECT input,output,exit,created FROM tasks WHERE session=? AND owner=? ORDER BY rowid DESC LIMIT 20")
-        .all(s.id, owner).reverse();
+      // Page by a stable request ID. Even identical timestamps have a
+      // deterministic insertion order, independent of newer turns.
+      const { before } = data;
+      requireThat(before === undefined || (typeof before === "string" && /^[0-9a-f-]{36}$/.test(before)), "Invalid history cursor");
+      const cursor = before === undefined ? undefined :
+        this.db.prepare("SELECT rowid FROM tasks WHERE session=? AND owner=? AND request=?").get(s.id, owner, before);
+      requireThat(before === undefined || cursor, "Invalid history cursor");
+      const tasks = this.db.prepare(`SELECT request,input,output,exit,created FROM tasks
+        WHERE session=? AND owner=? ${cursor ? "AND rowid < ?" : ""} ORDER BY rowid DESC LIMIT 21`)
+        .all(s.id, owner, ...(cursor ? [cursor.rowid] : []));
+      const more = tasks.length > 20;
+      if (more) tasks.pop();
+      tasks.reverse();
       const last = tasks.at(-1);
-      if (s.status === "running" && last?.exit === null) last.output = this.tails.get(s.id)?.() || null;
-      return { ...this.describe(s), tasks };
+      if (!cursor && s.status === "running" && last?.exit === null) last.output = this.tails.get(s.id)?.() || null;
+      return { ...this.describe(s), tasks, more };
     }
     if (action === "export") {
       requireThat(!s.signIn, "Signed-in sessions cannot be downloaded");

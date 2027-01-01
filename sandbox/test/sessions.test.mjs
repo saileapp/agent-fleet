@@ -369,3 +369,28 @@ test("Compose requires explicit owner confirmation and leaves the agent resume s
   await f.drain();
   assert.equal(f.calls[2][1], "resume");
 });
+
+test("history pages stay scoped and stable when new tasks arrive with the same timestamp", async t => {
+  const f = setup(t);
+  const id = f.run("1");
+  await f.drain();
+  for (let i = 2; i <= 41; ++i) {
+    f.run(String(i),id);
+    await f.drain();
+  }
+  const latest = f.get(id);
+  assert.equal(latest.tasks.length,20);
+  assert.equal(latest.more,true);
+  f.run("42",id);
+  await f.drain();
+  const before = latest.tasks[0].request;
+  const middle = f.send({action:"get",id,before});
+  const oldest = f.send({action:"get",id,before:middle.tasks[0].request});
+  assert.equal(oldest.more,false);
+  assert.deepEqual([...oldest.tasks,...middle.tasks,...latest.tasks].map(x=>x.input),
+    Array.from({length:41},(_,i)=>String(i+1)));
+  const other = f.run("other");
+  await f.drain();
+  assert.throws(()=>f.send({action:"get",id:other,before}),/Invalid history cursor/);
+  assert.throws(()=>f.send({action:"get",id,before},"other"),/Session unavailable/);
+});

@@ -20,7 +20,7 @@ import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { TerminalView } from "../terminal/TerminalView.tsx";
 import { SandboxPane } from "../sandboxes/SandboxPane.tsx";
-import { useSandboxes } from "../sandboxes/sessions.tsx";
+import { sandboxTarget, useSandboxes } from "../sandboxes/sessions.tsx";
 import { MirrorView } from "../mirror/MirrorView.tsx";
 import { agentOf } from "../../agents/registry.ts";
 import { FileView } from "../viewer/FileView.tsx";
@@ -104,6 +104,7 @@ export function Pane(props: PaneProps) {
 }
 
 function EmptyPane({ cell, style, active, tabbed, canSplitRight, canSplitDown, canClose, canDrag, onActivate, onClose, onSwap, onDropSplit, ordinal }: PaneProps) {
+  const standalone = useSandboxes()?.standalone;
   const tr = useT();
   return (
     <div
@@ -139,8 +140,8 @@ function EmptyPane({ cell, style, active, tabbed, canSplitRight, canSplitDown, c
         <div className="pane-blank">
           <span>{tr("pane.no_session")}</span>
           {active && (
-            <Button variant="ghost" icon="home" onClick={() => openHome()}>
-              {tr("pane.open_home")}
+            <Button variant="ghost" icon={standalone ? "add" : "home"} onClick={() => standalone ? useLayoutStore.getState().openTarget(sandboxTarget(null)) : openHome()}>
+              {tr(standalone ? "sandbox.new_task" : "pane.open_home")}
             </Button>
           )}
         </div>
@@ -365,6 +366,12 @@ function PopulatedPane({
   // Sessions with an unseen notification, for the tab dots below. One set for the whole
   // strip: the per-tab hook form would be a hook count that changes with the tab count.
   const sandboxes = useSandboxes();
+  const popOut = () => {
+    if (!sandboxes?.standalone || pane.content.kind !== "sandbox") return openPanePopout(pane, "popout");
+    const url = new URL(location.href);
+    url.searchParams.set("sandbox", pane.content.sandboxId ?? "new");
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
   const unreadSessions = useUnreadSessions();
   // Never expose the runtime session slug in the tab strip: sessions have a
   // user-facing title, and unloaded metadata should read as a neutral state
@@ -383,11 +390,6 @@ function PopulatedPane({
     return sessions.find((x) => x.studio === id) ?? null;
   };
   const tabLabel = (view: PaneView) => {
-    const content = view.content;
-    if (content.kind === "sandbox" && content.sandboxId) {
-      const record = sandboxes?.sessions.find(s => s.id === content.sandboxId);
-      if (record) return record.title + " · " + record.agent;
-    }
     const session = view.session ? sessionByName.get(view.session) ?? null : null;
     if (view.content.kind === "terminal" && view.session && !session) return tr("pane.no_session");
     const shared = view.content.kind === "sharedSession" ? sharedById.get(view.content.sharedSessionId) : undefined;
@@ -431,7 +433,7 @@ function PopulatedPane({
         <IconButton
           icon="link-external"
           label={tr("ui.popout_pane_hint")}
-          onClick={() => openPanePopout(pane, "popout")}
+          onClick={popOut}
         />
       )}
       {canWrap && (
@@ -471,7 +473,7 @@ function PopulatedPane({
       unread: !!view.session && view.id !== cell.selectedViewId && unreadSessions.has(view.session),
     })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [views, cell.selectedViewId, sandboxes, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache],
+    [views, cell.selectedViewId, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache],
   );
   const onDragStart = (e: RDragEvent) => {
     e.dataTransfer.setData(DND, cell.id);
@@ -559,7 +561,10 @@ function PopulatedPane({
           // the left-button tab drag.
           onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
         >
-          {tabInfo.map(({ view, label, state, kic, unread }) => {
+          {tabInfo.map(({ view, label: defaultLabel, state, kic, unread }) => {
+            const target = view.content;
+            const record = target.kind === "sandbox" && sandboxes?.sessions.find(s => s.id === target.sandboxId);
+            const label = record ? record.title + " · " + record.agent : defaultLabel;
             // Only session tabs and assistant chat tabs (a listed conversation) get a menu;
             // SCM/file tabs, drafts and a stopped workspace keep the browser default. Resolved once here so right-click and the menu key look at the
             // same decision.
@@ -716,7 +721,7 @@ function PopulatedPane({
           <IconButton
             icon="link-external"
             label={tr("ui.popout_pane_hint")}
-            onClick={() => openPanePopout(pane, "popout")}
+            onClick={popOut}
           />
         )}
         {canWrap && (

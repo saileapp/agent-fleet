@@ -18,6 +18,7 @@
 /** What a pane renders. terminal renders the pane's own `session` (chat = the
  * read-mostly Markdown mirror instead of the raw PTY). */
 export type PaneContent =
+  | { kind: "sandbox"; sandboxId: string | null }
   | { kind: "terminal"; chat: boolean }
   /** `mode` is the opener's request for the starting display mode ("open in editor"
    * from a file menu); absent = the view picks its own (docs/log/44 §1.8). */
@@ -123,7 +124,6 @@ export type PaneContent =
   | { kind: "fleetgraph"; showArchived: boolean; collapsed?: string[] }
   // Home (#2028): what waits for the member and where they left off. No state of its own.
   | { kind: "home" }
-  | { kind: "sandbox"; sandboxId: string | null }
   // The Memory view (#3720): the memory viewer, the change list and the consolidator's proposals at
   // pane size. `memoryView` is which of the three is showing; it lives here, not in React state,
   // because switching tabs unmounts the view. One per workspace (sameTarget is the kind alone).

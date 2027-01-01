@@ -10,6 +10,44 @@ member's grants apply. Fleet forwards requests over a private Unix socket
 to a single broker on the control-plane host. This process owns the Daytona
 v2 client and the durable SQLite database. All task execution happens remotely.
 
+## Choose the console mode
+
+The normal Console build retains the Workspace interface and offers
+sandboxes to members with access. To use a sandbox as the only execution
+target in this Console, build from `console/` with
+`VITE_SESSION_MODE=sandbox npm run build`. This build uses the same tenant
+authentication, tabs, split panes, Markdown renderer and task launcher. It
+never boots the Workspace UI. Give each member a broker grant first.
+A member without access cannot fall back to the workspace launcher.
+
+Select **New task** or open `/?sandbox=new`. The sidebar groups sessions
+by repository. Filter by title, agent, model, base branch or repository.
+The archive button switches between current and archived sessions. A link
+with `?sandbox=<id>` opens an existing session without waking compute.
+The list of previous Workspace sessions and their files is untouched.
+This is a Console setting. It does not turn off separately exposed
+Workspace APIs, migration tools or provisioned worker resources.
+
+## Keep a fork current
+
+From the repository root in a disposable checkout with a trusted upstream
+remote, recent Git, Go and Node installed, run the following.
+
+```sh
+git fetch upstream main
+sh sandbox/check-upstream.sh upstream/main
+```
+
+The check builds a trial merge in a temporary directory. It fails on
+source conflicts and checks that regenerating the route count preserves
+the exact merged route list. It leaves the index and working tree alone.
+For the actual update, merge the checked upstream revision into an
+integration branch. If only the route count conflicts, run
+`(cd control-plane && go test -run '^TestRouteTableGolden$' . -update-routes-golden)`,
+inspect and stage `control-plane/testdata/routes.golden`, then finish the
+merge and run CI. Keep provider dependencies under `sandbox/` and use
+the membership relay as the control-plane integration point.
+
 ## Try it on a separate test installation
 
 1. Build the Console and control plane from this branch in CI. Deploy the
@@ -55,7 +93,7 @@ v2 client and the durable SQLite database. All task execution happens remotely.
    systemd `CPUQuota=50%`, `MemoryMax=768M` and `TasksMax=48`. Allow running
    jobs to finish on shutdown. Restart to reload grants. Start the control
    plane with the same socket setting.
-6. In the Console, choose **Start → New sandbox session** or use the plus
+6. In the default Console, choose **Start → New sandbox session** or use the plus
    beside **Sandbox sessions**. No workspace power-up is required. The old
    `/sandboxes.html` bookmark forwards to `/?sandbox=new`. Tasks create
    billable resources. Choose **Shell** and run
@@ -65,7 +103,7 @@ v2 client and the durable SQLite database. All task execution happens remotely.
    confirm the machine was removed in Daytona.
 
 The session pane polls for the most recent 32 KiB of combined output while
-a task runs and shows the last 20 tasks. It does not provide an interactive
+a task runs. Load earlier messages in pages of 20. It does not provide an interactive
 terminal. Only explicitly configured agents are available. Workspace previews and existing workspace logins are separate.
 
 ## GitHub repositories
@@ -437,7 +475,7 @@ member's credentials or existing worker login are imported.
   broker transfers one checkpoint at a time to bound memory usage. Commands
   can run concurrently, subject to any shared login restrictions.
 - Tasks have a 10-minute timeout. Fleet stores the input, exit status and last
-  32 KiB of combined output. The UI shows the latest 20 tasks.
+  32 KiB of combined output. The UI loads 20 tasks per page.
 - After each completed command, including a nonzero exit, Fleet atomically
   replaces the last checkpoint with up to 32 MiB by default of compressed work and HOME
   under `/tmp/fleet`. This includes Git metadata, CLI state and potentially

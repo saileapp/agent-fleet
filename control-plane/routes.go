@@ -20,7 +20,6 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/sandboxrelay"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
@@ -510,15 +509,7 @@ func registerWorkspaceRoutes(mux *http.ServeMux, cfg config) {
 // Session ops that the CP handles or wraps before the Workspace Agent sees them. The plain
 // relays are sessionRelays (relays_sessions.go).
 func registerSessionRoutes(mux *http.ServeMux, cfg config) {
-	// Resolve membership without provisioning a legacy per-user workspace.
-	if socket := os.Getenv("AF_SANDBOX_SOCKET"); socket != "" {
-		dispatch := sandboxrelay.New(socket)
-		auth := memberAuth{cfg.mgr}
-		handler := auth.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-			dispatch(w, r, mv.TenantID, mv.MembershipID)
-		})
-		mux.HandleFunc("POST /api/sandbox-sessions", jsonSameOriginOnly(handler))
-	}
+	registerSandboxRoutes(mux, cfg)
 	ws := newWorkspaceAPI(cfg.mgr, cfg.autostart)
 	proxy := newAgentProxyAPI(cfg.mgr)
 	rest := proxy.withResolved(proxy.rest)

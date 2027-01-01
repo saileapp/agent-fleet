@@ -3,8 +3,25 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"os"
 	"strings"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/sandboxrelay"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
+
+func registerSandboxRoutes(mux *http.ServeMux, cfg config) {
+	// Resolve membership without provisioning a legacy per-user workspace.
+	if socket := os.Getenv("AF_SANDBOX_SOCKET"); socket != "" {
+		dispatch := sandboxrelay.New(socket)
+		auth := memberAuth{cfg.mgr}
+		handler := auth.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+			dispatch(w, r, mv.TenantID, mv.MembershipID)
+		})
+		mux.HandleFunc("POST /api/sandbox-sessions", jsonSameOriginOnly(handler))
+	}
+}
 
 // sessionRelays are the session operations the Agent answers: lifecycle, cleanup, drive I/O,
 // transcripts, and the cloud CLI logins af-aws-exec and af-gcloud-exec start from a session.
