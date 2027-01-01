@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useT } from "../../lib/i18n/index.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -84,7 +84,11 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
   const preferred = (candidates: string[]) => candidates.find(k => profiles[k].development && profiles[k].engine === "codex")
     ?? candidates.find(k => access.memberLogin?.includes(k)) ?? candidates.find(k => profiles[k].engine !== "shell") ?? candidates[0];
   const [agent, setAgent] = useState(() => names.find(k => k === read(pref)) ?? preferred(names));
-  const [connections, setConnections] = useState<Record<string, string>>({});
+  const loginGroup = useId();
+  const [connections, setConnections] = useState<Record<string, string>>(() => {
+    const initial = profiles[agent];
+    return initial ? { [JSON.stringify([initial.repository ?? "", initial.engine])]: agent } : {};
+  });
   const [choices, setChoices] = useState<Record<string, Selection>>({});
   const [task, setTask] = useState("");
   const [command, setCommand] = useState("");
@@ -122,15 +126,16 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
     const same = candidates.filter(k => profiles[k].engine === kind);
     pick(same.length ? same : candidates, next, kind);
   };
+  const codexLogins = accounts.filter(k => access.memberLogin?.includes(k));
+  const primary = preferred(codexLogins);
   const account = (name: string) => {
-    const p = profiles[name];
-    if (p.engine === "codex" && !access.memberLogin?.includes(name)) return tr("sandbox.device_account");
-    if (p.engine === "codex") {
-      const saved = accounts.filter(k => access.memberLogin?.includes(k));
-      const slot = saved.indexOf(name);
-      if (slot >= 0) return tr("sandbox.main_account", { n: slot + 1 });
-    }
-    return name;
+    if (!codexLogins.includes(name)) return tr("sandbox.device_account");
+    if (name === primary) return tr("sandbox.main_account");
+    return codexLogins.length === 2 ? tr("sandbox.other_account") : name;
+  };
+  const changeLogin = (name: string) => {
+    setChoices({ ...choices, [name]: selection });
+    select(name);
   };
   const canSubmit = !!input.trim() && !busy && !unavailable &&
     (!selection.model || Object.hasOwn(access.models?.[kind] ?? {}, selection.model));
@@ -163,10 +168,10 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
             {repositories.map(name => <option key={name} value={name}>{name || tr("sandbox.no_repo")}</option>)}
           </select>
         </label>
-        {accounts.length > 1 && <label className="ui-field">
+        {kind !== "codex" && accounts.length > 1 && <label className="ui-field">
           <span className="ui-field-label">{tr("sandbox.account")}</span>
           <select value={agent} onChange={e => select(e.target.value)}>
-            {accounts.map(k => <option key={k} value={k}>{account(k)}</option>)}
+            {accounts.map(k => <option key={k} value={k}>{k}</option>)}
           </select>
         </label>}
       </div>
@@ -176,6 +181,28 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
           <Icon name={engineIcon(e)} />{e === "shell" ? tr("sandbox.shell") : pretty(e)}
         </Button>)}
       </div>
+      {kind === "codex" && accounts.length > 1 && <details className="sb-login" key={repo}>
+        <summary>
+          <Icon name="account" />
+          <span>{account(agent)}</span>
+          <span className="sb-login-change">{tr("sandbox.change_login")}</span>
+          <Icon name="chevron-down" />
+        </summary>
+        <div role="radiogroup" aria-label={tr("sandbox.codex_login")}>
+          {[...codexLogins, ...accounts.filter(k => !codexLogins.includes(k))].map(name =>
+            <label key={name}>
+              <input type="radio" name={loginGroup} value={name} checked={agent === name}
+                onChange={() => changeLogin(name)} />
+              <span>{account(name)}
+                <small>
+                  {!codexLogins.includes(name) ? tr("sandbox.device_hint") :
+                    name === primary ? tr("sandbox.main_hint") : tr("sandbox.other_hint")}
+                  {accounts.some(k => profiles[k].preview) && " " + tr(profiles[name].preview ? "sandbox.with_preview" : "sandbox.no_preview")}
+                </small>
+              </span>
+            </label>)}
+        </div>
+      </details>}
       <ModelFields access={access} agent={agent} value={selection}
         onChange={next => setChoices({ ...choices, [agent]: next })} />
       <label className="ui-field sb-task-text">

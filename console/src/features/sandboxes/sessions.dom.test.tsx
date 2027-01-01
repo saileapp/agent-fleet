@@ -45,8 +45,11 @@ async function mount(enabled = true, device = false, previews = false, launcher 
     const session = { id, preview, title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
     if (body.action === "list") return Response.json({
       ...(launcher && {
-        agents: ["dev", "assistant", "terminal"],
+        agents: ["device", "dev", "second", "assistant", "terminal"],
+        memberLogin: ["dev", "second"],
         profiles: {
+          device: { repository: "example/project", engine: "codex" },
+          second: { repository: "example/project", engine: "codex" },
           dev: { repository: "example/project", engine: "codex", development: true, preview: true },
           assistant: { repository: "example/project", engine: "claude", development: true },
           terminal: { repository: "example/project", engine: "shell" },
@@ -75,6 +78,7 @@ async function mount(enabled = true, device = false, previews = false, launcher 
 afterEach(async () => {
   await act(async () => root?.unmount());
   host?.remove();
+  localStorage.clear();
   vi.unstubAllGlobals();
   g.IS_REACT_ACT_ENVIRONMENT = false;
 });
@@ -171,9 +175,14 @@ it("starts a named task from the Start dialog and keeps the prompt away from she
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
+  const login = () => document.querySelector<HTMLDetailsElement>(".sb-login")!;
+  expect(login().open).toBe(false);
+  expect(login().querySelector("summary")?.textContent).toContain("Primary ChatGPT login");
+  expect(document.querySelectorAll(".sb-task-top select")).toHaveLength(1);
   await type(prompt(), "Explain the project");
   await click("Shell");
   expect(prompt().value).toBe("");
+  expect(login()).toBeNull();
   await click("Claude");
   expect(prompt().value).toBe("Explain the project");
   await click("Codex");
@@ -191,7 +200,7 @@ it("starts a named task from the Start dialog and keeps the prompt away from she
     effort.value = "high";
     effort.dispatchEvent(new Event("change", {bubbles:true}));
   });
-  const fields = document.querySelectorAll<HTMLInputElement>(".sb-task details input");
+  const fields = document.querySelectorAll<HTMLInputElement>('.sb-task details input[type="text"]');
   await type(fields[0], "Named task");
   await type(fields[1], "feature/one");
   await click("Start task");
@@ -199,4 +208,28 @@ it("starts a named task from the Start dialog and keeps the prompt away from she
     agent:"dev", title:"Named task", input:"Explain the project", model:"alpha", effort:"high", baseBranch:"feature/one",
   }]);
   expect(activePane(useLayoutStore.getState().layout)?.content).toEqual({ kind:"sandbox", sandboxId:id });
+});
+
+it("explains Codex logins and retains the alternate login when switching agents", async () => {
+  history.replaceState({}, "", "/?sandbox=new");
+  const requests = await mount(true, false, false, true);
+  const login = () => host.querySelector<HTMLDetailsElement>(".sb-login")!;
+  await act(async () => login().querySelector("summary")!.click());
+  const options = login().querySelectorAll("label");
+  expect(options).toHaveLength(3);
+  expect(options[0].textContent).toContain("Includes app and mail previews");
+  expect(options[1].textContent).toContain("No app or mail previews");
+  expect(options[2].textContent).toContain("device code");
+  await act(async () => options[1].click());
+  await click("Claude");
+  await click("Codex");
+  expect(login().querySelector("summary")?.textContent).toContain("Alternate ChatGPT login");
+  expect(login().querySelector<HTMLInputElement>("input:checked")?.value).toBe("second");
+  const input = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "hello");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Start task");
+  expect(requests.find(r => r.action === "run")).toMatchObject({ agent: "second", input: "hello" });
 });
