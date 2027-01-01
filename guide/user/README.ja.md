@@ -29,6 +29,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 |---|---|
 | [セッションを始める](sessions/start.ja.md) | 「はじめる」からエージェント、モデル、最初のプロンプトを指定してセッションを起動する |
 | [スペースで作業を始める](sessions/spaces.ja.md) | リポジトリのない作業用に `~/spaces` の専用フォルダを用意し、「はじめる」から開始する |
+| [プロジェクトでセッションに共通の指示を渡す](sessions/projects.ja.md) | 指示とリポジトリの一覧を一度だけ書き、両方が渡るセッションを始める |
 | [worktree で並行して作業する](sessions/worktrees.ja.md) | セッションごとに専用のワークツリーを作成し、同じリポジトリで並行作業する |
 | [Issue やチケットから始める](sessions/from-issues.ja.md) | 課題管理一覧の課題やプルリクエストからセッションを開始する |
 | [セッションの状態を確認する](sessions/status.ja.md) | バッジや通知から応答待ちのセッションを確認する |
@@ -184,7 +185,7 @@ source_of_truth: "Console の画面（記述と画面が異なる場合は画面
 | [メモリの使いかたを設定する](memory/settings.ja.md) | セッションにメモリを使わせる。Claude Code のメモリを引き継ぐ |
 | [古くなったメモリを見つける](memory/lint.ja.md) | なくなったパスや廃止した用語を使うメモリを点検し、印を付ける |
 | [メモリの自動整理を使う](memory/tidy-up.ja.md) | メモリを直す提案をモデルに作らせ、1 件ずつ承認する |
-| [メモリを取り込む・書き出す](memory/import-export.ja.md) | Claude Code や muse のメモリを取り込み、Claude Code へ書き戻す。なくなったプロジェクトのメモリを移す |
+| [メモリを取り込む・書き出す](memory/import-export.ja.md) | Claude Code や muse のメモリを取り込み、Claude Code へ書き戻す。フォルダがなくなったリポジトリのメモリを移す |
 | [スナップショットでメモリを戻す](memory/snapshots.ja.md) | Claude Code や Codex 自身のメモリの履歴を見て、ある時点に戻す。別の環境へ持っていく |
 | [外部のエージェントからメモリを使う](memory/external.ja.md) | 手元の Claude Code や claude.ai から Agent Fleet のメモリを使う。手元のメモリを持ち込む |
 

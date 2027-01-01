@@ -52,11 +52,11 @@ The upper group of icons selects which view appears in the left pane. Hover over
 
 | Icon | Left pane contents |
 |---|---|
-| Sessions | Lists cloned repositories with their sessions, followed by **Other sessions** (agents running in home). Shells and SSM sessions appear under **Terminals**, and memo auto-run executions appear under **Auto-run**. |
-| Active | Lists running sessions and sessions needing attention as cards grouped by repository or space. Child sessions collapse under their parent, all headings collapse, and the **Auto-run** and **Schedules** groups at the bottom list active unattended runs ([Active view in the left pane](../fleet/overview.md#active-view-in-the-left-pane)). |
+| Sessions | Starts with your [projects](../sessions/projects.md#open-a-project-from-the-left-pane), then lists cloned repositories with their sessions, followed by **Other sessions** (agents running in home). Shells and SSM sessions appear under **Terminals**, and memo auto-run executions appear under **Auto-run**. |
+| Active | Lists running sessions and sessions needing attention as cards grouped by project, repository or space. Child sessions collapse under their parent, all headings collapse, and the **Auto-run** and **Schedules** groups at the bottom list active unattended runs ([Active view in the left pane](../fleet/overview.md#active-view-in-the-left-pane)). |
 | Shared sessions | Lists conversations shared by other members and handoffs waiting for a decision (count shown on the icon). |
 | Terminals | Lists all shells under their opening location (home, repository, or space) and all SSM sessions under their target host. Use the header to start a shell or SSM session and tidy stopped entries ([Find your shells and SSM sessions](../sessions/terminals.md)). |
-| Assistants | Lists chats that do not use a repository, along with **+**. |
+| Assistants | Opens the [Assistant's summary of what waits for you](../chat/assistant.md#see-what-waits-for-you) from the first row, and lists chats that do not use a repository, along with **+**. |
 | Issue tracker | Lists issues from connected Jira or GitHub accounts ([Connect an issue tracker](../integrations/issue-tracker.md)). |
 | Memo queue | Lists recorded instructions. |
 | Auto-run | Lists one entry per run for each memo auto-run category, showing state, work item, pull request, and elapsed time. Click an entry to open its session ([See the runs](../chat/memo-auto-run.md#see-the-runs)). |
@@ -89,7 +89,7 @@ Right-click the activity bar (long-press on a phone, or press the context-menu k
 
 - The currently open view and the last remaining icon cannot be hidden. Views unavailable on the current deployment (such as Schedules when no scheduler exists) appear greyed out with the reason.
 - **"Reset to the default icons"** restores all default icons.
-- Vertical swipes on a phone and Up/Down keys on a keyboard move only through visible icons.
+- Vertical swipes on a phone or tablet and Up/Down keys on a keyboard move only through visible icons.
 - Hidden views remain reachable: any action that reveals an entry in a hidden view opens the view and temporarily shows its icon while open.
 - When a hidden view has items waiting for action (sessions paused for input, or handoffs, memos, or suggestions waiting for a decision), a small amber dot appears below the icon column. Click it to open the list showing what is waiting in each view. Activity-only marks ("new" and "unread") are not shown for hidden views.
 

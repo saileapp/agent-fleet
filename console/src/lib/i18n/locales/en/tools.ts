@@ -8,15 +8,11 @@ import type { tools as jaTools } from "../ja/tools.ts";
 
 export const tools: Record<keyof typeof jaTools, string> = {
   // === MCP servers (McpTab: the effective registry + user-scope CRUD, docs/log/48 P1) ===
-  "mcp.ws_required_title": "The workspace is stopped",
-  "mcp.ws_required_hint":
-    "Registered MCP servers live in the workspace's encrypted store. Start it to load them.",
   "mcp.direction": "These are servers your sessions and the assistant use. To let an outside app drive this Workspace, see",
-  "mcp.direction_link": "Outside access",
   "mcp.intro":
     "Register any MCP server to make it available to the assistant chat and to interactive sessions. Environment-variable and header values are stored encrypted inside the workspace and are never sent back to this screen.",
   "mcp.project_scope_note":
-    "Project-scope servers (a repo's .mcp.json etc.) are not handled here → use the repo's right-click menu, \"Project settings…\"",
+    "Servers defined in a repository (its .mcp.json etc.) are not handled here → use the repo's right-click menu, \"Repository settings…\"",
   "mcp.empty": "No MCP servers registered yet.",
   "mcp.add": "Add MCP server",
   "mcp.edit": "Edit",
@@ -173,7 +169,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.kinds_all": "Every agent",
   "mcp.not_ready":
     "Missing required values, so it is not handed out even while enabled (a header has no value).",
-  "mcp.builtin_note": "A built-in integration. Its credentials are configured under Connections › Ops & monitoring.",
+  "mcp.builtin_note": "A built-in integration. Its credentials are on the page of that service, under Connections › Operations and monitoring.",
   "mcp.builtin_teams_note": "A built-in integration. Sign in, sign in again or disconnect under Connections › Chat, on the Microsoft Teams card.",
   "mcp.name_clash": "Not added to {kinds}: that CLI's own settings already have a server named \"{name}\", which is left as it is. Rename or remove that entry to get this one from the next session.",
   "mcp.builtin_af_note": "Agent Fleet's own server, handed to every session. It lets a session report that the instruction it was given is done, so the completion report reaches the operator sooner. No setup needed.",
@@ -608,7 +604,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "machine.tool_in_use": "{name} is in use by a running build or install. Try again when it finishes.",
   "machine.tool_empty_failed": "Couldn't empty {name}: ",
   "machine.tool_note":
-    "Caches that go, npm (including npx), uv, pip, Maven and Gradle keep in your home. The two Gradle rows (gradle-caches, gradle-wrapper) hold only the versions no project in ~/repos pins (projects elsewhere and a plain gradle without a wrapper are not looked at). They grow without limit and are never emptied automatically, except the Go build cache when the switch below is on. Measuring reads every file, so it runs only when you press the button.",
+    "Caches that go, npm (including npx), uv, pip, Maven and Gradle keep in your home. The two Gradle rows (gradle-caches, gradle-wrapper) hold only the versions that no Gradle wrapper under ~/repos asks for and SDKMAN has not installed (builds elsewhere and a plain gradle without a wrapper are not looked at). They grow without limit and are never emptied automatically, except the Go build cache when the switch below is on. Measuring reads every file, so it runs only when you press the button.",
   "machine.left_title": "Leftover files",
   "machine.left_failed": "Couldn't measure the leftover files.",
   "machine.left_kind_chromium": "Chromium throwaway profiles",
@@ -716,7 +712,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "env.cleanhome_confirm_title": "Clean home?",
   "env.cleanhome_confirm_body":
     "Deletes all of home (including ~/spaces and the files in it) except logins/connections and rebuilds from the latest image. A deeper reset than recreate. Use it when home is broken and a recreate doesn't fix it.",
-  "env.dz_keep_login": "Logins/connections (GitHub / Bitbucket / Claude) are kept",
+  "env.dz_keep_login": "Logins/connections are kept",
   "env.dz_keep_home_1": " — home outside it (",
   "env.dz_keep_home_2": ", etc.) stays",
   "env.dz_lose_sessions": "Running sessions are lost",
@@ -726,14 +722,14 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "env.dz_unavailable":
     "Recreate and Clean home are not available on this deployment: its workspace homes are out of the control plane's reach. You can still restart from the workspace bar.",
 
-  // --- SSM settings (SsmTab) ---
+  // --- AWS profiles and SSM hosts (AwsProfiles.tsx, SsmHosts.tsx) ---
   "ssm.comm_failed": "Communication failed: {msg}",
   "ssm.save_failed_http": "Failed to save: HTTP {status}{detail}",
   "ssm.save_failed_404": " (/api/ssm not available. The CP may need a restart.)",
   "ssm.delete_failed_http": "Failed to delete: HTTP {status}{detail}",
   "ssm.load_failed": "Could not load the list: {msg}",
   "ssm.refresh_failed": "Could not refresh the list; showing the last one loaded: {msg}",
-  "ssm.intro_1": "Your AWS profiles, which af-aws-exec and SSM sessions sign in with, and the EC2 instances you log in to via SSM Session Manager. ",
+  "ssm.intro_1": "The AWS profiles that af-aws-exec, SSM hosts and the AWS connections sign in with. ",
   "ssm.intro_bold": "No AWS secrets are stored here",
   "ssm.intro_2": " (short-lived credentials are obtained via browser auth with ",
   "ssm.intro_3": " when you log in and kept only inside the workspace).",
@@ -1195,10 +1191,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "tts.voice_default": "Configured speaker",
   "tts.voice_polly": "Polly ({voice})",
 
-  // --- Git connections (GitTab) ---
-  "git.ws_required_title": "External Git connections run inside the workspace",
-  "git.ws_required_hint": "External providers authenticate through the agent inside the container, so the workspace has to be running.",
-  "git.cat_hosting": "Git hosting",
+  // --- Git connections (GitCards) ---
   "git.cat_internal": "Internal repositories (within the fleet)",
   "git.internal_name": "Internal Git",
   "git.count": "{count}",
@@ -1222,9 +1215,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "git.identity_saved": "Saved the commit identity",
   "git.name_placeholder_ex": "name (e.g. Taro Yamada)",
   "git.identity_help": "Blank uses the connected account. It applies to terminal / claude commits too, and each repository can override it.",
-  // --- Subversion credentials (GitTab, docs/log/41 amendment) ---
-  "git.cat_svn": "Subversion",
-  "git.svn_saved_n": "{n} saved",
+  // --- Subversion credentials (GitCards, docs/log/41 amendment) ---
   "git.svn_no_user": "no account (certificate trust only)",
   "git.svn_trusted_cert": "certificate trusted",
   "git.svn_prefix_ph": "Repository URL",
@@ -1248,7 +1239,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "git.github_app_not_installed": "Connected, but the GitHub App is not installed on any account you can see, so no repository is reachable yet. Install it and choose the repositories.",
   "git.github_app_connected_hint": "If this connection went through the tenant's GitHub App, it reaches only the repositories the app is installed on. To add or change them:",
   "git.github_token_expires": "Connected, but this GitHub App issues tokens that expire in about eight hours, and this workspace's Agent is too old to renew them. Restart the workspace to update the Agent, then reconnect GitHub.",
-  "git.github_reconnect_needed": "GitHub could not renew this connection: the authorization has expired or was revoked. Disconnect and connect GitHub again.",
+  "git.github_reconnect_needed": "GitHub could not renew this connection: the authorization has expired or was revoked. Connect again under “Ways to connect” below.",
   // Shown when the OAuth option is not offered at all (docs/log/71). A button nobody can
   // make work is worse than no button: the setting belongs to their tenant admin.
   "git.oauth_unregistered": "Connecting with OAuth isn't offered because this tenant has no OAuth app registered. Ask a tenant administrator to add one under Tenant settings › Integrations › Integration OAuth apps.",
@@ -1293,8 +1284,14 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "git.forge_url_ph": "Server URL",
   "git.forge_token_ph": "Personal access token",
   "git.forge_checking": "Checking…",
-  "git.forge_gitlab_scopes": "Required scopes:",
+  "git.forge_gitlab_link_api": "Open the token page: with comment and merge",
+  "git.forge_gitlab_link_narrow": "Open the token page: without comment and merge",
+  "git.forge_gitlab_scopes_note": "Commenting work back and merging need the api scope. A token without it still connects, but the comment and merge buttons do not appear.",
+  "git.forge_gitlab_scopes_api": "Scopes with comment and merge:",
+  "git.forge_gitlab_scopes_narrow": "Scopes without them:",
   "git.forge_gitea_scopes": "Required permissions:",
+  "git.forge_gitea_comment_scope": "To also comment work back, add:",
+  "git.forge_gitea_issue_scope": "To only list issues and pull requests, or link issues, add instead:",
   "git.forge_selfhosted_hint": "For a server other than gitlab.com, the workspace has to be able to reach it: if the check fails with a connection error, ask your administrator to add its host to the egress allowlist. A server URL can include a path, such as https://example.com/git.",
   "git.forge_probe_failed": "Couldn't reach the server: {msg}",
   "git.forge_err_unauthorized": "The server refused the token. Check that it is valid and has the required scopes.",
@@ -1318,10 +1315,10 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "tracker.jira_software_missing": "Boards, sprints and epics: not available. This connection lacks the Jira Software scopes. Ask the tenant administrator to add them to the Atlassian app and tick the Jira Software option on the tenant's Jira card, then reconnect Jira.",
   "tracker.confluence_missing": "Confluence: not available. This connection lacks the Confluence scopes, so the confluence CLI cannot be used. Ask the tenant administrator to add them to the Atlassian app and tick the Confluence option on the tenant's Jira card, then reconnect Jira.",
   "tracker.confluence_outdated": "Confluence: search works, but page commands need newer Confluence scopes than this connection has. Ask the tenant administrator to add them to the Atlassian app, then reconnect Jira.",
-  "tracker.intro": "Connections that feed the “Issue tracker” rail on the left. GitHub issues and PRs reuse the Git connection (Settings › Git), so only Jira appears here. Credentials are stored encrypted inside the workspace and never reach the Control Plane.",
+  "tracker.intro": "Connections that feed the “Issue tracker” rail on the left. Issues and PRs of GitHub and the other Git services use the connection of that service. Credentials are stored encrypted inside the workspace and never reach the Control Plane.",
 
-  // === Project settings modal (docs/log/56 P0 + docs/log/57, features/repos/ProjectModal.tsx) ===
-  "pmcp.title": "Project settings — {repo}",
+  // === Repository settings modal (docs/log/56 P0 + docs/log/57, features/repos/ProjectModal.tsx) ===
+  "pmcp.title": "Repository settings — {repo}",
   "pmcp.ws_required_title": "The workspace is stopped",
   "pmcp.ws_required_hint": "Reading files inside the working copy requires the workspace to be running.",
   "pmcp.worktree_note": "This is a worktree. Changes here will not reach other working copies until committed.",
@@ -1336,11 +1333,11 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "pmcp.tracked_unknown": "Undetermined",
   "pmcp.matrix_title": "Servers",
   "pmcp.server_col": "Server",
-  "pmcp.empty": "No project-scope MCP servers were found.",
+  "pmcp.empty": "No MCP servers are defined in this repository.",
   "pmcp.diverged_hint": "Content differs between files",
   "pmcp.warnings_title": "Warnings ({n})",
   "pmcp.kinds_title": "Status by agent",
-  "pmcp.kind_no_scope": "No project scope (global config only)",
+  "pmcp.kind_no_scope": "Reads no servers from the repository (global config only)",
   "pmcp.kind_unverified": "Unverified (requires a login this environment cannot measure)",
   "pmcp.dialect_none": "No expansion",
   "pmcp.gate_approval": "Requires approval (does not start until approved)",

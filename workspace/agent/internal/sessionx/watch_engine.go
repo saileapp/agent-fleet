@@ -81,7 +81,7 @@ var (
 	watchAlive  = SessionAlive
 	watchReady  = func(m session.Meta) bool { ready, _ := peerDeliveryReady(m); return ready }
 	watchBusy   = managedBusy
-	watchInject = injectSessionPrompt
+	watchInject = injectWaiting
 	watchArmed  = injectArmedNotice
 	watchStart  = startSessionInProcess
 )
@@ -102,7 +102,8 @@ func watchEngine() *watch.Engine {
 		gl := watch.NewForge(gitx.ForgeGitLab, watchForgeSite, watchForgePR(gitx.ForgeGitLab))
 		gt := watch.NewForge(gitx.ForgeGitea, watchForgeSite, watchForgePR(gitx.ForgeGitea))
 		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, gl, gt, &watch.Time{}, watch.NewGitHubActions(gh),
-			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
+			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh),
+			watch.NewGitHubDiscussions(gh), watch.NewGitHubDiscussion(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}}, watchTeams)
 		watchTeams.Poke = func(s watch.SubjectID) { watchEngineInst.Poke(teamsx.WatchKind, s) }
 		watchEngineInst.SetWaker(cpWaker{})
@@ -356,6 +357,10 @@ func (s *watchSink) readyLocked(name string, now time.Time) (r watch.Readiness, 
 		s.forgetLocked(name)
 		return watch.Unreachable, ""
 	}
+	if watchHeldBack(m) {
+		s.forgetLocked(name)
+		return watch.Wait, ""
+	}
 	if !watchAlive(m) {
 		if s.wakeDue(m, now) {
 			start = m.Name
@@ -398,7 +403,7 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		return errors.New("session " + name + " is retired")
 	}
 	var text string
-	var said *transcript.Notice // nil: the mirror shows the text
+	var said *transcript.Notice
 	if sub.Builtin != "" {
 		render, ok := builtinNoticeText[sub.Builtin]
 		if !ok {
@@ -407,16 +412,27 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		text, said = render(sub, evs)
 	} else {
 		parts := make([]string, 0, len(evs))
+		said = &transcript.Notice{Kind: transcript.NoticeWatch}
+		if sub.Requester != "" {
+			said.Sessions = []string{sub.Requester}
+		}
 		for _, ev := range evs {
 			parts = append(parts, watch.Notice(sub, ev))
+			said.Events = append(said.Events, watch.Card(sub, ev))
 		}
 		text = strings.Join(parts, "\n\n")
 	}
 	recordNotice(name, text, said)
-	inject := func() error { return watchInject(name, text, agents.Origin{Kind: agents.OriginNotice}) }
+	since := evs[0].WaitsSince() // the pause can have come and gone since Ready
+	for _, ev := range evs[1:] {
+		if at := ev.WaitsSince(); at.Before(since) {
+			since = at
+		}
+	}
+	inject := func() error { return watchInject(name, text, agents.Origin{Kind: agents.OriginNotice}, since) }
 	if m, ok := session.ReadMeta(name); ok && sub.Builtin == "" {
 		if arm := teamsx.NoticeOf(name, session.UUID(m.Dir, name), sub, evs); arm != nil {
-			inject = func() error { return watchArmed(name, text, arm) }
+			inject = func() error { return watchArmed(name, text, arm, since) }
 		}
 	}
 	if err := inject(); err != nil {
@@ -551,6 +567,12 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			src = k
 		}
 	}
+	// So are discussions, by their own forms or by a discussion type.
+	if src == "github" {
+		if k := watch.DiscussionsKindFor(req.Ref, req.Types); k != "" {
+			src = k
+		}
+	}
 	// A Jira key never names a pull request: a watch left at the github default that asks for
 	// Jira types means the Jira source.
 	if src == "github" {
@@ -595,7 +617,7 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defaultRepo = d
-	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind:
+	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind, watch.DiscussionsKind, watch.DiscussionKind:
 		repoProvider = "github"
 	case watch.PipelinesKind:
 		repoProvider = "bitbucket"

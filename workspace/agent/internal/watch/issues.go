@@ -18,9 +18,10 @@ import (
 )
 
 // The GitHub issues source of ADR 0133 §9 ("Trackers"): a session waits for an issue to be closed,
-// reopened or labelled instead of re-reading it with gh on a timer. It is its own source, as
-// github_actions is, so an issue watch cannot be asked for a pull request type and wait forever;
-// a reference in the pull request shape goes here when the watch asks for issue types.
+// reopened, labelled or commented on (issue_comments.go) instead of re-reading it with gh on a timer.
+// It is its own source, as github_actions is, so an issue watch cannot be asked for a pull request
+// type and wait forever; a reference in the pull request shape goes here when the watch asks for
+// issue types.
 //
 // Subject: github:o/r/issues/<n>. It never matches the pull request subject (o/r#<n>), so the two
 // sources do not share one, and it is not sent to the Control Plane's webhook registry.
@@ -30,7 +31,7 @@ import (
 // times of the newest close, reopen and label events. Both count against the GitHub source's share
 // of the hourly limit.
 
-// Event types of the issues source.
+// Event types of the issues source, besides the comment types.
 const (
 	EventIssueClosed   = "issue.closed"
 	EventIssueReopened = "issue.reopened"
@@ -40,7 +41,7 @@ const (
 // IssuesKind is the source name.
 const IssuesKind = "github_issues"
 
-var issueTypes = []string{EventIssueClosed, EventIssueReopened, EventIssueLabeled}
+var issueTypes = []string{EventIssueClosed, EventIssueReopened, EventIssueLabeled, EventIssueCommented, EventIssueCommentedAny}
 
 const (
 	// issueOpenAfter: an issue changes on a human's time scale and a 304 costs nothing, so the
@@ -114,6 +115,7 @@ type ghIssue struct {
 	ClosedAt    string          `json:"closed_at"`
 	UpdatedAt   string          `json:"updated_at"`
 	HTMLURL     string          `json:"html_url"`
+	Comments    int             `json:"comments"`
 	PullRequest json.RawMessage `json:"pull_request,omitempty"`
 	Labels      []struct {
 		NodeID string `json:"node_id"`
@@ -155,7 +157,8 @@ func (a *GitHubIssues) Resolve(ctx context.Context, ref, defaultRepo string) (Re
 	if len(is.PullRequest) > 0 && string(is.PullRequest) != "null" {
 		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is a pull request: watch it with pr.merged or pr.closed", repo, n)}
 	}
-	return Resolved{Subject: issueSubject(repo, n), URL: SafeURL(is.HTMLURL)}, nil
+	seed, _ := json.Marshal(newIssueTalk(rfcTime(is.UpdatedAt), a.GH.clock()))
+	return Resolved{Subject: issueSubject(repo, n), URL: SafeURL(is.HTMLURL), Seed: seed}, nil
 }
 
 // issueCursor keeps the REST answer with its ETag and the GraphQL detail read for one REST answer.
@@ -178,6 +181,8 @@ type issueCursor struct {
 	// LabelMark is the newest label addition reported. An older one is never reported after it,
 	// so taking a newer label off does not bring back one that was already told.
 	LabelMark *issueLabeled `json:"label_mark,omitempty"`
+	// Talk is what the comment reads keep.
+	Talk issueTalk `json:"talk,omitzero"`
 }
 
 // issueDetail is what GraphQL adds: the newest close and what it names as the closer, the merged
@@ -239,6 +244,7 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &cur)
 	}
+	prev := rfcTime(cur.Issue.Val.UpdatedAt)
 	if err := actionsGet(a.GH, ctx, issuePath(repo, n), &cur.Issue, goneIssue); err != nil {
 		return nil, raw, Hint{}, err
 	}
@@ -306,7 +312,8 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 	}
 
 	at := a.GH.clock().UTC()
-	ref := fmt.Sprintf("Issue %s#%d", repo, n)
+	num := fmt.Sprintf("%s#%d", repo, n)
+	ref := "Issue " + num
 	var events []Event
 	if closed && (closeOK || cur.DetailFails >= issueDetailFailLimit) {
 		reason := "unspecified"
@@ -320,11 +327,11 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			sum += "; what closed it could not be read"
 		case cur.Detail.Closer != nil:
 			sum += " by " + cur.Detail.Closer.name()
-			data = append(data, DataItem{Text: "closed by " + cur.Detail.Closer.name(), URL: cur.Detail.Closer.URL})
+			data = append(data, DataItem{Text: "closed by " + cur.Detail.Closer.name(), URL: cur.Detail.Closer.URL, Role: RoleCloser, Name: cur.Detail.Closer.short()})
 		}
 		if closeOK {
 			for _, l := range cur.Detail.Linked {
-				data = append(data, DataItem{Text: "linked merged " + l.name(), URL: l.URL})
+				data = append(data, DataItem{Text: "linked merged " + l.name(), URL: l.URL, Role: RoleLinked, Name: l.short()})
 			}
 		}
 		// The close time names the episode: closed, reopened and closed again is a new close.
@@ -333,13 +340,13 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			version = "closed"
 		}
 		events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueClosed, Version: version,
-			Summary: sum + ".", Data: data, At: at})
+			Summary: sum + ".", Data: data, At: at, Ref: num, Result: reason})
 	}
 	if detailOK && cur.Detail.ReopenedAt != "" {
 		if t, ok := eventSecond(cur.Detail.ReopenedAt); ok {
 			// A reopen from before the watch was made is history (Occurred).
 			events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueReopened,
-				Version: orDefault(cur.Detail.ReopenID, cur.Detail.ReopenedAt), Summary: ref + " was reopened.", At: at, Occurred: t})
+				Version: orDefault(cur.Detail.ReopenID, cur.Detail.ReopenedAt), Summary: ref + " was reopened.", At: at, Occurred: t, Ref: num})
 		}
 	}
 	if detailOK {
@@ -351,16 +358,22 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 					names = append(names, x.Name)
 				}
 				sort.Strings(names)
-				data := []DataItem{{Text: "added: " + l.Name}, {Text: "labels now: " + strings.Join(names, ", ")}}
+				all := strings.Join(names, ", ")
+				data := []DataItem{{Text: "added: " + l.Name, Role: RoleLabel, Name: l.Name}, {Text: "labels now: " + all, Role: RoleLabels, Name: all}}
 				events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueLabeled,
-					Version: orDefault(l.ID, l.At+":"+l.Name), Summary: ref + " was labelled.", Data: data, At: at, Occurred: t})
+					Version: orDefault(l.ID, l.At+":"+l.Name), Summary: ref + " was labelled.", Data: data, At: at, Occurred: t, Ref: num})
 			}
 		}
 	}
+	hint := Hint{After: issueOpenAfter, PokeUnserved: unserved}
+	if err := a.pollComments(ctx, repo, n, &cur, prev, want); err != nil {
+		hint.Partial = err.Error()
+	}
+	events = append(events, cur.Talk.events(Event{Source: IssuesKind, Subject: subject, At: at, Ref: num})...)
 	out, _ := json.Marshal(cur)
 	// No settled interval for a closed issue: an unchanged issue is a free 304, and a long hint
 	// written back by a read that was running when a new watch joined would hold that watch back.
-	return events, out, Hint{After: issueOpenAfter, PokeUnserved: unserved}, nil
+	return events, out, hint, nil
 }
 
 // lacks reports whether answer d misses an event that the earlier answer held had (a reopen only
@@ -480,6 +493,14 @@ func (c issueCloser) name() string {
 		s += " (merged)"
 	}
 	return s
+}
+
+// short is what name names, without its words.
+func (c issueCloser) short() string {
+	if c.Commit != "" {
+		return c.Commit
+	}
+	return fmt.Sprintf("%s#%d", c.Repo, c.Number)
 }
 
 // issueDetailQuery reads the newest close and reopen, the newest label additions and the pull
@@ -634,6 +655,11 @@ func (g *GitHub) gqlLimited(resp *http.Response) error {
 	return &ErrRateLimited{Until: until}
 }
 
+// gqlError is an answer with errors: the first one's type, and the field its path ends in.
+type gqlError struct{ Type, Field string }
+
+func (e *gqlError) Error() string { return "GitHub's GraphQL answer has errors (" + e.Type + ")" }
+
 func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]any, v any) error {
 	tok, err := g.Token()
 	if err != nil {
@@ -684,9 +710,10 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 		Errors []struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
+			Path    []any  `json:"path"`
 		} `json:"errors"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&env); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&env); err != nil {
 		return fmt.Errorf("GitHub's GraphQL answer could not be read: %w", err)
 	}
 	if len(env.Errors) > 0 {
@@ -702,7 +729,11 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 		}
 		// The message is GitHub's text; only the type, a fixed vocabulary, is passed on. Data
 		// beside errors is partial and is not used.
-		return fmt.Errorf("GitHub's GraphQL answer has errors (%s)", CleanText(env.Errors[0].Type, 40))
+		ge := &gqlError{Type: CleanText(env.Errors[0].Type, 40)}
+		if p := env.Errors[0].Path; len(p) > 0 {
+			ge.Field, _ = p[len(p)-1].(string)
+		}
+		return ge
 	}
 	if len(env.Data) == 0 || string(env.Data) == "null" {
 		return fmt.Errorf("GitHub's GraphQL answer has no data")

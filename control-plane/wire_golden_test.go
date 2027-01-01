@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -33,6 +32,11 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 var updateWireGolden = flag.Bool("update-wire-golden", false,
@@ -70,9 +74,9 @@ func wireGoldenTypes() []struct {
 		// Notification centre.
 		{"notificationDTO", reflect.TypeOf(notificationDTO{})},
 		// Work-item inbox.
-		{"workItemDTO", reflect.TypeOf(workItemDTO{})},
-		{"workItemQueryDTO", reflect.TypeOf(workItemQueryDTO{})},
-		{"workItemSessionDTO", reflect.TypeOf(workItemSessionDTO{})},
+		{"workItemDTO", reflect.TypeOf(workitemsrv.ItemDTO{})},
+		{"workItemQueryDTO", reflect.TypeOf(workitemsrv.QueryDTO{})},
+		{"workItemSessionDTO", reflect.TypeOf(workitemsrv.SessionDTO{})},
 		// Memo queue / scheduled execution.
 		{"memoDTO", reflect.TypeOf(memosrv.DTO{})},
 		// The auto-run settings and why nothing starts (#4257): the Console reads `waiting` in one place.
@@ -80,7 +84,7 @@ func wireGoldenTypes() []struct {
 		{"memoQueueDTO", reflect.TypeOf(memosrv.QueueDTO{})},
 		{"memoWaiting", reflect.TypeOf(memosrv.Waiting{})},
 		{"memoWaitingDetail", reflect.TypeOf(memosrv.WaitingDetail{})},
-		{"scheduleDTO", reflect.TypeOf(scheduleDTO{})},
+		{"scheduleDTO", reflect.TypeOf(schedsrv.DTO{})},
 		// A queue's deliveries (ADR 0137): the Console slice draws them against this wire while
 		// the Control Plane slice that writes it is built in parallel.
 		{"memoDeliveryDTO", reflect.TypeOf(memosrv.DeliveryDTO{})},
@@ -91,8 +95,8 @@ func wireGoldenTypes() []struct {
 		// Here because three separate pieces of work agreed this wire before any of them built
 		// their half: the CP writes it, the Console draws every field of it, and a tag that
 		// drifted would take the bucket view out with no compiler saying anything.
-		{"engineObjectRow", reflect.TypeOf(engineObjectRow{})},
-		{"engineCompleteAnswer", reflect.TypeOf(engineCompleteAnswer{})},
+		{"engineObjectRow", reflect.TypeOf(engineadmin.ObjectRow{})},
+		{"engineCompleteAnswer", reflect.TypeOf(engineadmin.CompleteAnswer{})},
 		// Version info behind the update toast and the restart badge.
 		{"imageInfo", reflect.TypeOf(imageInfo{})},
 		// "What am I running on". Two nested halves whose keys the Console compares against
@@ -110,14 +114,14 @@ func wireGoldenTypes() []struct {
 		{"gcpProfilesResponse", reflect.TypeOf(gcpProfilesResponse{})},
 		// Workspace SSH (ADR 0152): the helper reads these, and the Console's device list is drawn
 		// from sshDeviceWire. A renamed tag breaks a client built apart from this tree.
-		{"sshDeviceWire", reflect.TypeOf(sshDeviceWire{})},
-		{"sshDevicesWire", reflect.TypeOf(sshDevicesWire{})},
-		{"sshWorkspaceWire", reflect.TypeOf(sshWorkspaceWire{})},
-		{"sshHelperInstallWire", reflect.TypeOf(sshHelperInstallWire{})},
-		{"sshLogoutWire", reflect.TypeOf(sshLogoutWire{})},
-		{"sshHostKeyWire", reflect.TypeOf(sshHostKeyWire{})},
-		{"sshHelperTooOldWire", reflect.TypeOf(sshHelperTooOldWire{})},
-		{"sshErrorWire", reflect.TypeOf(sshErrorWire{})},
+		{"sshDeviceWire", reflect.TypeOf(sshsrv.DeviceWire{})},
+		{"sshDevicesWire", reflect.TypeOf(sshsrv.DevicesWire{})},
+		{"sshWorkspaceWire", reflect.TypeOf(sshsrv.WorkspaceWire{})},
+		{"sshHelperInstallWire", reflect.TypeOf(sshsrv.HelperInstallWire{})},
+		{"sshLogoutWire", reflect.TypeOf(sshsrv.LogoutWire{})},
+		{"sshHostKeyWire", reflect.TypeOf(sshsrv.HostKeyWire{})},
+		{"sshHelperTooOldWire", reflect.TypeOf(sshsrv.HelperTooOldWire{})},
+		{"sshErrorWire", reflect.TypeOf(sshsrv.ErrorWire{})},
 	}
 }
 

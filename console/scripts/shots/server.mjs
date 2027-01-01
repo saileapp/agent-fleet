@@ -48,9 +48,14 @@ if (DEMO_NAME && !/^[a-z]+$/.test(DEMO_NAME)) throw new Error(`--demo: bad scena
 const DEMO = DEMO_NAME ? (await import(`./demo/${DEMO_NAME}.mjs`)).fixtures(LOCALE, fx) : null;
 // The Model access pages (SHOT_MODEL_ACCESS=<rules>, SHOT_PROVIDED=<state>, fixtures.mjs
 // modelAccess). SHOT_MODEL_ACCESS_SUPER=1 makes the caller the deployment administrator, whose
-// account menu offers the admin modal.
+// account menu offers Admin.
 const MODEL_ACCESS = process.env.SHOT_MODEL_ACCESS ? fx.modelAccess(process.env.SHOT_MODEL_ACCESS, process.env.SHOT_PROVIDED || "off") : null;
 const MA_SUPER = !!MODEL_ACCESS && process.env.SHOT_MODEL_ACCESS_SUPER === "1";
+// Both answers that name the deployment administrator say the same, as the Control Plane's do: the
+// Deployment scope draws no page on one alone.
+const SUPER =
+  MA_SUPER ||
+  ["SHOT_OPERATE_RUN", "SHOT_OPERATE_SIGNIN", "SHOT_OPERATE_SECURE", "SHOT_OPERATE_KEYS", "SHOT_OPERATE_GPU", "SHOT_OPERATE_ENGINES"].some((k) => !!process.env[k]);
 // The memory pages of the user guide: their own memory set, served only in a run that asks.
 const MEM_GUIDE = !!process.env.SHOT_MEMORY_GUIDE;
 
@@ -85,11 +90,11 @@ const exact = {
     ...(process.env.SHOT_ADMIN_GUIDE ? { home_erase: true } : {}),
   }),
   // SHOT_OPERATE_RUN: the operate pages' deployment administrator, so the account menu offers the
-  // admin modal (guide scene operate-brand). Every other run stays a plain member or tenant admin.
+  // Deployment scope (guide scene operate-brand). Every other run stays a plain member or tenant admin.
   "/api/tenants": () => ({
     tenants: [{ slug: "demo", name: "Demo Team", role: ADMIN ? "tenant_admin" : "member" }],
     // The operate guide's pages (SHOT_OPERATE_*) are the deployment administrator's.
-    super_admin: MA_SUPER || ["SHOT_OPERATE_RUN", "SHOT_OPERATE_SIGNIN", "SHOT_OPERATE_SECURE", "SHOT_OPERATE_KEYS", "SHOT_OPERATE_GPU", "SHOT_OPERATE_ENGINES"].some((k) => !!process.env[k]),
+    super_admin: SUPER,
   }),
   // SHOT_AGENT_SILENT: the Agent has stopped answering, so the bar shows the "Not responding" badge
   // (guide scene ws-agent-silent). The getting-started pages (SHOT_START_GUIDE=stale) show the bar's
@@ -130,7 +135,8 @@ const exact = {
   // 0138 D10a) and launch nothing without a confirmed answer. SHOTS_ROUTE_POLICY picks a state:
   // unset = nothing restricted; "keyonly" = claude on an Anthropic key alone; "none" = the policy
   // allows nothing; "alloff" = the member switched every agent off.
-  "/api/agents/kinds": () => fx.liveKinds(KIND_SNAPSHOT, process.env.SHOTS_ROUTE_POLICY || ""),
+  "/api/agents/kinds": () => fx.liveKinds(KIND_SNAPSHOT, process.env.SHOT_AGENTS_STATUS ? "status" : process.env.SHOT_AGENTS_GUIDE ? "guide" : process.env.SHOTS_ROUTE_POLICY || ""),
+  ...(process.env.SHOT_AGENTS_STATUS ? { "/api/usage/all": () => fx.statusUsage() } : {}),
   // Four connected agents: at five the launch dialog's per-card sub-label starts to
   // clip (real behavior — see the note in this directory's README), which reads as a
   // rendering bug in a screenshot.
@@ -178,6 +184,17 @@ const exact = {
           muse: { connected: false, supported: false },
           opencode: { connected: true, envs: ["OPENCODE_API_KEY", "ANTHROPIC_API_KEY"] },
           lcpp: { connected: true, url: "http://192.168.0.10:8080", reachable: true, model: "qwen3-coder-30b-a3b", model_count: 2 },
+        }
+      : {}),
+    // The connection status (SHOT_AGENTS_STATUS), matching fx.liveKinds("status").
+    ...(process.env.SHOT_AGENTS_STATUS
+      ? {
+          claude: { connected: true, email: "demo@example.com", plan: "max" },
+          codex: { connected: true, expired: true },
+          cursor: { connected: false },
+          copilot: { connected: true },
+          agy: { connected: true },
+          provider_keys: { envs: ["ANTHROPIC_API_KEY"] },
         }
       : {}),
     ...(process.env.SHOT_OPS
@@ -263,7 +280,10 @@ const exact = {
   // Image generation page grows the provider order, which no other scene shows.
   // opencodeCatalog "go" only for the agent pages (SHOT_AGENTS_GUIDE): the OpenCode card then shows its
   // billing routes and keys instead of the bare off switch.
+  // locale: a page that reads the preferences again (Claude Code's) takes an absent key as the default,
+  // and the rest of the shot would be in the browser's language.
   "/api/env/ui-prefs": () => ({
+    locale: LOCALE,
     agentMemory: true,
     ...(process.env.SHOT_IMAGE_SETTINGS ? { imageGeneration: true } : {}),
     ...(process.env.SHOT_AGENTS_GUIDE ? { opencodeCatalog: "go" } : {}),
@@ -321,8 +341,7 @@ const exact = {
   // Tenant settings -> members -> detail (the entry point appears only with --admin).
   "/api/admin/tenants": () => {
     const d = ADMIN_RES ? fx.adminResTenants() : fx.adminTenants();
-    // SHOT_OPERATE_SLOT_HOMES: the limits editor (and its slot-pool fields) is super_admin's view.
-    return MA_SUPER || process.env.SHOT_OPERATE_SIGNIN || process.env.SHOT_OPERATE_SECURE || process.env.SHOT_OPERATE_SLOT_HOMES ? { ...d, super_admin: true } : d;
+    return SUPER ? { ...d, super_admin: true } : d;
   },
   // Admin › Slots of the operate guide (SHOT_OPERATE_KEYS): an ecs-ec2 pool with an outdated, a
   // reserved and a wedged slot. Without it the route stays unhandled and the tab is hidden.
@@ -356,7 +375,17 @@ const exact = {
   // Admin › Inference engines for the operate engine pages (SHOT_OPERATE_ENGINES): a deployment
   // whose only image engine is a ComfyUI on the LAN, set from the panel over an AF_COMFY_URL.
   ...(process.env.SHOT_OPERATE_ENGINES ? { "/api/admin/engines": () => fx.operateEnginesLan() } : {}),
-  ...(process.env.SHOT_OPERATE_GPU ? { "/api/admin/engines": fx.operateGpuEngines } : {}),
+  // The GPU and read-aloud pages of the operate guide (SHOT_OPERATE_GPU).
+  ...(process.env.SHOT_OPERATE_GPU
+    ? {
+        "/api/admin/engines": () => fx.operateGpuEngines(),
+        "/api/admin/engines/llm/hourly": () => fx.operateGpuHourly("llm"),
+        "/api/admin/engines/llm/ingest/search": () => fx.operateGpuSearch(),
+        "/api/admin/tts": () => fx.operateGpuTts(LOCALE),
+      }
+    : {}),
+  // The recent runs below the AWS and Google Cloud profiles.
+  "/api/aws-runs": () => ({ runs: [] }),
   // Admin › Appearance for the operate pages (SHOT_OPERATE_RUN): a staging deployment branded
   // violet from this screen, over an environment that names none.
   ...(process.env.SHOT_OPERATE_RUN === "1"
@@ -396,11 +425,12 @@ const exact = {
       { instance_type: "m7i.large", mem_mib: 8192, vcpu: 2 },
       { instance_type: "m7i.xlarge", mem_mib: 16384, vcpu: 4 },
     ],
+    ...(process.env.SHOT_MACHINE_CLASSES ? fx.machineClasses(LOCALE) : {}),
   }),
   "/api/agents/rtk/gain": () => fx.rtkGain(),
   "/api/stats": () => fx.stats(),
-  // Settings > AWS profiles/SSM reads these three as bare arrays (SsmTab.tsx reload()); an object
-  // renders "unexpected response" in the tab.
+  // Settings > AWS profiles and SSM hosts read these three as bare arrays; an object renders
+  // "unexpected response" on the page.
   // Fictional SSM hosts and instances for the user guide's SSM page, served only to a run that
   // asks (SHOT_SSM_HOSTS): every other scene keeps the empty host list it was taken with.
   "/api/ssm/hosts": () =>
@@ -455,7 +485,7 @@ const exact = {
     return content === undefined ? { error: { code: "not_found", message: "no such skill file" } } : { content };
   },
   // Fictional profiles for the user guide's AWS pages (ADR 0131). `name` is the workspace profile
-  // name; without it the row's Log in button is disabled (SsmTab.tsx loginOff).
+  // name; without it the row's Log in button is disabled (AwsProfiles.tsx loginOff).
   "/api/ssm/profiles": () => [
     { id: "p1", name: "Production", label: "Production", startUrl: "https://d-1234567890.awsapps.com/start", ssoRegion: "ap-northeast-1", accountId: "111111111111", roleName: "Deployer", region: "ap-northeast-1", kind: "sso", createdAt: "2026-10-01T00:00:00Z", confirmBeforeUse: true },
     { id: "p2", name: "Staging", label: "Staging", startUrl: "https://d-1234567890.awsapps.com/start", ssoRegion: "ap-northeast-1", accountId: "222222222222", roleName: "Developer", region: "ap-northeast-1", kind: "sso", createdAt: "2026-10-01T00:00:00Z" },
@@ -488,7 +518,7 @@ const exact = {
       : { requests: [] },
   // Fictional Google Cloud profiles for the user guide's Google Cloud page. Served only to a run
   // that asks (SHOT_GCP): the WS bar's Google Cloud badge would otherwise appear in every scene.
-  // Without it the routes answer {} as an unknown path does, so other scenes stay as they were.
+  // Without it there are none.
   "/api/gcp/profiles": () =>
     process.env.SHOT_GCP
       ? [
@@ -496,7 +526,7 @@ const exact = {
           { id: "g2", label: "staging", name: "staging", loginMethod: "google", project: "acme-shop-staging", quotaProject: "", account: "you@example.com", region: "asia-northeast1", zone: "", impersonateServiceAccount: "" },
           { id: "g3", label: "analytics", name: "analytics", loginMethod: "google", project: "acme-analytics", quotaProject: "acme-billing", account: "", region: "us-central1", zone: "", impersonateServiceAccount: "" },
         ]
-      : {},
+      : [],
   "/api/gcp-login/profiles": () =>
     process.env.SHOT_GCP
       ? { profiles: [
@@ -504,7 +534,7 @@ const exact = {
           { name: "prod", label: "prod", project: "acme-shop-prod", account: "you@example.com", state: "none" },
           { name: "staging", label: "staging", project: "acme-shop-staging", account: "you@example.com", state: "signed_in" },
         ] }
-      : {},
+      : { profiles: [] },
   // A pending login request draws a sticky toast over every scene (SHOT_GCP_LOGIN_REQUEST, the
   // gcp-toast scene alone).
   "/api/gcp-login": () =>
@@ -613,8 +643,20 @@ const exact = {
   // The outside-access pages (SHOT_OUTSIDE_GUIDE): two tokens, a connected app, and an issue that
   // answers with a once-shown token. Without it the tab stays empty, as it always was.
   "/api/pat": (q, method) =>
-    process.env.SHOT_OUTSIDE_GUIDE ? (method === "POST" ? fx.outsidePatIssued() : fx.outsidePats()) : {},
-  ...(process.env.SHOT_OUTSIDE_GUIDE ? { "/api/mcp-oauth/grants": () => fx.outsideGrants() } : {}),
+    process.env.SHOT_OUTSIDE_GUIDE ? (method === "POST" ? fx.outsidePatIssued() : fx.outsidePats()) : { tokens: [] },
+  ...(process.env.SHOT_OUTSIDE_GUIDE
+    ? {
+        "/api/mcp-oauth/grants": () => fx.outsideGrants(),
+        "/api/ssh/devices": () => fx.outsideSshDevices(),
+        "/api/ssh/helper": () => ({ channel_url: "https://github.com/k-k1/agent-fleet-dist/releases/download/ssh-helper-channel" }),
+        "/api/ssh/workspace": () => fx.outsideSshWorkspace(),
+      }
+    : {
+        // A deployment without MCP OAuth and Workspace SSH: an unanswered read would put both in the
+        // list of connections as "status unknown".
+        "/api/mcp-oauth/grants": () => ({ enabled: false, grants: [] }),
+        "/api/ssh/devices": () => ({ error: { code: "http_404" } }),
+      }),
   "/api/tts/dict": () => ({ entries: [] }),
   "/api/workspace/stats": () => fx.stats(),
   // Preview subdomains (docs/log/81): the issued URLs and the per-workspace settings. This
@@ -686,6 +728,17 @@ const exact = {
         "/api/limit-board": () => fx.teamGuideLimitBoard(),
       }
     : {}),
+  // The settings with much to show (SHOT_WIDE_SETTINGS, fixtures.mjs), for scripts/settings-widths.
+  ...(process.env.SHOT_WIDE_SETTINGS
+    ? {
+        "/api/agents/codex/models": () => fx.wideModels("codex"),
+        "/api/agents/muse/models": () => fx.wideModels("muse"),
+        "/api/env/toolchain-installs": () => fx.wideToolchainInstalls(),
+        "/api/env/tool-versions": () => fx.wideToolVersions(),
+        "/api/limit-history": (q) => fx.wideLimitHistory(q.get("kind") || "claude"),
+        "/api/usage/account-labels": () => ({ member: "demo", labels: { claude: { aaaaaaaaaaaa: "d***@example.com" } } }),
+      }
+    : {}),
   // The left rail's Changes view — cross-repo, one call (see FilesChanges).
   "/api/fs/changes": () => fx.fsChanges(LOCALE),
   // The file viewer's git change marks (CodeView LineMarks). None: the fictional files are clean.
@@ -699,6 +752,18 @@ const re = [
   // The tenant administrator's guide pages (SHOT_ADMIN_GUIDE, with SHOTS_ADMIN): a roster with a
   // card that needs attention and the tenant-settings screens with fictional values. Listed
   // first so these win over the plain member routes below.
+  // The machine classes a tenant may use, with the profile's slot_classes above.
+  ...(process.env.SHOT_MACHINE_CLASSES
+    ? [
+        [
+          /^\/api\/admin\/tenants\/[^/]+\/slot-class$/,
+          () => {
+            const c = fx.machineClasses(LOCALE);
+            return { tenant: "demo", slot_class: "", classes: c.slot_classes, default_slot_class: c.default_slot_class, editable: true };
+          },
+        ],
+      ]
+    : []),
   ...(process.env.SHOT_ADMIN_GUIDE
     ? [
         [/^\/api\/admin\/tenants\/[^/]+\/members$/, () => fx.adminGuideMembers()],

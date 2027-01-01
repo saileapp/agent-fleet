@@ -122,7 +122,7 @@ at-rest 暗号 + env 注入で実用十分とする設計判断。セッショ�
 デプロイ自前のモデルサーバー——llama.cpp・ComfyUI
 （[decisions/0071](../decisions/0071-self-hosted-inference-engines.ja.md)）——はどの Workspace の
 外にもある。**Workspace がそれに届くのは CP のゲートウェイ経由だけ**——`/engine/{key}/v1/*` と、
-走っているエンジンが起動したときの窓を Agent が読む `GET /engine/{key}/props`（`engine_gateway.go`）:
+走っているエンジンが起動したときの窓を Agent が読む `GET /engine/{key}/props`（`internal/enginegw/gateway.go`）:
 
 - llama-server は変更系のエンドポイントを持ち、ComfyUI は認証を一切持たないので、
   **ポートに誰が届くかがアクセス制御**である。AWS ではエンジンの SG（`60-engines.yaml` の
@@ -412,13 +412,14 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
 - CP のハンドラが直接署名するもの（リレー経路以外の `memberOriginSign`：作業項目のコメントとマージ、
   セッション引き継ぎの push）。
 - Agent 側では、`workspace/agent/routes.go` で `memberorigin.Require` の内側に登録されたルートと、
-  `PUT /env/ui-prefs` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。
+  `POST /env/ui-prefs/edit` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。`PUT /env/ui-prefs` は Agent が断る。
 
 両方のモジュールが突き合わせる、チェックイン済みの一覧は
 `workspace/agent/internal/memberorigin/signed_routes.txt` ひとつ
 （`control-plane` の `TestSignedRoutesMatchRelayRows`、`workspace/agent` の
 `TestSignedRoutesMatchRequireRegistrations`。2 つのモジュールは互いを import できないので、同じファイルをそれぞれが
-検査する）。片側だけ署名するルートがあれば、どちらかのテストが落ちる。
+検査する）。片側だけ署名するルートがあれば、どちらかのテストが落ちる。例外は一覧の `refused` で、まだそのルートを受け付けて
+印を求める古い Agent のために CP が署名し、いまの Agent はどの呼び出しにも 410 を返す。
 
 **新しいルートに印が要るとき**：その操作がメンバー自身の判断で、セッションにやらせてはいけないとき。どのセッションも
 リレーと同じ `AGENT_TOKEN` を持つため。典型は、メンバーのメモリへの書き込み、メンバーの名前で成果を公開する操作、
@@ -480,8 +481,8 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
     `SECURITY.md` の「Known residual risks」）。
   - **印が守るのはルートで、ファイルではない。** セッションは Agent の uid が書けるファイルを何でも書けるので、
     ストアのファイルやほかの状態ファイルは対象外。`~/.config/agent-fleet/ui-prefs.json` がその一例で、
-    `PUT /env/ui-prefs` の印はルートを守るだけであり、ファイルを直接書き換えるセッションは止められない。
-    今このルートが守るスイッチはバックグラウンドのメモリレビュー（廃止は #3440）と Muse Code の contributor モード。
+    これを書き込むルートの印はルートを守るだけであり、ファイルを直接書き換えるセッションは止められない。
+    守るスイッチは Muse Code の contributor モード、メモリの統合、メモリの定期 lint、スキルキュレーターの 4 つ（`prefsNeedMark`）。
     印が防ぐのはセッションがルートを使うことで、ファイルへの書き込みではない。
   - 強さは CP のメンバー認証と同じ（`AUTH=dev` では何も足さない）。侵害された CP は対象外。
 
@@ -508,7 +509,7 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
 ⚠️ **`AF_MASTER_KEY` が無いと保管庫は平文になる。** マスター鍵が無ければ DEK も無く、agent は同じ
 保管庫を暗号化せずに `secrets.json` として書く。`AUTH=dev` ではそれが意図どおり。それ以外の `AUTH` では
 CP は起動するが、起動時に `WARNING` をログに出し、super_admin の `GET /api/admin/tenants` の
-`deployment_warnings` に `plaintext_secrets` を載せる。Console の管理モーダルはこれを帯で表示する
+`deployment_warnings` に `plaintext_secrets` を載せる。Console はデプロイメントの設定でこれを帯で表示する
 （`master_key_guard.go`）。拒否でなく警告にしたのは、鍵なしで動いている既存の配備を更新で止めないため。
 後から鍵を設定しても透過ではない。動いているワークスペースは起動時の環境のままなので、停止して起動し直す
 まで `AF_SECRET_KEY` を持たない（動作中のコンテナへの `Start` は状態を確かめるだけ）。起動し直した後の
@@ -547,7 +548,7 @@ agent は `secrets.enc` を読み、`secrets.json` を移行しないので、�
 | `af-git-token-sign/v1` | git HTTP token (`git_http.go`) |
 | `af-git-oauth-token-sign/v1` | Git OAuth bridge token (`git_oauth_bridge.go`) |
 | `af-memo-token-sign/v1` | memo token (`internal/memosrv/bridge.go`) |
-| `af-schedule-token-sign/v1` | schedule token (`schedule_bridge.go`) |
+| `af-schedule-token-sign/v1` | schedule token (`internal/schedsrv/bridge.go`) |
 | `af-mcp-token-sign/v1` | MCP token (`internal/mcpsrv/mcp_server_bridge.go`) |
 | `af-docs-token-sign/v1` | docs token (`docs_bridge.go`) |
 | `af-engine-token-sign/v1` | engine token (`engine_token.go`) |
@@ -613,7 +614,7 @@ agent は `secrets.enc` を読み、`secrets.json` を移行しないので、�
 - **allowlist は版管理**（`egress_allowlist`: active / proposed / retired）+ デプロイ全体のモード
   （`egress_mode`）。**AI は提案のみ・人間が承認**（自動適用しない）。配る policy
   （`GET /internal/egress/policy`）には、この表と別に CP 自身のホスト（`PUBLIC_BASE_URL` と
-  `AF_CP_INTERNAL_URL` のもの、`cpEgressHosts`）が完全一致のホストとして必ず入る。Workspace は
+  `AF_CP_INTERNAL_URL` のもの、`egresssrv.CPHosts`）が完全一致のホストとして必ず入る。Workspace は
   公開 base に egress の経路を通って届く（AWS の gateway では `NO_PROXY` に関係なく 443 が横取り
   される）ので、allowlist の編集で CP から切り離されてはならない（#2742）。Admin の一覧では組み込みと表示する。
   エントリはホスト全体（どのポート・パスも）で、gateway のポートと内部アドレスの拒否は解除しない。ホストが完全一致の

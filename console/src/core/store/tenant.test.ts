@@ -31,11 +31,16 @@ vi.mock("../../features/push/pushOwner.ts", () => ({
 }));
 
 let useTenantStore: (typeof import("./tenant.ts"))["useTenantStore"];
+let useScopeSwitches: (typeof import("./tenant.ts"))["useScopeSwitches"];
+let getTenant: (typeof import("../api/client.ts"))["getTenant"];
 let setTenant: (typeof import("../api/client.ts"))["setTenant"];
+let prefsOwner: (typeof import("./tenant.ts"))["prefsOwner"];
+let onPrefsOwnerKnown: (typeof import("./tenant.ts"))["onPrefsOwnerKnown"];
+let setUser: (typeof import("../api/client.ts"))["setUser"];
 let setLandingTenantHint: (typeof import("./tenant.ts"))["setLandingTenantHint"];
 beforeAll(async () => {
-  ({ useTenantStore, setLandingTenantHint } = await import("./tenant.ts"));
-  ({ setTenant } = await import("../api/client.ts"));
+  ({ useTenantStore, useScopeSwitches, setLandingTenantHint, prefsOwner, onPrefsOwnerKnown } = await import("./tenant.ts"));
+  ({ getTenant, setTenant, setUser } = await import("../api/client.ts"));
 });
 
 const jsonRes = (body: unknown) =>
@@ -120,6 +125,52 @@ describe("tenant store refreshWhoami", () => {
 // link lands in that department rather than in whichever tenant this browser last
 // used. It is a PRESELECTION only: it is honoured just when the server already
 // listed that tenant among the person's memberships (ADR0043 decision 14).
+describe("prefsOwner", () => {
+  beforeEach(() => {
+    setTenant("dev");
+    setUser("");
+    useTenantStore.setState({ whoami: null });
+  });
+
+  it("is empty while whoami has not said who this is", () => {
+    expect(prefsOwner()).toBe("");
+    // Named, but the request side does not know it yet.
+    useTenantStore.setState({ whoami: { user: "u1" } });
+    expect(prefsOwner()).toBe("");
+    setUser("u1");
+    expect(prefsOwner()).toBe("dev|u1");
+  });
+
+  it("names the fixed user of a deployment without a login, and nobody for an incomplete answer", () => {
+    useTenantStore.setState({ whoami: { auth_mode: "dev", resolved_user: "local", email: "" } });
+    expect(prefsOwner()).toBe("dev|local");
+    for (const whoami of [{}, { auth_mode: "oauth", resolved_user: "x" }, { auth_mode: "dev" }]) {
+      useTenantStore.setState({ whoami });
+      expect(prefsOwner()).toBe("");
+    }
+  });
+
+  it.each([
+    ["with a login", { user: "u1" }],
+    ["without one", { auth_mode: "dev", resolved_user: "local" }],
+  ])("tells once when a later whoami answers (%s)", async (_, who) => {
+    const known = vi.fn();
+    const stop = onPrefsOwnerKnown(known);
+    fetchMock.mockReset().mockRejectedValue(new Error("down"));
+    advance(60_000);
+    await useTenantStore.getState().refreshWhoami();
+    expect(known).not.toHaveBeenCalled();
+    fetchMock.mockImplementation((...args: unknown[]) =>
+      Promise.resolve(jsonRes(String(args[0]).includes("whoami") ? who : { tenants: [{ slug: "dev" }] })));
+    for (let i = 0; i < 2; i++) {
+      advance(60_000);
+      await useTenantStore.getState().refreshWhoami();
+    }
+    expect(known).toHaveBeenCalledTimes(1);
+    stop();
+  });
+});
+
 describe("tenant store boot hint", () => {
   const boot = async (search: string, slugs: string[], persisted: string) => {
     vi.stubGlobal("location", { search, pathname: "/" });
@@ -134,6 +185,12 @@ describe("tenant store boot hint", () => {
     await useTenantStore.getState().init();
     return useTenantStore.getState().tenant;
   };
+
+  it("does not move the member for a link to another tenant's settings", async () => {
+    expect(await boot("?settings=tenant.mcp.servers&tenant=sales", ["dev", "sales"], "dev")).toBe("dev");
+    expect(getTenant()).toBe("dev");
+    expect(await boot("?settings=display.theme&tenant=sales", ["dev", "sales"], "dev")).toBe("sales");
+  });
 
   it("prefers the hinted tenant over the persisted selection", async () => {
     expect(await boot("?tenant=sales", ["dev", "sales"], "dev")).toBe("sales");
@@ -265,5 +322,66 @@ describe("tenant store not_provisioned", () => {
     await new Promise((r) => setTimeout(r, 900)); // wait for the 700ms-backoff retry
     expect(useTenantStore.getState().superAdmin).toBe(true);
     expect(calls).toBeGreaterThan(1);
+  });
+});
+
+describe("tenant store init with storage writes refused", () => {
+  it.each([
+    ["one membership", [{ slug: "a" }]],
+    ["several memberships", [{ slug: "a" }, { slug: "b" }]],
+  ])("still resolves and names the tenant with %s", async (_name, tenants) => {
+    fetchMock.mockReset();
+    fetchMock.mockImplementation((...args: unknown[]) =>
+      Promise.resolve(String(args[0]).includes("whoami") ? jsonRes({ user: "u1" }) : jsonRes({ tenants })),
+    );
+    setTenant("");
+    useTenantStore.setState({ resolved: false, tenant: "" });
+    const refused = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      await useTenantStore.getState().init();
+      expect(refused).toHaveBeenCalled();
+      expect(useTenantStore.getState()).toMatchObject({ resolved: true, tenant: "a" });
+    } finally {
+      refused.mockRestore();
+    }
+  });
+});
+
+describe("useScopeSwitches", () => {
+  const counted = async (act: () => unknown) => {
+    const before = useScopeSwitches.getState().n;
+    await act();
+    return useScopeSwitches.getState().n - before;
+  };
+  const known = { tenant: "a", resolved: true, whoami: { email: "m@example.com" } };
+
+  it.each([
+    ["a tenant switch", known, { tenant: "b" }, 1],
+    ["an account switch", known, { whoami: { email: "other@example.com" } }, 1],
+    ["a switch out of the unnamed tenant", { ...known, tenant: "" }, { tenant: "b" }, 1],
+    ["the same account read again", known, { whoami: { email: "m@example.com" } }, 0],
+    ["an account that becomes known", { ...known, whoami: null }, { whoami: { email: "m@example.com" } }, 0],
+    ["a tenant that becomes known at boot", { ...known, tenant: "", resolved: false }, { tenant: "a" }, 0],
+  ])("%s", async (_name, from, to, want) => {
+    useTenantStore.setState(from as never);
+    expect(await counted(() => useTenantStore.setState(to as never))).toBe(want);
+  });
+
+  it("counts a selection whose storage write is refused, with the store and the requests in step", async () => {
+    setTenant("a");
+    useTenantStore.setState(known as never);
+    const refused = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      expect(await counted(() => useTenantStore.getState().select("b"))).toBe(1);
+      expect(refused).toHaveBeenCalled();
+      expect(useTenantStore.getState().tenant).toBe("b");
+      expect(getTenant()).toBe("b");
+    } finally {
+      refused.mockRestore();
+    }
   });
 });

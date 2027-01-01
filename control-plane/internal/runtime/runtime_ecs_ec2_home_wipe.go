@@ -12,7 +12,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"slices"
 	"strings"
 	"time"
 
@@ -157,10 +156,14 @@ func (e *ecsEC2Runtime) wipeMountedHome(ctx context.Context, p ec2Placement) err
 	}
 	// Stop only set the desired count to 0; the old task may still be draining, and it
 	// holds the home as its bind mount.
-	if err := e.waitTasksGone(ctx); err != nil {
+	if err := e.waitTasksGone(ctx, p.instanceID); err != nil {
 		return fmt.Errorf("wait for the old task: %w", err)
 	}
-	if err := e.runOnSlot(ctx, p.instanceID, cmd); err != nil {
+	// The wait can outlast a Stop and a newer Start, whose task this would delete under.
+	if e.superseded(ctx, p) {
+		return errStartSuperseded
+	}
+	if err := e.runOnSlot(ctx, p.instanceID, guardedWipeCommand(e.homeMountPoint(), slotProc, cmd)); err != nil {
 		return err
 	}
 	// Every mark this wipe covered: a Clean home removes ~/repos too, so a Recreate
@@ -188,8 +191,8 @@ func (e *ecsEC2Runtime) wipeMountedHome(ctx context.Context, p ec2Placement) err
 // stayed. A home directory that does not exist yet is a home no task has booted, so there
 // is nothing to remove.
 //
-// Clean home keeps homeKeep by name at the top level, whatever each entry is. Normally
-// they are links into EFS, but a keep file a tool replaced since the last boot is a plain
+// Clean home keeps the keep list by name, whatever each entry is. Normally the homeKeep
+// entries are links into EFS, but a keep file a tool replaced since the last boot is a plain
 // file here until the entrypoint moves it back, and it has to survive too.
 func homeWipeCommand(mountPoint string, what HomeWipe) (string, error) {
 	home := mountPoint + "/dev"
@@ -198,17 +201,7 @@ func homeWipeCommand(mountPoint string, what HomeWipe) (string, error) {
 	case HomeWipeRepos:
 		remove = "rm -rf --one-file-system -- " + shellQuote(home+"/repos")
 	case HomeWipeClean:
-		keep := make([]string, 0, len(homeKeep))
-		for name := range homeKeep {
-			keep = append(keep, name)
-		}
-		slices.Sort(keep)
-		var not []string
-		for _, name := range keep {
-			not = append(not, "! -name "+shellQuote(name))
-		}
-		remove = fmt.Sprintf("find %s -mindepth 1 -maxdepth 1 %s -exec rm -rf --one-file-system -- {} +",
-			shellQuote(home), strings.Join(not, " "))
+		remove = homeCleanShell(home)
 	default:
 		return "", fmt.Errorf("unknown home wipe %q", what)
 	}

@@ -138,6 +138,12 @@ var (
 // and must not be held by the caller (a second read on one path can deadlock behind a waiting
 // retire); the caller holds the lifecycle gate, which comes first in the lock order.
 func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (agents.ThreadHandle, error) {
+	return resumeManagedJudged(d, m, input, deliberate, false)
+}
+
+// resumeManagedJudged is resumeManagedAs for input that may not be a person's: judged lets the
+// member's session limit refuse the start (claimSessionPlace).
+func resumeManagedJudged(d agents.Driver, m session.Meta, input, deliberate, judged bool) (agents.ThreadHandle, error) {
 	g := retireGate(m.Name)
 	g.RLock()
 	defer g.RUnlock()
@@ -178,15 +184,52 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	}
 	// Reserved even for a runtime that looked alive above: it can die before Resume, which then
 	// starts it again (reserveLaunch).
-	release, ref := reserveLaunch(m, &m)
+	reserve := func(m session.Meta) (func(), *SpawnRefusal) { return reserveFolder(m, &m, nil, toReopen) }
+	if !alive {
+		reserve = func(m session.Meta) (func(), *SpawnRefusal) { return reserveLaunch(m, &m) }
+	}
+	release, ref := reserve(m)
 	if ref != nil {
 		return nil, &StartRefusalError{ref}
 	}
 	defer release()
+	if alive {
+		// Read as running above, but it can have stopped since, and Resume would start it again.
+		if ref := pauseRefusal(m); ref != nil {
+			if lh, ok := d.(agents.LiveHandles); ok {
+				if h, ok := lh.LiveHandle(m); ok && h != nil {
+					return h, nil
+				}
+			}
+			return nil, &StartRefusalError{ref}
+		}
+	}
+	// The member's session limit. A runtime read as running can die before Resume, which then starts
+	// it: its place is held first and the runtime looked at again, so that no other launch takes the
+	// place in between. One already gone is a start like any other.
+	var place *quotaClaim
+	running := false
+	if alive {
+		place, _ = claimSessionPlace(m.Kind, m.Name, false)
+		running = managedAlive(m)
+	}
+	if !running {
+		place.release()
+		var ref *SpawnRefusal
+		if place, ref = claimSessionPlace(m.Kind, m.Name, judged); ref != nil {
+			return nil, &StartRefusalError{ref}
+		}
+		alive = false
+	}
+	defer place.release()
+	if err := forgetFinishedStop(m.Name, !alive); err != nil {
+		return nil, err
+	}
 	h, err := d.Resume(m)
 	if err != nil {
 		return nil, err
 	}
+	stopIfPaused(m)
 	if !alive {
 		recordProcessStarted(m) // an input to a live runtime starts nothing, and records nothing
 	}
@@ -243,7 +286,7 @@ func liveManagedHandle(d agents.Driver, m session.Meta) (agents.ThreadHandle, er
 // mark records when m's link has been re-pointed since; held through the send, the reservation
 // keeps a delete from marking the folder in the middle of it.
 func reserveLiveInput(m session.Meta) (release func(), err error) {
-	release, ref := reserveLaunch(m, &m)
+	release, ref := reserveInput(m)
 	if ref != nil {
 		return nil, &StartRefusalError{ref}
 	}

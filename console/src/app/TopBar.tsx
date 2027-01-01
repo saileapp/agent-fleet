@@ -111,6 +111,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
   useDismiss(apprRef, apprOpen, () => setApprOpen(false));
 
   const openSettings = useSettingsUI((st) => st.openSettings);
+  const openReports = useSettingsUI((st) => st.openReports);
   const openAdmin = useSettingsUI((st) => st.openAdmin);
   const openTenantSettings = useSettingsUI((st) => st.openTenantSettings);
   // Which deployment this is (lib/brand.ts) — the chip beside the wordmark.
@@ -153,6 +154,8 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
   // copy-link work.
   const userGuide = guideLinkProps("README");
   const run = (fn: () => void) => {
+    // The item goes with the menu. A dialog it opens gives the focus back to what had it.
+    acctRef.current?.querySelector<HTMLElement>(".acct-btn")?.focus();
     setMenuOpen(false);
     fn();
   };
@@ -174,7 +177,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
         <div className={"brand" + (brand.label ? " brand-stacked" : "")}>
           {/* The deployment label, in the same colour as this deployment's favicon — the
               in-app half of "which environment is this". From the store, not the module
-              constants, so it follows a change made in the Admin modal without a reload. */}
+              constants, so it follows a change made under Settings, Deployment, Appearance without a reload. */}
           {brand.label && (
             <span
               className="brand-env"
@@ -185,7 +188,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
             </span>
           )}
           <span className="brand-name">
-            Agent Fleet <span className="brand-sub">Console</span>
+            Agent Fleet<span className="brand-sub"> Console</span>
           </span>
         </div>
       </div>
@@ -406,13 +409,16 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                 <Button className="acct-item" role="menuitem" onClick={() => run(() => openSettings())}>
                   <Icon name="gear" /> {tr("topbar.settings")}
                 </Button>
+                <Button className="acct-item" role="menuitem" onClick={() => run(openReports)}>
+                  <Icon name="graph" /> {tr("topbar.reports")}
+                </Button>
                 {/* Tenant settings are the surface for tenants you administer, so membership
                     normally decides the entry point — but super_admin gets it too. The server
                     has always let super_admin through as an admin of any tenant
                     (`tenantAdminFor`), so hiding the item hid only the door, and that door was
                     the sole way into surfaces that exist nowhere else (source-address
                     restriction, docs/log/66) for a super_admin with no membership. With more
-                    than one tenant the modal shows its own picker (TenantDialog). */}
+                    than one tenant the screen shows its own picker (useTenantPages). */}
                 {(superAdmin || tenants?.some((t) => t.role === "tenant_admin")) && (
                   <Button className="acct-item" role="menuitem" onClick={() => run(() => openTenantSettings())}>
                     <Icon name="organization" /> {tr("topbar.tenant_settings")}
@@ -484,7 +490,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                     but a rollback can move just one of them. The digest rides along because
                     `:dev` is mutable. Nothing here is compared against anything: backend
                     drift is the WS-bar "restart required" badge's job, and a second opinion
-                    here would be the version-comparison trap workspace_stale.go warns about. */}
+                    here would be the version-comparison trap internal/runtime/stale.go warns about. */}
                 {showServerVersion && (
                   <div className="acct-build">
                     <Icon name="rocket" /> {tr("topbar.server_version", { v: deployment!.version })}

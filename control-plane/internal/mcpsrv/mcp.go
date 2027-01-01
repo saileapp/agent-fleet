@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
@@ -80,7 +81,7 @@ func (a API) WithOAuth(resource, metadataURL string) API {
 	return a
 }
 
-// oauthAccessPrefix marks an OAuth access token (control-plane/mcp_oauth_token.go).
+// oauthAccessPrefix marks an OAuth access token (internal/mcpoauth/token.go).
 const oauthAccessPrefix = "afmcp_at_"
 
 // oauthIdle is how far a use of a token pushes its grant's idle deadline (ADR 0118 decision 5).
@@ -104,7 +105,7 @@ func (a API) challenge(presented bool) string {
 // control-plane/mcp_wiring.go.
 //
 // It refuses to build on a stale scope copy. scopeRead / scopeWrite below are the
-// VALUES of pat.go's ladder written out a second time, and nothing but this check ties
+// VALUES of patscope's ladder written out a second time, and nothing but this check ties
 // the two together: rename a tier over there and ScopeRank returns 0 for the copy, which
 // makes toolsFor's `rank(prin.scope) >= rank(t.minScope)` true for every read tool
 // regardless of the caller's scope. That is not a display bug — mcpToolCall picks the
@@ -113,13 +114,13 @@ func (a API) challenge(presented bool) string {
 func New(cp CP) API {
 	if cp.ScopeRank(scopeRead) == 0 || cp.ScopeRank(scopeWrite) <= cp.ScopeRank(scopeRead) {
 		panic("mcpsrv: the CP's scope ladder does not rank " + scopeRead + " below " + scopeWrite +
-			" — pat.go's scope names changed and this package's copy did not follow")
+			" — patscope's scope names changed and this package's copy did not follow")
 	}
 	return API{cp: cp}
 }
 
 // The two scope tiers the tool table declares as a minimum. They are the PAT wire
-// values (pat.go), kept as literals here because the tool table has to name them;
+// values (internal/patscope), kept as literals here because the tool table has to name them;
 // the ORDER between them — the thing a new tier could change — is not duplicated,
 // it comes from the CP through ScopeRank. New (above) is what keeps the values honest.
 const (
@@ -394,7 +395,8 @@ func (a API) dispatchMCP(ctx context.Context, prin *mcpPrincipal, req rpcRequest
 // (sessions, shared agent memory, admin) so a model knows what to reach for.
 const mcpInstructions = "Agent Fleet operations MCP. It lets you observe and steer your own sessions, " +
 	"read the memory shared by every agent kind (memory_projects, memory_index, memory_search, memory_read), " +
-	"and, for administrators, manage workspaces."
+	"and, for administrators, manage workspaces. " +
+	"When a session has a consoleUrl, use it to link the session's display name in your reply."
 
 // mcpMemoryInstructions is mcpInstructions for the memory-only endpoint.
 const mcpMemoryInstructions = "Agent Fleet memory MCP. It serves only the memory shared by every agent kind " +
@@ -495,11 +497,21 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 	return []mcpTool{
 		{
 			name: "list_my_sessions", minScope: scopeRead,
-			desc:   "List the coding-agent sessions in your Workspace (every kind but the raw shell/ssm terminals). Each has a human-readable `display` name and an opaque `name` slug: refer to sessions by `display` when talking to the user (the slug means nothing to them); pass `name` to the other session tools.",
+			desc:   "List the coding-agent sessions in your Workspace (every kind but the raw shell/ssm terminals). Each has a human-readable `display` name and an opaque `name` slug: refer to sessions by `display` when talking to the user (the slug means nothing to them). Link `display` to `consoleUrl` when present and pass `name` to the other session tools.",
 			schema: map[string]any{"type": "object", "properties": map[string]any{}},
 			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
 				return a.cp.AgentText(ctx, res.RT, "GET", "/sessions", nil)
 			},
+		},
+		{
+			name: "list_archived_sessions", minScope: scopeRead,
+			desc: "List archived sessions newest first. Pass nextCursor back as cursor until nextCursor is absent. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
+			schema: map[string]any{"type": "object", "properties": map[string]any{
+				"query":  map[string]any{"type": "string", "maxLength": 256, "description": "Case-insensitive substring of name, display title, repository or branch. Omit when continuing the same search."},
+				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": "Maximum sessions per page (default 20, maximum 50)."},
+				"cursor": map[string]any{"type": "string", "description": "Opaque nextCursor from the previous page. Omit for a new search."},
+			}},
+			run: listArchivedSessions,
 		},
 		{
 			name: "get_session_status", minScope: scopeRead,
@@ -589,7 +601,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 			desc:   "Resume a stopped session (relaunches it from its saved state; the conversation history is kept; a live session is left as-is). Drive it afterwards with send_to_session.",
 			schema: nameArg,
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
-				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(argStr(args, "name"))+"/start", nil)
+				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(argStr(args, "name"))+"/start?by_tool=1", nil)
 			},
 		},
 		{
@@ -602,10 +614,22 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 		},
 		{
 			name: "archive_session", minScope: scopeWrite,
-			desc:   "Archive a finished session, hiding it from the active list (its conversation is kept; restorable from the Console — reversible). Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
+			desc:   "Archive a finished session to hide it from the active list and keep its conversation. Use restore_session to bring it back. Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
 			schema: nameArg,
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
 				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(argStr(args, "name"))+"/archive", nil)
+			},
+		},
+		{
+			name: "restore_session", minScope: scopeWrite,
+			desc:   "Return an archived session to your Workspace’s session list without starting it. Pass the `name` from list_archived_sessions. Use resume_session separately to start it.",
+			schema: nameArg,
+			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
+				name := argStr(args, "name")
+				if strings.TrimSpace(name) == "" || name == "." || name == ".." {
+					return "", errors.New("a session name from list_archived_sessions is required")
+				}
+				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(name)+"/restore", nil)
 			},
 		},
 		{
@@ -697,24 +721,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 			desc:   agentUsageDesc(hidden),
 			schema: map[string]any{"type": "object", "properties": map[string]any{}},
 			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
-				// agy usage sits under the connections path with a distinct shape; it
-				// self-reports authed=false when signed out and never 500s, so merging
-				// its raw blob under an "agy" key is safe. A kind the tenant hides is neither
-				// asked nor answered for (D10a).
-				out := map[string]any{}
-				for _, u := range []struct{ kind, path string }{
-					{"claude", "/claude/usage"}, {"codex", "/codex/usage"}, {"agy", "/connections/agy/usage"},
-				} {
-					if hidden[u.kind] {
-						continue
-					}
-					body, err := a.cp.AgentText(ctx, res.RT, "GET", u.path, nil)
-					if err != nil {
-						return "", err
-					}
-					out[u.kind] = json.RawMessage(body)
-				}
-				return jsonText(out)
+				return a.agentUsageText(ctx, res, hidden)
 			},
 		},
 		{
@@ -742,7 +749,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 		},
 		{
 			name: "create_session", minScope: scopeWrite,
-			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; " + spaced(managedKindsSentence(hidden)) + "If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
+			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; " + spaced(managedKindsSentence(hidden)) + "If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session. Link to `consoleUrl` when present and use `name` for get_session_status / get_session_output.",
 			schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1094,6 +1101,9 @@ func (a API) mcpToolCall(ctx context.Context, prin *mcpPrincipal, req rpcRequest
 			return rpcOK(req.ID, toolError(aerr.Message))
 		}
 		text, err = tool.run(ctx, a, res, p.Args)
+		if err == nil {
+			text = a.withSessionLinks(ctx, res.MV.TenantSlug, tool.name, p.Args, text)
+		}
 	}
 	if err != nil {
 		return rpcOK(req.ID, toolError(err.Error()))
@@ -1349,6 +1359,57 @@ func argMemoRef(a map[string]any) (*MemoRef, error) {
 		}
 	}
 	return out, nil
+}
+
+// usageUnread stands in for a CLI whose usage could not be read. authed is left out on
+// purpose: a failed read says nothing about sign-in.
+type usageUnread struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+}
+
+// agentUsageText merges the Agent's per-CLI usage answers, the CP twin of the Agent's own
+// get_agent_usage: a failed read costs only its own entry, the reads run side by side, and the
+// tool fails only when every one does (the Workspace is unreachable). A kind the tenant hides
+// is neither asked nor answered for (D10a).
+func (a API) agentUsageText(ctx context.Context, res *Resolved, hidden hiddenKinds) (string, error) {
+	type source struct{ kind, path string }
+	var asked []source
+	for _, u := range []source{
+		// agy usage sits under the connections path with a distinct shape.
+		{"claude", "/claude/usage"}, {"codex", "/codex/usage"}, {"agy", "/connections/agy/usage"},
+	} {
+		if !hidden[u.kind] {
+			asked = append(asked, u)
+		}
+	}
+	bodies := make([]string, len(asked))
+	errs := make([]error, len(asked))
+	var wg sync.WaitGroup
+	for i, u := range asked {
+		wg.Go(func() {
+			bodies[i], errs[i] = a.cp.AgentText(ctx, res.RT, "GET", u.path, nil)
+			// AgentText drops the body's read error, so a cut answer arrives as a success.
+			if errs[i] == nil && !json.Valid([]byte(bodies[i])) {
+				errs[i] = errors.New("incomplete answer from " + u.path)
+			}
+		})
+	}
+	wg.Wait()
+	out := map[string]any{}
+	failed := 0
+	for i, u := range asked {
+		if errs[i] != nil {
+			failed++
+			out[u.kind] = usageUnread{Error: errs[i].Error()}
+			continue
+		}
+		out[u.kind] = json.RawMessage(bodies[i])
+	}
+	if failed > 0 && failed == len(asked) {
+		return "", errs[0]
+	}
+	return jsonText(out)
 }
 
 func jsonText(v any) (string, error) {

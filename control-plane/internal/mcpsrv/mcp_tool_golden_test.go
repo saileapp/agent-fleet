@@ -13,10 +13,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -32,11 +34,20 @@ var goldenScopes = []string{"read", "write", "admin:dangerous"}
 type goldenCP struct {
 	*memCP
 	log *[]string
+	mu  *sync.Mutex // some tools ask the Agent side by side
 }
 
 func (c goldenCP) record(op string, args ...any) {
 	b, _ := json.Marshal(args)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	*c.log = append(*c.log, op+" "+string(b))
+}
+
+func (c goldenCP) AgentTextWhole(_ context.Context, _ runtime.Runtime, method, path string, body []byte) (string, bool, error) {
+	c.record("AGENT", method, path, string(body))
+	u, _ := url.Parse(path)
+	return `{"sessions":[],"limit":` + u.Query().Get("limit") + `}`, true, nil
 }
 
 func (c goldenCP) AgentText(_ context.Context, _ runtime.Runtime, method, path string, body []byte) (string, error) {
@@ -206,7 +217,7 @@ func goldenArgValue(prop map[string]any) any {
 func TestToolCallGolden(t *testing.T) {
 	ctx := context.Background()
 	var log []string
-	cp := goldenCP{newMemCP(t, memStore(t), "running"), &log}
+	cp := goldenCP{newMemCP(t, memStore(t), "running"), &log, &sync.Mutex{}}
 	if err := cp.Store().SetTenantExternalMemory(ctx, cp.tenantID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -260,6 +271,9 @@ func TestToolCallGolden(t *testing.T) {
 				resp := New(cp).mcpToolCall(withMCPCall(ctx, mcpCallInfo{patID: "pat1", principalName: "Claude", impl: "golden"}), &p, rpcRequest{ID: json.RawMessage(`1`), Params: raw})
 				// Trimmed: an argument-less set would leave trailing whitespace git diff --check flags.
 				fmt.Fprintf(&out, "%s\n", strings.TrimRight(fmt.Sprintf("## %s %s %s %s", scope, tool.name, set[0], set[1]), " "))
+				if tool.name == "get_agent_usage" {
+					sort.Strings(log) // read side by side, so they arrive in any order
+				}
 				for _, l := range log {
 					fmt.Fprintf(&out, "-> %s\n", l)
 				}

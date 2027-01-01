@@ -63,11 +63,11 @@ The muse picker receives a list from the running session over its protocol. It i
 
 ⁹ lcpp (the Agent Fleet llama.cpp harness) and muse (Meta's Muse Code) are Managed only. lcpp runs in the Agent process and has no vendor CLI for a pane. Muse Code has a CLI, and Agent Fleet uses its session protocol to access more information than a terminal pane provides. Pi uses Managed execution. Its Gemini API, OpenAI API, and ChatGPT Subscription routes are available when the tenant policy and member settings allow them. Approve each Pi tool call in the Console, including file edits and shell commands. MCP servers, including Agent Fleet's own, are not available in Pi sessions ([Connect Pi](../user/agents/pi.md)). If the execution method is omitted, these kinds default to Managed.
 
-¹⁰ The lcpp harness applies the fleet, user, and project instruction layers to the system prompt for each turn. The lcpp entry under **Settings** → **Agent instructions** controls the user layer. It applies at the next turn, including in running sessions.
+¹⁰ The lcpp harness applies the fleet, user, and working-directory instruction layers to the system prompt for each turn. The lcpp entry under **Settings** → **Agent instructions** controls the user layer. It applies at the next turn, including in running sessions.
 
 ## Sign-in methods
 
-Open the agent's card under **Settings** → **Connections** → **Model credentials**.
+Open the agent's page under **Settings** → **Agents**.
 
 | Kind | Sign-in method |
 |---|---|
@@ -78,10 +78,10 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | cursor | Open the authorization link and approve it in the browser using a Cursor account. No code is required. API keys are unsupported. |
 | grok | Approve the Grok Build sign-in in your browser with your Cursor account. Grok Build keeps its own login. See [Connect Grok Build](../user/agents/grok.md). |
 | kiro | Open the link with the confirmation code and approve the device flow with Builder ID, Google, GitHub, or another supported account. API keys are unsupported. If the workspace image excludes the CLI, use **Install Kiro** under **Settings** → **Agents** to install it on demand. |
-| agy | Sign in from its card under **Model credentials**. |
+| agy | Sign in on its page. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
 | muse | See [Muse Code installation and authentication](#muse-code-installation-and-authentication). |
-| pi | Open **Settings → Connections → Model credentials**. For **Gemini API** or **OpenAI API**, save the provider key and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the **Pi · ChatGPT** card and choose a model from the signed-in account's list. |
+| pi | For **Gemini API** or **OpenAI API**, save the key on its page under **Shared keys and providers** and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the agent's page and choose a model from the signed-in account's list. |
 | shell | No sign-in is required. |
 | ssm | Uses the workspace's AWS SSM connection. |
 
@@ -95,11 +95,11 @@ Provider API keys are stored as environment variables. Presets fill in the varia
 
 The deployment's engine requires no sign-in. Turning off **Use llama.cpp** under **Settings** → **Agents** removes it from the launch menus and prevents launch from any entry point.
 
-To use a llama-server on your own network, enter its URL and optional API key under **Your own connection** in **Model credentials** and select **Check connection**.
+To use a llama-server on your own network, enter its URL and optional API key under **Your own connection** on the **llama.cpp** page and select **Check connection**.
 
 ### Muse Code installation and authentication
 
-Select **Install Muse Code** once under **Settings** → **Agents**. It installs about 299 MB into the home directory. Then select **Sign in with your Meta account** or **Use an API key** under **Model credentials**.
+Select **Install Muse Code** once under **Settings** → **Agents** → **Muse Code**. It installs about 299 MB into the home directory. Then select **Sign in with your Meta account** or **Use an API key** on the same page.
 
 Meta account sign-in uses the subscription route and requires browser approval, with no code to paste. API keys are billed by usage. Saving a key removes a stored account sign-in.
 
@@ -156,10 +156,17 @@ See [stopping a turn with queued messages](../user/sessions/queue.md#stop-a-turn
   first step before it stops.
 - **Cancelling a question** stops the turn on codex only. The other kinds answer the question as
   declined and leave the queue alone.
+- **A codex question can outlast its turn.** Newer models ask without holding the turn: they sleep,
+  work on, or end the turn while the question waits. The session shows **Question** until you
+  answer, and the answer wakes the sleeping turn or starts the next one. Sending a message instead
+  withdraws the question, and so does **Stop**. Older models hold the turn until you answer or
+  cancel, and take no message meanwhile.
 
 ### Terminal (CLI)
 
 **Stop** sends the CLI interrupt key. Most CLIs receive Esc. opencode receives Esc twice, and cursor, grok, and copilot receive Ctrl+C during an active turn. For these three agents, **Stop** reports that no turn is running when the session is idle.
+
+A codex question can outlast its turn here too. The session shows **Question** while the turn runs on and after it ends, the question is in the conversation, and the next message you send is the answer. **Stop** during the turn withdraws the question. Messages you hold in the chat's queue and messages from another session wait until you have answered. Scheduled runs and messages sent over MCP are refused until then, because the CLI would take them as your answer.
 
 The following results were measured once per CLI with a prompt entered during a turn. Behavior may change with CLI updates.
 
@@ -242,7 +249,7 @@ Claude supports explicit model routes in Terminal (CLI) execution. Sessions with
 
 | Route | Authentication and billing |
 |---|---|
-| `anthropic-api` | Uses the key saved under **Settings** → **Connections** → **Model credentials** → **Anthropic API key** and bills by usage. |
+| `anthropic-api` | Uses the key saved under **Settings** → **Agents** → **Anthropic API key** and bills by usage. |
 | `anthropic-subscription` | Uses the claude.ai sign-in in the workspace. |
 | Amazon Bedrock | Uses an AWS profile with **Model route** enabled and records Amazon Bedrock usage as metered. |
 
@@ -258,7 +265,7 @@ Agent Fleet stops the session when it detects settings it cannot pin. These incl
 
 ### Amazon Bedrock
 
-This route is available when at least one profile under **Settings** → **AWS profiles/SSM** has **Model route** enabled. The operator does not need to enable a separate setting. See [Amazon Bedrock route](bedrock-route.md).
+This route is available when at least one profile under **Settings** → **AWS profiles** has **Model route** enabled. The operator does not need to enable a separate setting. See [Amazon Bedrock route](bedrock-route.md).
 
 1. Select **Amazon Bedrock** under **Model route** and choose a profile. If you leave the region blank, the profile supplies it.
 2. Enter the required **Bedrock model ID** using the Bedrock format for a model ID or system inference profile ID, such as `anthropic.…` or `us.anthropic.…`. Names such as `opus` or `claude-…`, and ARNs, are invalid.
@@ -296,7 +303,7 @@ The switch is one-way. To use the original route again, start a new session or m
 
 ## opencode Amazon Bedrock route
 
-As with Claude, this route uses a profile in **Settings** → **AWS profiles/SSM** with **Model route** enabled. No separate operator setting is required. The workspace route gateway must be running. The opencode off setting under **Model credentials** governs opencode.ai and stored keys. The Amazon Bedrock route remains available.
+As with Claude, this route uses a profile in **Settings** → **AWS profiles** with **Model route** enabled. No separate operator setting is required. The workspace route gateway must be running. The opencode off setting under **Settings** → **Agents** → **OpenCode** governs opencode.ai and stored keys. The Amazon Bedrock route remains available.
 
 ### Launch and model selection
 
@@ -386,7 +393,7 @@ Muse Code sessions in a workspace share a per-user store. In testing, one sessio
 > [!WARNING]
 > Agents can run commands, edit files, and push changes. Scheduled runs are unattended, and modes that skip permission prompts do not request approval for each action. `shell` and `ssm` execute the input verbatim. Maintain backups, use least-privilege credentials, and use approval controls.
 
-¹¹ The launch menu and assistant agent picker require Muse Code installation and sign-in before they list muse. Muse Code is proprietary and excluded from the workspace image. Install it on demand from its card under **Settings** → **Agents**, which adds about 299 MB to the home directory. An unauthenticated session accepts input and fails each turn.
+¹¹ The launch menu and assistant agent picker require Muse Code installation and sign-in before they list muse. Muse Code is proprietary and excluded from the workspace image. Install it on demand from its page under **Settings** → **Agents**, which adds about 299 MB to the home directory. An unauthenticated session accepts input and fails each turn.
 
 The muse assistant uses one headless run per turn and retains the conversation across turns. Agent Fleet disables shell, file-writing, and web tools in these runs. In two tests with a prompt to write a file, the assistant made no tool calls and wrote no file.
 

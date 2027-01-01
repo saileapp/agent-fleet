@@ -4,6 +4,7 @@ import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { getTts, putTtsDict, putTtsMode, type TtsStatus } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { setTenantDict } from "../../chat/ttsDict.ts";
 import { useReadGuard } from "../../../lib/readGuard.ts";
@@ -20,6 +21,7 @@ export function TtsAdminView() {
   const [dict, setDict] = useState<string | null>(null);
   const [savedDict, setSavedDict] = useState("");
   const [dictBusy, setDictBusy] = useState(false);
+  useReportDirty(dict !== null && dict !== savedDict);
 
   // The poll's period no longer restarts with every answer, so a read can still be in flight when
   // a mode change or a dictionary save answers: those claim their lanes ("data" for the status,
@@ -132,7 +134,7 @@ export function TtsAdminView() {
       <section className="admin-panel">
         <div className="usage-toolbar">
           <span>{tr("admin.tts_engine_label")}</span>
-          <span className="seg sm">
+          <span className="seg sm" data-settings-item="deployment.tts.engine">
             <button
               type="button"
               className={"seg-btn" + (mode === "off" ? " seg-btn--active" : "")}
@@ -184,7 +186,7 @@ export function TtsAdminView() {
         {err && <p className="form-err">{err}</p>}
         <p className="muted">{tr("admin.tts_disable_note")}</p>
       </section>
-      <section className="admin-panel">
+      <section className="admin-panel" data-settings-item="deployment.tts.dictionary">
         <div className="usage-toolbar">
           <span>{tr("admin.tts_dict_title")}</span>
           <button

@@ -18,6 +18,7 @@ import { getTenantNetwork, putTenantNetwork } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export interface NetworkView {
   allowed_cidrs?: string;
@@ -49,6 +50,7 @@ export function TenantNetworkView({ slug }: { slug: string }) {
   useEffect(() => {
     load();
   }, [load]);
+  useReportDirty(!!view && cidrs.trim() !== (view.allowed_cidrs || ""));
 
   const save = async () => {
     setBusy(true);
@@ -61,7 +63,9 @@ export function TenantNetworkView({ slug }: { slug: string }) {
         return;
       }
       // Write back the normalised result (192.0.2.7/24 is stored as 192.0.2.0/24).
-      setCidrs((isOk(res) && res.allowed_cidrs) || "");
+      const stored = (isOk(res) && res.allowed_cidrs) || "";
+      setCidrs(stored);
+      setView((v) => v && { ...v, allowed_cidrs: stored });
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
       load();
@@ -81,7 +85,7 @@ export function TenantNetworkView({ slug }: { slug: string }) {
           <span className="af-note">{on ? tr("tenant.net_on") : tr("tenant.net_off")}</span>
         </h4>
         <div className="admin-fgrid">
-          <label className="admin-fld wide">
+          <label className="admin-fld wide" data-settings-item="tenant.network.addresses">
             <span className="af-cap">{tr("tenant.net_allowed")}</span>
             <input {...NO_AUTOFILL}
               type="text"

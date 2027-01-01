@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // A bounded connection is unconditional presence before its instant and none from it on, while
@@ -59,7 +60,7 @@ func TestConnRegistryBoundedConnection(t *testing.T) {
 // that last_seen_at, which feeds the ordinary idle clock, does not answer for it.
 func remotelyHeld(t *testing.T, st store.Store, wsID string, now time.Time) bool {
 	t.Helper()
-	held, err := st.WorkspaceHasRecentActivity(context.Background(), wsID, leaseTS(now.Add(24*time.Hour)), leaseTS(now))
+	held, err := st.WorkspaceHasRecentActivity(context.Background(), wsID, wslease.TS(now.Add(24*time.Hour)), wslease.TS(now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,7 @@ func TestReaperStopsPastTheBoundOfAStuckRegistration(t *testing.T) {
 			st, ws, serving := reaperLifecycleFixture(t)
 			entered, unblock := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
-			serving.store = relayStore{Store: st, onActivity: func(context.Context) {
+			serving.store = activityStore{Store: st, onActivity: func(context.Context) {
 				if calls.Add(1) == 1 {
 					close(entered)
 					<-unblock
@@ -144,7 +145,7 @@ func TestPresenceBoundOutlivesAStuckHeartbeat(t *testing.T) {
 		st, ws, m := reaperLifecycleFixture(t)
 		unblock := make(chan struct{})
 		var calls atomic.Int32
-		m.store = relayStore{Store: st, onActivity: func(context.Context) {
+		m.store = activityStore{Store: st, onActivity: func(context.Context) {
 			if calls.Add(1) == 3 { // the registration, the heartbeat at 5 s, the one at 10 s
 				<-unblock
 			}
@@ -178,8 +179,8 @@ func TestPresenceBoundOutlivesAStuckHeartbeat(t *testing.T) {
 		if local, remote := held(); local || remote {
 			t.Errorf("after the late release: local=%v remote=%v, want neither held", local, remote)
 		}
-		if got := connectedUntil(t, st, ws.ID); got != leaseTS(notAfter) {
-			t.Errorf("connected_until = %s, want the bound %s", got, leaseTS(notAfter))
+		if got := connectedUntil(t, st, ws.ID); got != wslease.TS(notAfter) {
+			t.Errorf("connected_until = %s, want the bound %s", got, wslease.TS(notAfter))
 		}
 		if n, _, _ := m.conns.snapshot(ws.ID); n != 0 {
 			t.Errorf("%d connections registered after the release", n)
@@ -193,7 +194,7 @@ func TestPresenceBoundEndsTheHeartbeat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st, ws, m := reaperLifecycleFixture(t)
 		var writes atomic.Int32
-		m.store = relayStore{Store: st, activity: &writes}
+		m.store = activityStore{Store: st, activity: &writes}
 		release, err := m.trackWorkspaceConnectionUntil(context.Background(), ws.ID, time.Now().Add(7*time.Second))
 		if err != nil {
 			t.Fatal(err)
@@ -224,7 +225,7 @@ func TestPresenceBoundLeavesOtherActivityAlone(t *testing.T) {
 		if err := m.touchWorkspace(ctx, ws.ID); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := connectedUntil(t, st, ws.ID), leaseTS(time.Now().Add(workspacePresenceTTL)); got != want {
+		if got, want := connectedUntil(t, st, ws.ID), wslease.TS(time.Now().Add(workspacePresenceTTL)); got != want {
 			t.Errorf("a request after the bound: connected_until = %s, want %s", got, want)
 		}
 
@@ -243,4 +244,22 @@ func TestPresenceBoundLeavesOtherActivityAlone(t *testing.T) {
 			t.Error("the bound of one connection ended the hold of another")
 		}
 	})
+}
+
+// activityStore counts the writes of a Workspace's presence, or makes them wait.
+type activityStore struct {
+	store.Store
+	activity *atomic.Int32
+	// onActivity runs before the write and may wait.
+	onActivity func(ctx context.Context)
+}
+
+func (s activityStore) RecordWorkspaceActivity(ctx context.Context, ws, lastSeen, connectedUntil, now string) (bool, error) {
+	if s.activity != nil {
+		s.activity.Add(1)
+	}
+	if s.onActivity != nil {
+		s.onActivity(ctx)
+	}
+	return s.Store.RecordWorkspaceActivity(ctx, ws, lastSeen, connectedUntil, now)
 }

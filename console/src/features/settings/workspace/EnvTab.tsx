@@ -178,7 +178,7 @@ function HostUpdateSection() {
   };
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="env.update">
       <h4 className="ds-title">{tr("env.update_title")}</h4>
       <Row label={tr("env.update_current")}>
         <span className="muted">v{st.current}</span>
@@ -249,7 +249,7 @@ function ToolVersions({ running, cliRelease }: { running: boolean; cliRelease?: 
   };
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="env.tool-versions">
       <h4 className="ds-title">
         {tr("env.tool_versions")}
         {running && (
@@ -263,77 +263,79 @@ function ToolVersions({ running, cliRelease }: { running: boolean; cliRelease?: 
       ) : !tv ? (
         <p className="muted ds-note">{busy ? tr("common.loading") : tr("env.fetch_failed")}</p>
       ) : (
-        <table className="tool-ver">
-          <thead>
-            <tr>
-              <th>{tr("env.th_tool")}</th>
-              <th>{tr("env.th_effective")}</th>
-              <th>{tr("env.th_image")}</th>
-              <th>~/.local</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(tv.tools || []).map((t) => (
-              <tr key={t.name}>
-                <td className="tool-ver-name">
-                  {t.title && t.url ? (
-                    <a className="tool-ver-title" href={t.url} target="_blank" rel="noopener noreferrer">
-                      {t.title}
-                    </a>
-                  ) : (
-                    t.title && <span className="tool-ver-title">{t.title}</span>
-                  )}
-                  {/* The key stays visible beside the product name so a member can match the row to a shell. */}
-                  {t.title && " "}
-                  <code className="tool-ver-cmd">{t.name}</code>
-                </td>
-                <td>
-                  {cell(t.effective)}
-                  {/* What the start-time install said, so a bare "—" is not read as "this kind is
-                      not offered" when the install failed (typically a full home). */}
-                  {t.bootInstall?.status === "failed" && (
-                    <span className="tool-ver-pin is-behind" title={tr("env.boot_failed_title")}>
-                      {tr("env.boot_failed", { reason: tr(bootReasonKey(t.bootInstall.reason)) })}
-                    </span>
-                  )}
-                  {t.bootInstall?.status === "skipped" && t.bootInstall.reason === "no_space" && (
-                    <span className="tool-ver-pin" title={tr("env.boot_skipped_title")}>
-                      {tr("env.boot_skipped")}
-                    </span>
-                  )}
-                  {t.overridden && (
-                    <span className="tool-ver-badge" title={tr("env.override_title")}>
-                      override
-                    </span>
-                  )}
-                  {/* Drift between effective and the pin, shown for both the lean and the
-                      baked variant; pinDrift absorbs version-shape differences such as
-                      cursor's sha-suffixed pin. */}
-                  {pinBadge(t.effective, t.pin)}
-                </td>
-                {/* The pin comes from versions.json, so it can be shown even with nothing
-                    baked: the lean variant (BAKE_AGENT_CLIS=0) bakes no CLI into
-                    /usr/local, leaving baked=null, and this column would otherwise be a
-                    bare "—" with the pin invisible. Baked: the real version (with a badge
-                    when it drifts from the pin). Not baked but pinned: the pin in
-                    parentheses, marking that nothing is on disk. */}
-                <td>
-                  {!t.baked && t.pin ? (
-                    <span className="tool-ver-pin-only" title={tr("env.pin_only_title")}>
-                      {tr("env.pin_paren", { pin: t.pin })}
-                    </span>
-                  ) : (
-                    <>
-                      {cell(t.baked)}
-                      {pinBadge(t.baked, t.pin)}
-                    </>
-                  )}
-                </td>
-                <td>{cell(t.userLocal)}</td>
+        <div className="tool-ver-box">
+          <table className="tool-ver">
+            <thead>
+              <tr>
+                <th>{tr("env.th_tool")}</th>
+                <th>{tr("env.th_effective")}</th>
+                <th>{tr("env.th_image")}</th>
+                <th>~/.local</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(tv.tools || []).map((t) => (
+                <tr key={t.name}>
+                  <td className="tool-ver-name">
+                    {t.title && t.url ? (
+                      <a className="tool-ver-title" href={t.url} target="_blank" rel="noopener noreferrer">
+                        {t.title}
+                      </a>
+                    ) : (
+                      t.title && <span className="tool-ver-title">{t.title}</span>
+                    )}
+                    {/* The key stays visible beside the product name so a member can match the row to a shell. */}
+                    {t.title && " "}
+                    <code className="tool-ver-cmd">{t.name}</code>
+                  </td>
+                  <td>
+                    {cell(t.effective)}
+                    {/* What the start-time install said, so a bare "—" is not read as "this kind is
+                        not offered" when the install failed (typically a full home). */}
+                    {t.bootInstall?.status === "failed" && (
+                      <span className="tool-ver-pin is-behind" title={tr("env.boot_failed_title")}>
+                        {tr("env.boot_failed", { reason: tr(bootReasonKey(t.bootInstall.reason)) })}
+                      </span>
+                    )}
+                    {t.bootInstall?.status === "skipped" && t.bootInstall.reason === "no_space" && (
+                      <span className="tool-ver-pin" title={tr("env.boot_skipped_title")}>
+                        {tr("env.boot_skipped")}
+                      </span>
+                    )}
+                    {t.overridden && (
+                      <span className="tool-ver-badge" title={tr("env.override_title")}>
+                        override
+                      </span>
+                    )}
+                    {/* Drift between effective and the pin, shown for both the lean and the
+                        baked variant; pinDrift absorbs version-shape differences such as
+                        cursor's sha-suffixed pin. */}
+                    {pinBadge(t.effective, t.pin)}
+                  </td>
+                  {/* The pin comes from versions.json, so it can be shown even with nothing
+                      baked: the lean variant (BAKE_AGENT_CLIS=0) bakes no CLI into
+                      /usr/local, leaving baked=null, and this column would otherwise be a
+                      bare "—" with the pin invisible. Baked: the real version (with a badge
+                      when it drifts from the pin). Not baked but pinned: the pin in
+                      parentheses, marking that nothing is on disk. */}
+                  <td>
+                    {!t.baked && t.pin ? (
+                      <span className="tool-ver-pin-only" title={tr("env.pin_only_title")}>
+                        {tr("env.pin_paren", { pin: t.pin })}
+                      </span>
+                    ) : (
+                      <>
+                        {cell(t.baked)}
+                        {pinBadge(t.baked, t.pin)}
+                      </>
+                    )}
+                  </td>
+                  <td>{cell(t.userLocal)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <p className="muted ds-note">{tr("env.tv_note")}</p>
       <WatcherRow cr={cliRelease} />
@@ -397,7 +399,7 @@ function Toolchains({
         {tr("env.tc_note_2")}
       </p>
       {!running && <p className="muted ds-note">{tr("env.tc_ws_stopped")}</p>}
-      <Row label={tr("env.timezone")}>
+      <Row data-settings-item="env.time-zone" label={tr("env.timezone")}>
         <select value={tz} disabled={!running} onChange={(e) => update({ timezone: e.target.value })}>
           {tzList.map((v) => (
             <option key={v} value={v}>
@@ -407,7 +409,7 @@ function Toolchains({
         </select>
       </Row>
       <NodeRow d={d} update={update} running={running} reload={reload} nodeOpts={nodeOpts} />
-      <Row label="Go (GOROOT)">
+      <Row data-settings-item="env.go" label="Go (GOROOT)">
         <span className="env-tool-pick">
           <select value={goSelection} disabled={!running} onChange={(e) => update({ go: e.target.value })}>
             {goOpts.map((v) => (
@@ -424,7 +426,7 @@ function Toolchains({
         </span>
       </Row>
       {d.rust_version && (
-        <Row label="Rust">
+        <Row data-settings-item="env.rust" label="Rust">
           <span className="env-tool-pick">
             {d.rust_baked || d.rust_ready ? (
               <span>{d.rust_version}</span>
@@ -653,7 +655,7 @@ function JavaRow({
 
   return (
     <>
-      <Row label="Java (JAVA_HOME)">
+      <Row data-settings-item="env.java" label="Java (JAVA_HOME)">
         {javaOpts.length === 0 ? (
           <span className="muted">{tr("env.no_jdk")}</span>
         ) : (
@@ -793,7 +795,7 @@ function NodeRow({
 
   return (
     <>
-      <Row label="Node.js">
+      <Row data-settings-item="env.node" label="Node.js">
         <span className="env-tool-pick env-node-pick">
           <select
             value={selected}
@@ -932,24 +934,26 @@ function InstalledVersions({ gen, running, reload }: { gen: number; running: boo
   );
 
   return (
-    <section className="ds-group env-installed">
+    <section className="ds-group env-installed" data-settings-item="env.installed">
       <h4 className="ds-title">{tr("env.installed_title")}</h4>
       <p className="muted ds-note">{tr("env.installed_note")}</p>
-      <table className="tool-ver">
-        <thead>
-          <tr>
-            <th>{tr("env.th_tool")}</th>
-            <th>{tr("env.installed_th_version")}</th>
-            <th>{tr("env.installed_th_where")}</th>
-            <th>{tr("env.installed_th_size")}</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {list.java.map((e) => row("jdk", e))}
-          {list.node.map((e) => row("node", e))}
-        </tbody>
-      </table>
+      <div className="tool-ver-box">
+        <table className="tool-ver">
+          <thead>
+            <tr>
+              <th>{tr("env.th_tool")}</th>
+              <th>{tr("env.installed_th_version")}</th>
+              <th>{tr("env.installed_th_where")}</th>
+              <th>{tr("env.installed_th_size")}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.java.map((e) => row("jdk", e))}
+            {list.node.map((e) => row("node", e))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -962,7 +966,7 @@ function SigninStartRow({ au, onChange }: { au: WsSettings; onChange: (on: boole
   return (
     <section className="ds-group">
       <h4 className="ds-title">{tr("env.signin_start_title")}</h4>
-      <Row label={tr("env.signin_start_label")}>
+      <Row data-settings-item="env.start-at-sign-in" label={tr("env.signin_start_label")}>
         <OnOff value={au.signinStart !== false} onChange={onChange} />
       </Row>
       <p className="muted ds-note">{tr("env.signin_start_note")}</p>
@@ -978,7 +982,7 @@ function AutoImageRefreshRow({ au, onChange }: { au: WsSettings; onChange: (on: 
   return (
     <section className="ds-group">
       <h4 className="ds-title">{tr("env.auto_refresh_title")}</h4>
-      <Row label={tr("env.auto_refresh_label")}>
+      <Row data-settings-item="env.image-refresh" label={tr("env.auto_refresh_label")}>
         <OnOff value={!!au.autoImageRefresh} onChange={onChange} />
       </Row>
       <p className="muted ds-note">{tr("env.auto_refresh_note")}</p>
@@ -996,7 +1000,7 @@ function AgentUpdateRow({ au, onChange }: { au: WsSettings; onChange: (on: boole
     <section className="ds-group">
       <h4 className="ds-title">{tr("env.agent_update_title")}</h4>
       {/* segmented OnOff, like every other toggle in the modal (was a bare checkbox). */}
-      <Row label={tr("env.agent_update_label")}>
+      <Row data-settings-item="env.agent-update" label={tr("env.agent_update_label")}>
         <OnOff value={!!au.agentUpdate} onChange={onChange} />
       </Row>
       <p className="muted ds-note">{tr("env.agent_update_note")}</p>

@@ -27,11 +27,9 @@ import { NewFolderForm, newFolderNameOk } from "./NewFolderForm.tsx";
 import { cloneRepo, initRepo } from "./clone.ts";
 import type { ConnectionsStatus } from "../../types/session.ts";
 import { useStartWork } from "./useStartWork.ts";
-import { useSessionsStore } from "../sessions/store.ts";
-import { openSessionTerminal } from "../sessions/open.ts";
+import { holdScope, useScopeSwitches } from "../../core/store/tenant.ts";
 import { SsmStage } from "./SsmStage.tsx";
 import type { SsmProfile } from "./SsmStage.tsx";
-import { SsmLoginModal } from "../sessions/SsmLoginModal.tsx";
 import { deriveRepoName } from "./reponame.ts";
 import { useFoldValue } from "../../lib/useFold.ts";
 import { HubComposer } from "./HubComposer.tsx";
@@ -61,11 +59,26 @@ interface StartModalProps {
   /** "Launch an agent at home" was picked — the host opens the start-work dialog in its
    * repo-less (home) form on top of this hub. */
   onPickHome: () => void;
+  /** Opens the projects, stacked on the hub. */
+  onPickProjects: () => void;
   /** A launch targeted at an existing space opens on its locked space form. For a continuation,
    *  this keeps the seed's text, lineage and completion callback with the space it was written for. */
   seedSpace?: string;
   seedKind?: string;
   seedTitle?: string;
+  /** Where this opening starts (the sessions store's startStage). */
+  startStage?: "ssm" | "space" | null;
+  /** Which opening this is. A new one can arrive while the hub is open. */
+  opening?: number;
+  /** Whether the opening these props were rendered for is still the one on screen. Work that
+   *  answers late asks the one it started with. */
+  isCurrent?: () => boolean;
+  /** A kind=ssm session was created: the host shows its SSO handshake, so that it outlives the
+   *  hub's restarts and closes. `close` is the onClose of the opening it was created in. */
+  onSsmStarted: (name: string, close: () => void) => void;
+  /** Changes when the contents must start over while the dialog stays (a space-seeded opening,
+   *  or the one after it). */
+  formId?: number;
 }
 
 type Stage = "place" | "clone" | "newdir" | "ssm";
@@ -87,26 +100,82 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
   );
 }
 
-export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, pickPending = false, seedSpace = "", seedKind, seedTitle = "" }: StartModalProps) {
+export function StartModal(props: StartModalProps) {
+  const { onClose } = props;
+  const tr = useT();
+  // A tenant or account switch starts the hub's contents over: what they were doing belongs to the
+  // previous scope. So does a new formId. The Modal around them stays mounted, or it would come back
+  // on top of a dialog stacked on the hub, on screen and for Escape and back alike.
+  const run = useScopeSwitches((s) => s.n);
+  const inScope = () => useScopeSwitches.getState().n === run;
+  // Held here because the Modal's close lock needs it. It belongs to the contents that set it: work
+  // still out from earlier ones neither locks nor unlocks the hub.
+  const form = `${run}:${props.formId ?? 0}`;
+  const formRef = useRef(form);
+  formRef.current = form;
+  const [busyOf, setBusyOf] = useState({ form, on: false });
+  const busy = busyOf.on && busyOf.form === form;
+  const setBusy = (on: boolean) => {
+    if (inScope() && formRef.current === form) setBusyOf({ form, on });
+  };
+  const onSsmStarted = (name: string) => {
+    if (inScope()) props.onSsmStarted(name, onClose);
+  };
+
+  return (
+    <Modal
+      title={
+        <>
+          <Icon name="rocket" /> {tr("start.begin")}
+        </>
+      }
+      onClose={onClose}
+      lockClose={busy}
+      // Locked, it keeps its place in the Escape and back stacks: joining again when the lock lifts
+      // would put it above an SSM login that showed meanwhile.
+      holdKeys
+    >
+      {/* Also started over when a seeded space is dropped: the form reads it only on mount. */}
+      <StartContents {...props} key={`${form}:${props.seedSpace ?? ""}`} busy={busy} setBusy={setBusy} inScope={inScope} onSsmStarted={onSsmStarted} />
+    </Modal>
+  );
+}
+
+interface StartContentsProps extends Omit<StartModalProps, "onSsmStarted"> {
+  busy: boolean;
+  setBusy: (on: boolean) => void;
+  /** Whether the scope these contents were mounted for is still the active one. */
+  inScope: () => boolean;
+  onSsmStarted: (name: string) => void;
+}
+
+function StartContents({ busy, setBusy, inScope, onSsmStarted, kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null, opening = 0, isCurrent = () => true }: StartContentsProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
   const repos = useReposStore((s) => s.repos);
-  const refreshSessions = useSessionsStore((s) => s.refresh);
   const startWork = useStartWork();
 
   // The Terminal view opens the hub on the SSM host picker; every other way in starts at the places.
-  const [stage, setStage] = useState<Stage>(() => useSessionsStore.getState().startStage ?? "place");
-  const [busy, setBusy] = useState(false);
-  // After creating a kind=ssm session: the created name while the SSO handshake runs.
-  const [ssmLogin, setSsmLogin] = useState<string | null>(null);
+  const [stage, setStage] = useState<Stage>(startStage === "ssm" ? "ssm" : "place");
 
   // --- place: the accordion (space / repository / other) ---
   const [storedSection, setSection] = useFoldValue(SECTION_KEY);
-  // A space seeded by the launch (a handoff from a space session) opens the space section whatever
-  // the remembered one is, until the member opens another; that choice is not written over theirs.
-  const [pinSpace, setPinSpace] = useState(!!seedSpace);
+  // A space seeded by the launch (a handoff from a space session), or the Spaces section's ＋, opens
+  // the space section whatever the remembered one is, until the member opens another; that choice is
+  // not written over theirs.
+  const [pinSpace, setPinSpace] = useState(!!seedSpace || startStage === "space");
   const section: Section = pinSpace ? "space" : storedSection === "repo" || storedSection === "other" ? storedSection : "space";
+  // An opening that arrives while the hub is open moves it to the place it names, and the one after
+  // it (or a tenant switch) back to the usual one. Two ordinary openings in a row leave it alone.
+  const [at, setAt] = useState({ opening, startStage });
+  if (at.opening !== opening || at.startStage !== startStage) {
+    setAt({ opening, startStage });
+    if (at.startStage || startStage) {
+      setStage(startStage === "ssm" ? "ssm" : "place");
+      setPinSpace(!!seedSpace || startStage === "space");
+    }
+  }
   const openSection = (k: Section) => {
     setPinSpace(false);
     setSection(k);
@@ -192,7 +261,8 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
     setBusy(false);
     // Stay here: the toast said why. An incomplete clone is not opened for a launch either;
     // the copy is now listed, so starting on it is the user's own pick.
-    if (!res.ok || res.incomplete) return;
+    // An opening that arrived meanwhile keeps its place: no dialog opens over it.
+    if (!res.ok || res.incomplete || !isCurrent()) return;
     const repo = useReposStore.getState().repos.find((r) => r.name === res.name);
     if (repo) {
       setStage("place"); // the hub stays mounted below the launch stage — leave it reset
@@ -211,6 +281,8 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
     setBusy(true);
     try {
       const d = await api("api/connections").catch(() => null);
+      // The clone would be sent to the scope switched to.
+      if (!inScope()) return;
       if (!d || d.error || teamCloneHost(d as ConnectionsStatus) !== c.host) {
         setConns(d && !d.error ? (d as ConnectionsStatus) : null);
         toast(tr("start.team_clone_host_changed"), { kind: "error" });
@@ -231,11 +303,14 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
   const doInit = async () => {
     if (busy || !newFolderNameOk(newName, takenNames)) return;
     setBusy(true);
+    const held = holdScope();
     const res = await initRepo(newName.trim(), toast);
     setBusy(false);
     if (!res.ok) return; // stay here; the toast said why
-    // With a working set selected, put the new working copy into it (docs/log/52 §1).
-    autoAddToActiveWorkingSet("repos", res.name);
+    // With a working set selected, put the new working copy into it (docs/log/52 §1). The set
+    // selected after a tenant or account switch is not the one the folder was made under.
+    if (held()) autoAddToActiveWorkingSet("repos", res.name);
+    if (!isCurrent()) return; // as in doClone
     const repo = useReposStore.getState().repos.find((r) => r.name === res.name);
     if (repo) {
       setStage("place"); // the hub stays mounted below — leave it reset
@@ -243,38 +318,17 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
     } else onClose(); // created, but the list hasn't caught up — the tree has it
   };
 
-  // SSO handshake takes over the dialog (modal swap — safe since backClose
-  // suppresses its own history echoes).
-  if (ssmLogin != null) {
-    return (
-      <SsmLoginModal
-        name={ssmLogin}
-        onReady={(n) => {
-          void refreshSessions();
-          openSessionTerminal(n);
-          onClose();
-        }}
-        onCancel={onClose}
-      />
-    );
-  }
-
   return (
-    <Modal
-      title={
-        <>
-          <Icon name="rocket" /> {tr("start.begin")}
-        </>
-      }
-      onClose={onClose}
-      lockClose={busy}
-    >
+    <>
       {stage === "place" && (
         <div className="ui-modal-body start-hub">
           <HubSection open={section === "space"} disabled={pickPending} icon="folder-library" label={tr("start.sec_space")} onOpen={() => openSection("space")}>
             <HubComposer draft={draft} busy={busy} onSubmit={() => spaceSubmit.current?.()} />
             <SpaceSupportHint support={spaceSupport} onRecheck={recheckSpaces} />
             <SpaceLaunchForm
+              // Asked for the space section, the form starts over on a new space: an existing one
+              // picked in an earlier opening of a hub still open is not this opening's.
+              key={startStage === "space" ? `space:${opening}` : "usual"}
               kinds={kinds}
               access={access}
               claudeExpired={claudeExpired}
@@ -319,6 +373,15 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
               </div>
             </div>
           </HubSection>
+          {/* Not a section: it opens the projects at once, so it has no place in the accordion. */}
+          <section className="start-sec">
+            <button type="button" className="start-sec-head" aria-haspopup="dialog" disabled={pickPending || !!seedSpace} onClick={onPickProjects}>
+              <span className="start-sec-chev start-sec-chev--none" />
+              <Icon name="project" className="start-row-ic" />
+              <span className="start-sec-label">{tr("start.sec_project")}</span>
+              <Icon name="chevron-right" className="start-row-chev start-sec-go" />
+            </button>
+          </section>
           <HubSection open={section === "other"} disabled={pickPending || !!seedSpace} icon="ellipsis" label={tr("start.sec_other")} onOpen={() => openSection("other")}>
             <HubComposer draft={draft} busy={busy} note={tr("start.draft_note_other")} />
             <div className="start-list">
@@ -429,8 +492,11 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
       )}
 
       {stage === "ssm" && (
-        <SsmStage busy={busy} setBusy={setBusy} ssmProfiles={ssmProfiles} onStarted={setSsmLogin} layout="modal" onBack={() => setStage("place")} onClose={onClose} />
+        <SsmStage busy={busy} setBusy={setBusy} ssmProfiles={ssmProfiles} onStarted={(name) => {
+          if (isCurrent()) setStage("place"); // the hub stays mounted below the login — leave it reset
+          onSsmStarted(name);
+        }} layout="modal" onBack={() => setStage("place")} onClose={onClose} />
       )}
-    </Modal>
+    </>
   );
 }

@@ -120,6 +120,10 @@ type agentImpl struct{}
 
 func (agentImpl) Kind() string { return session.KindCodex }
 
+// CanCoordinate implements agents.Coordinating: the app-server takes the block, a terminal has no
+// way in that was measured.
+func (agentImpl) CanCoordinate(driver string) bool { return driver == session.DriverManaged }
+
 // CanTranscript lights up the Console chat mirror for codex; its turns come from the
 // rollout JSONL via Transcript() (readTranscript), windowed by the generic /messages
 // handler. CanFork: the conversation forks via `codex fork <id>` (ForkSource /
@@ -322,6 +326,9 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 			// recovers through redelivery of the server request, §12.3) — more accurate
 			// and cheaper than probing the rollout tail.
 			if h := handleFor(m.Name); h != nil && h.hasQuestion() {
+				// An async question does not hold the turn: the row goes on counting as work, or
+				// idle stop takes it for a wait on the member and ends the turn in the middle.
+				li.BackgroundBusy = h.asyncQuestionID() != "" && (li.State == "working" || li.State == "compacting")
 				li.State = "question"
 			}
 			// A managed session whose turn failed on a usage limit looks like it is waiting
@@ -338,12 +345,18 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 			if li.State == "idle" {
 				li.BackgroundBusy, li.BackgroundBusyReason = agentImpl{}.BackgroundWork(m)
 			}
-		} else if li.State == "working" && HasPendingQuestion(m) {
+		} else if li.State == "working" || li.State == "idle" {
 			// The hooks report only working/idle — a request_user_input dialog keeps
-			// the turn "working" forever. Probe the rollout tail so the sessions list
-			// shows a pending question (and notifies) like claude; only while working, to keep
-			// the probe off the common idle path.
-			li.State = "question"
+			// the turn "working" forever, and an async question waits while the turn runs and
+			// after it ended. Probe the rollout tail so the sessions list shows a pending
+			// question (and notifies) like claude. A stored "idle" outranks a dialog, which
+			// cannot outlast its turn.
+			if id, async, _ := pendingQuestion(m); id != "" && (async || li.State == "working") {
+				// The question does not hold the turn: the row must go on counting as work, or
+				// idle stop takes it for a wait on the member and ends it in the middle.
+				li.BackgroundBusy = async && li.State == "working"
+				li.State = "question"
+			}
 		}
 	} else if !session.DirExists(m.Dir) {
 		li.Resumable = false
@@ -448,6 +461,7 @@ func rolloutTailLines(path string) [][]byte {
 func (agentImpl) ClearResume(sid string) {
 	sids.Remove(sid)
 	compactMarks.Remove(sid)
+	askMarks.Remove(sid)
 }
 
 // IsRateLimited reports whether a managed codex session's last turn failed with a

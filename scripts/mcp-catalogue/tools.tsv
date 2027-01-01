@@ -3,6 +3,7 @@ af_report	finish	Report complete execution of an instruction with an `[agent-fle
 af_stop_after_turn	finish	Schedule the current session to stop at the end of its turn, or cancel that scheduled stop.	現在のターンが終了した時点でこのセッションを停止するよう予約します。予約は取り消せます。
 propose_session_handoff	finish	Propose an initial prompt for a follow-up session. The tool only prepares the proposal, and the user starts the session.	作業を引き継ぐセッションの初回プロンプトをユーザーに提案します。このツールの処理はプロンプトの提案までです。セッションはユーザーが起動します。
 list_my_sessions	view	List workspace sessions with their kind, state and working directory.	ワークスペースのセッションについて、種類、状態、作業ディレクトリを一覧表示します。
+list_archived_sessions	view	List archived sessions newest first (`limit` defaults to 20, maximum 50). Filter by name, display title, repository or branch with `query`. Pass `nextCursor` as `cursor` until it is absent. Use the returned `name` to restore a session.	アーカイブ済みセッションを新しい順に表示します（`limit` のデフォルトは 20 件、最大 50 件）。`query` で名前、表示名、リポジトリ、ブランチを絞り込めます。`nextCursor` がある間は、その値を `cursor` に渡して次のページを取得します。復元には一覧の `name` を使います。
 get_session_status	view	Return the session state (working, idle, awaiting an answer or awaiting plan approval) and any pending question.	セッションの状態（作業中、待機中、質問中、プラン承認待ち）と保留中の質問を返します。
 get_session_output	view	Read recent output. In a session or assistant chat, resume from the previous read. On outside connections, pass the returned cursor as `since` to resume, or omit it for the latest output. Sessions can read only their own children.	最近の出力を読み取ります。セッションとアシスタントでは前回の位置から再開します。外部からは `since` に返されたカーソルを指定すると再開し、省略すると最新の末尾を返します。セッションからの読み取りは自分が起動した子セッションに限ります。
 get_session_usage	view	Show each session's context use and cumulative token use.	セッションごとのコンテキスト使用量と累積トークン使用量を返します。
@@ -11,6 +12,7 @@ search_sessions	view	Search workspace session conversations by full text, includ
 create_session	drive	Start a session and provide its initial task.	セッションを起動して、最初の作業を渡します。
 list_child_sessions	drive	List child sessions started by the current session, their states, and the remaining slots.	現在のセッションが起動した子セッションとその状態、および残りのスロット数を表示します。
 rename_child_session	drive	Change the title of a child session started by the current session.	現在のセッションが起動した子セッションのタイトルを変更します。
+archive_child_session	drive	Archive a finished child session that the current session started, which frees its slot.	現在のセッションが起動した、終わった子セッションをアーカイブしてスロットを空けます。
 list_repos	drive	List Git checkouts (clones and worktrees) under `~/repos`.	`~/repos` 内の Git チェックアウト（クローンとワークツリー）を一覧表示します。
 list_models	drive	List the models currently available to each agent type.	エージェントの種類ごとに、現在選択できるモデルを一覧表示します。
 send_to_session	drive	Send a prompt for a session to execute. If the session is stopped, resume it first.	セッションにプロンプトを送信して実行します。停止中のセッションは先に再開します。
@@ -41,19 +43,20 @@ run_schedule_now	schedule	Run a schedule immediately to verify its behavior.	動
 list_cleanup_candidates	cleanup	Inspect sessions and worktrees and list eligible cleanup items.	セッションとワークツリーを点検し、クリーンアップの対象を一覧表示します。
 list_cleanup_archives	cleanup	List archives retained during cleanup.	クリーンアップで作成したアーカイブを一覧表示します。
 archive_session	cleanup	Archive a finished session to remove it from the session list. The session remains restorable.	終了したセッションをアーカイブして一覧から非表示にします。アーカイブしたセッションは復元できます。
+restore_session	cleanup	Return an archived session to the session list without starting it. Use `resume_session` to continue working.	アーカイブしたセッションを起動せずに一覧に戻します。作業を再開するには `resume_session` を使います。
 delete_worktree	cleanup	Delete an unused worktree. Uncommitted or unpushed changes block deletion.	不要なワークツリーを削除します。未コミットまたは未 push の変更がある場合は削除が拒否されます。
 delete_session	cleanup	Save a restorable archive, then delete the session to reclaim disk space.	復元可能なアーカイブを作成した後、セッションを完全に削除して空き容量を確保します。
 delete_branch	cleanup	Delete a merged local branch.	マージ済みのローカルブランチを削除します。
 restore_cleanup_archive	cleanup	Restore a session or branch from a cleanup archive.	クリーンアップで作成したアーカイブからセッションやブランチを復元します。
 purge_cleanup_archive	cleanup	Permanently delete a cleanup archive. This deletion is irreversible.	クリーンアップで作成したアーカイブを完全に削除します。削除後は復元できません。
 memory_index	memory	List memories shared by all agent types, omitting their bodies.	すべてのエージェントで共有するメモリについて、本文を省略して一覧表示します。
-memory_search	memory	Search shared memories by full text.	共有メモリを全文検索します。
-memory_read	memory	Read one memory with its body.	共有メモリを 1 件、本文付きで読みます。
+memory_search	memory	Search shared memories by full text. In a session of a project, this also covers the repositories the project lists, except those whose clone is missing, replaced or not confirmed.	共有メモリを全文検索します。プロジェクトのセッションでは、プロジェクトの一覧にあるリポジトリも対象です。クローンがない、別のものに入れ替わっている、または確かめられないリポジトリは除きます。
+memory_read	memory	Read one memory with its body. In a session of a project, `repository` picks another repository by the ID a search shows.	共有メモリを 1 件、本文付きで読みます。プロジェクトのセッションでは、検索で示された ID を `repository` に渡すと、別のリポジトリのメモリを読めます。
 memory_save	memory	Create or update a shared memory and publish it immediately. Content containing secrets is rejected.	共有メモリを作成または更新し、即時に公開します。シークレットを含む内容は拒否されます。
 memory_patch	memory	Update part of a memory without resending the full body.	共有メモリの全文を再送せず、一部を更新します。
 memory_feedback	memory	Report a relied-on memory as incorrect or outdated.	参照したメモリの誤りや情報の古さを報告します。
 memory_forget	memory	Remove a memory from the published set and retain its history.	共有メモリを公開対象から外し、履歴を保持します。
-memory_projects	memory	List memory projects with their ID, repository and memory count.	メモリのプロジェクトについて、ID、リポジトリ、件数を一覧表示します。
+memory_projects	memory	List the memory scopes with their ID and memory count: each repository with a working copy under ~/repos or already holding memory, with its address when it has one, and the scope all spaces share once it holds memory.	メモリの範囲について、ID と件数を一覧表示します。~/repos に作業ディレクトリがあるか、すでにメモリのある各リポジトリ（あればアドレスも）と、メモリがあれば全スペース共通の範囲です。
 list_memory_snapshots	snapshot	List the snapshots of the agents' own memory, newest first.	エージェント自身のメモリの変更履歴（スナップショット）を新しい順に返します。
 get_memory_snapshot	snapshot	Show the agents' own memory as of a snapshot, with the difference.	指定した時点のエージェント自身のメモリの中身と差分を返します。
 restore_memory_snapshot	snapshot	Restore the agents’ own memory to the selected point in time. A scope is required.	エージェント自身のメモリを指定時点に復元します。復元範囲の指定が必要です。

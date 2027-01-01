@@ -10,6 +10,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { MEMBER_DEFAULT_AGENTS, agentOf } from "../../../agents/registry.ts";
 import type { LaunchDefaults, OpsSettings, TenantMemberDefaults } from "../../../core/store/uiState.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 /** GET/PUT /api/admin/tenants/{slug}/member-defaults. */
 export interface TenantMemberDefaultsView {
@@ -45,6 +46,15 @@ export function defaultsBody(agent: string, launch: LaunchDefaults, repos: strin
   };
 }
 
+/** The fields of the panel as the CP has them. */
+const fieldsOf = (d: TenantMemberDefaults) => ({
+  agent: d.agent || "",
+  launch: { ...EMPTY_LAUNCH, ...d.launch },
+  budgetText: d.launch?.budget_usd == null ? "" : String(d.launch.budget_usd),
+  repos: (d.repos || []).join("\n"),
+  ops: { ...EMPTY_OPS, ...d.ops },
+});
+
 export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
   const tr = useT();
   const [view, setView] = useState<TenantMemberDefaultsView | null>(null);
@@ -54,12 +64,15 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
   const [repos, setRepos] = useState("");
   const [ops, setOps] = useState<OpsSettings>(EMPTY_OPS);
   const fill = (d: TenantMemberDefaults) => {
-    setAgent(d.agent || "");
-    setLaunch({ ...EMPTY_LAUNCH, ...d.launch });
-    setBudgetText(d.launch?.budget_usd == null ? "" : String(d.launch.budget_usd));
-    setRepos((d.repos || []).join("\n"));
-    setOps({ ...EMPTY_OPS, ...d.ops });
+    const f = fieldsOf(d);
+    setAgent(f.agent);
+    setLaunch(f.launch);
+    setBudgetText(f.budgetText);
+    setRepos(f.repos);
+    setOps(f.ops);
   };
+  const typed = { agent, launch, budgetText, repos, ops };
+  useReportEdited(typed, view?.defaults ? fieldsOf(view.defaults) : typed);
   const [error, setError] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -132,7 +145,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
       <div className="admin-fgroup">
         <h4>{tr("tenant.member_defaults_title")}</h4>
         <p className="admin-hint">{tr("tenant.member_defaults_note")}</p>
-        <label className="admin-fld">
+        <label className="admin-fld" data-settings-item="tenant.member-defaults.agent">
           <span className="af-cap">{tr("tenant.member_defaults_agent")}</span>
           <select
             value={agent}
@@ -151,11 +164,11 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
         </label>
         <h4>{tr("tenant.member_defaults_launch")}</h4>
         <p className="admin-hint">{tr("tenant.member_defaults_launch_note")}</p>
-        <label className="admin-fld">
+        <label className="admin-fld" data-settings-item="tenant.member-defaults.model">
           <span className="af-cap">{tr("tenant.member_defaults_model")}</span>
           <input {...NO_AUTOFILL} value={launch.model} onChange={(e) => setLaunch({ ...launch, model: e.target.value })} />
         </label>
-        <label className="admin-fld">
+        <label className="admin-fld" data-settings-item="tenant.member-defaults.driver">
           <span className="af-cap">{tr("tenant.member_defaults_driver")}</span>
           <select value={launch.driver} onChange={(e) => setLaunch({ ...launch, driver: e.target.value })}>
             <option value="">{tr("tenant.member_defaults_none")}</option>
@@ -163,7 +176,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
             <option value="terminal">{tr("tenant.member_defaults_driver_terminal")}</option>
           </select>
         </label>
-        <label className="admin-fld">
+        <label className="admin-fld" data-settings-item="tenant.member-defaults.permission">
           <span className="af-cap">{tr("tenant.member_defaults_perm")}</span>
           <select value={launch.permission_mode} onChange={(e) => setLaunch({ ...launch, permission_mode: e.target.value })}>
             <option value="">{tr("tenant.member_defaults_none")}</option>
@@ -171,7 +184,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
             <option value="skip">{tr("tenant.member_defaults_perm_skip")}</option>
           </select>
         </label>
-        <label className="admin-fld">
+        <label className="admin-fld" data-settings-item="tenant.member-defaults.budget">
           <span className="af-cap">{tr("tenant.member_defaults_budget")}</span>
           <input {...NO_AUTOFILL}
             inputMode="decimal"
@@ -184,7 +197,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
         </label>
         <h4>{tr("tenant.member_defaults_repos")}</h4>
         <p className="admin-hint">{tr("tenant.member_defaults_repos_note")}</p>
-        <textarea {...NO_AUTOFILL} rows={4} value={repos} onChange={(e) => setRepos(e.target.value)} aria-label={tr("tenant.member_defaults_repos")} />
+        <textarea data-settings-item="tenant.member-defaults.repositories" {...NO_AUTOFILL} rows={4} value={repos} onChange={(e) => setRepos(e.target.value)} aria-label={tr("tenant.member_defaults_repos")} />
         <h4>{tr("tenant.member_defaults_ops")}</h4>
         <p className="admin-hint">{tr("tenant.member_defaults_ops_note")}</p>
         {(
@@ -195,7 +208,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
             ["aws_role_name", "tenant.member_defaults_role"],
           ] as const
         ).map(([k, label]) => (
-          <label className="admin-fld" key={k}>
+          <label className="admin-fld" data-settings-item={`tenant.member-defaults.ops-${k}`} key={k}>
             <span className="af-cap">{tr(label)}</span>
             <input {...NO_AUTOFILL} value={ops[k]} onChange={(e) => setOps({ ...ops, [k]: e.target.value.trim() })} />
           </label>

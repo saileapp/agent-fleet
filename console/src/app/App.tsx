@@ -7,12 +7,14 @@
 // traverses layout states.
 import { useEffect, useRef, useState } from "react";
 import { useRetryLoad } from "../lib/retryLoad.ts";
-import { reloadCloudProfiles } from "./cloudProfilesReload.ts";
-import { useTenantStore } from "../core/store/tenant.ts";
+import { reloadCloudLogins, reloadCloudProfiles } from "./cloudProfilesReload.ts";
+import { onPrefsOwnerKnown, prefsOwner, useTenantStore } from "../core/store/tenant.ts";
 import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
 import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.ts";
 import { wirePushApply } from "../core/push/wire.ts";
+import { wireWriteRefusedToast } from "../features/auth/writeRefusedToast.ts";
+import { wirePrefsConflictToast } from "../features/settings/prefsConflictToast.ts";
 import { PushPausedNote } from "./PushPausedNote.tsx";
 import { useWorkspaceStore, startWorkspacePolling } from "../core/store/workspace.ts";
 import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
@@ -20,6 +22,7 @@ import { wireKeys } from "../features/keys/dispatcher.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
 import { wireTerminalReconcile } from "../terminal/service.ts";
 import { wireAttentionBeacon } from "../lib/attention.ts";
+import { wireAssistantScreen } from "../features/assistant/screen.ts";
 import { disposeAllBrowsers, wireBrowserReconcile } from "../features/browser/service.ts";
 import {
   disposeAllBrowserAttachments,
@@ -29,13 +32,12 @@ import { useSessionsStore, startSessionsPolling } from "../features/sessions/sto
 import { wireSessionPaneReconcile } from "../features/sessions/paneReconcile.ts";
 import { SessionModals } from "../features/sessions/SessionModals.tsx";
 import { AwsLoginHost } from "../features/awslogin/AwsLoginHost.tsx";
-import { useAwsLoginStore } from "../features/awslogin/store.ts";
 import { useAwsConfirmStore } from "../features/awsconfirm/store.ts";
 import { AwsConfirmHost } from "../features/awsconfirm/AwsConfirmHost.tsx";
 import { McpElicitHost } from "../features/mcpelicit/McpElicitHost.tsx";
-import { useGcpLoginStore } from "../features/gcplogin/store.ts";
 import { clearCachedConns } from "../features/repos/connsCache.ts";
-import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } from "../agents/kindCatalogLoad.ts";
+import { wireKindCatalogFollow } from "./kindCatalogFollow.ts";
+import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogScope } from "../agents/kindCatalogLoad.ts";
 import { GcpLoginHost } from "../features/gcplogin/GcpLoginHost.tsx";
 import { AuthExpiredModal } from "../features/auth/AuthExpiredModal.tsx";
 import { ProviderRequiredModal } from "../features/auth/ProviderRequiredModal.tsx";
@@ -47,16 +49,18 @@ import { useSessionNotifications } from "../features/sessions/useSessionNotifica
 import { useReposStore, startReposPolling } from "../features/repos/store.ts";
 import { startRepoJobsPolling, useRepoJobsStore } from "../features/repos/jobs.ts";
 import { wireFilesSessionRefresh } from "../features/files/sessionRefresh.ts";
-import { useChatStore, startChatPolling } from "../features/chat/store.ts";
+import { startChatPolling } from "../features/chat/store.ts";
 import { publishBrowserTimeZone } from "../lib/browserTimeZone.ts";
 import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
-import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
-import { getTenant, getUser } from "../core/api/client.ts";
+import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, readForKnownOwner, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { SandboxRail, useSandboxLink } from "../features/sandboxes/sessions.tsx";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
+import { SoloSection } from "../ui/Section.tsx";
 import { RailView } from "./RailView.tsx";
+import { useSchedulesOffered } from "../features/schedules/offered.ts";
+import { StoppedAssistantSection, StoppedRailSection } from "./StoppedRailSection.tsx";
 import { ActiveSection } from "../features/active/ActiveSection.tsx";
 import { MemoryRailSection } from "../features/memory/MemoryRailSection.tsx";
 import { wireRailReveals } from "./activity/reveals.ts";
@@ -68,21 +72,20 @@ import { SchedulesSection } from "../features/schedules/SchedulesSection.tsx";
 import { ProjectTree } from "../features/project/ProjectTree.tsx";
 import { OtherSessionsSection } from "../features/project/OtherSessionsSection.tsx";
 import { SpacesSection } from "../features/project/SpacesSection.tsx";
+import { ProjectsSection } from "../features/projects/ProjectsSection.tsx";
 import { TerminalsSection } from "../features/terminals/TerminalsSection.tsx";
 import { useSpacesStore } from "../features/spaces/store.ts";
 import { StoppedSessionsSection } from "../features/project/StoppedSessionsSection.tsx";
 import { AutoRunSection } from "../features/autorun/AutoRunSection.tsx";
 import { SharedSessionsSection } from "../features/sharing/SharedSessionsSection.tsx";
 import { FilesSection } from "../features/project/FilesSection.tsx";
-import { Section, SoloSection } from "../ui/Section.tsx";
 import { WsBar } from "./WsBar.tsx";
 import { TopBar } from "./TopBar.tsx";
 import { useSettingsUI } from "../features/settings/store.ts";
 import { McpOAuthReturn } from "../features/settings/mcp/McpOAuthReturn.tsx";
 import { TeamsOAuthReturn } from "../features/settings/chat/TeamsOAuthReturn.tsx";
-import { SettingsDialog } from "../features/settings/SettingsDialog.tsx";
-import { AdminDialog } from "../features/settings/AdminDialog.tsx";
-import { TenantDialog } from "../features/settings/TenantDialog.tsx";
+import { SettingsLink } from "../features/settings/SettingsLink.tsx";
+import { SettingsScreen } from "../features/settings/SettingsScreen.tsx";
 import { useUIStateStore } from "../core/store/uiState.ts";
 import { GuideModal } from "../features/terminal/OnboardingCard.tsx";
 import { StartHost } from "../features/repos/StartHost.tsx";
@@ -95,11 +98,13 @@ import { useReleaseNotice } from "../features/settings/admin/useReleaseNotice.ts
 import { consumeSessionDeepLink } from "../lib/sessionDeepLink.ts";
 import { layoutModeFor, popoutMode, usePopoutMode } from "../lib/popoutMode.ts";
 import { installSwipeGestures } from "./swipeGestures.ts";
+import { swipeSwitches } from "./swipeSwitch.ts";
 import { rotateRunningSession } from "../features/sessions/open.ts";
 import { displayName } from "../lib/sessionview.ts";
 import { takePendingPopout, takeStalePopoutLink } from "../features/panes/popout.ts";
 import type { PopoutDescriptor } from "../layout/popout.ts";
-import { confirmDirtyNavigation } from "../features/editor/dirtyRegistry.ts";
+import { reloadLayoutForIdentity } from "./identityLayoutReload.ts";
+import { useNavDrawer } from "./useNavDrawer.ts";
 import { usePaneLayoutSync } from "./usePaneLayoutSync.ts";
 import { PopoutTitleBar } from "../features/panes/PopoutTitleBar.tsx";
 import { toast } from "../ui/toast.ts";
@@ -109,11 +114,16 @@ import { browserAttachmentIdFromPath } from "../layout/browserAttachmentAction.t
 import { wireWorkspaceRefresh } from "./workspaceRefresh.ts";
 import { openBrowserAttachment } from "../features/browser/attachmentAction.ts";
 
-// Phone horizontal swipe: move to the running session one row below (right) or above (left)
+// Horizontal swipe on a phone or tablet: move to the running session one row below (right) or above (left)
 // in the left rail. The whole screen changes, so a short toast reports where it landed (which
 // of how many). A no-op (only this session, or none) says why rather than dropping
 // silently.
-function rotateToSession(delta: number): void {
+//
+// The pane under the finger becomes the active one first: a swipe fires no mousedown, which is
+// what otherwise activates a pane, so the session would change in a pane the user did not touch.
+function rotateToSession(delta: number, from: EventTarget | null): void {
+  const cell = from instanceof Element ? from.closest<HTMLElement>("[data-cell-id]")?.dataset.cellId : undefined;
+  if (cell) useLayoutStore.getState().setActive(cell);
   const target = rotateRunningSession(delta);
   if (!target) {
     toast(t("swipe.rotate_none"), { kind: "info", duration: 2000 });
@@ -135,23 +145,10 @@ export function App() {
   const identityRev = useTenantStore((s) => s.identityRev);
   const tenantResolved = useTenantStore((s) => s.resolved);
   const notProvisioned = useTenantStore((s) => s.notProvisioned);
-  // Deployment gate: only show the schedules rail when the CP scheduler is enabled
-  // (AF_SCHEDULER_INTERVAL set) — otherwise schedules can never fire, so hide the section.
-  // An UNRESOLVED identity (whoami errored / the CP was down at boot) fails OPEN: hiding a
-  // whole feature because a capability flag could not be read reads as "my schedules are
-  // gone", which is worse than showing a section the deployment may not drive. Only an
-  // answered whoami can hide it — and that answer is re-read on push reconnect (wire.ts),
-  // so enabling the scheduler no longer needs a browser reload.
-  const schedulerOn = useTenantStore((s) => (s.whoami ? !!s.whoami.scheduler_enabled : true));
-  // Sessions a schedule started are listed only in the Schedules view, so the view stays while
-  // any exist even where the scheduler was switched off afterwards.
-  const hasScheduledSessions = useSessionsStore((s) => s.sessions.some((x) => x.origin === "schedule"));
-  const schedulerEnabled = schedulerOn || hasScheduledSessions;
+  const schedulerEnabled = useSchedulesOffered();
   const layout = useLayoutStore((s) => s.layout);
   const paneLayout = useSettings().paneLayout;
   const settingsOpen = useSettingsUI((s) => s.settingsOpen);
-  const adminOpen = useSettingsUI((s) => s.adminOpen);
-  const tenantOpen = useSettingsUI((s) => s.tenantOpen);
   const guideOpen = useSettingsUI((s) => s.guideOpen);
   const [booted, setBooted] = useState(false);
   const notificationSource = useNotificationStore((s) => s.sourceState);
@@ -183,7 +180,7 @@ export function App() {
   // Left rail visibility. Desktop: leftOpen (persisted) + leftMode "push" (docks,
   // main reflows) / "overlay" (floats above main). Mobile (≤760px): the rail is an
   // off-canvas drawer driven by navOpen; selecting anything closes it.
-  const [navOpen, setNavOpen] = useState(false);
+  const [navOpen, setNavOpen] = useNavDrawer(layout);
   const navOpenRef = useRef(navOpen);
   navOpenRef.current = navOpen;
   // Desktop rail dock/collapse + push/overlay mode now live in a store so the Ctrl+B
@@ -200,85 +197,27 @@ export function App() {
   const toggleLeftMode = useLeftRail((s) => s.toggleMode);
   const toggleNav = () => setNavOpen((o) => !o);
 
-  // Any navigation (layout change) closes the mobile drawer so the main area
-  // comes forward — covers every open-path without threading closeNav around.
-  // popstate-driven layout changes are exempt: there the drawer flag from the
-  // history entry decides (popNavRef), so back can REOPEN the drawer.
-  const popNavRef = useRef<boolean | null>(null);
-  useEffect(() => {
-    if (popNavRef.current !== null) {
-      popNavRef.current = null;
-      return;
-    }
-    setNavOpen(false);
-  }, [layout]);
-
-  // Drawer ↔ history integration. Opening the mobile drawer pushes a {drawer:true}
-  // entry so the device/browser back button CLOSES the drawer instead of leaving the
-  // page (which otherwise trips the terminal's beforeunload guard). Deriving the
-  // "are we on a drawer entry" from history.state keeps push/consume balanced across
-  // both UI toggles and popstate:
-  //   - open by UI on a non-drawer entry → push a guard entry
-  //   - close by UI while still on the drawer entry (backdrop / swipe / hamburger)
-  //     → history.back() consumes it
-  //   - navigating away from an open drawer leaves the guard entry buried, so a later
-  //     back reopens the drawer over the previous view (old pushDrawerEntry behavior)
-  //   - popstate-driven open/close already sits on the right entry → both no-op
-  const drawerHistSynced = useRef(false);
-  useEffect(() => {
-    // Skip the first mount: reloading while on a drawer entry leaves history.state.drawer
-    // behind, so the initial closed-state run would fire history.back() and navigate one
-    // step away. Only real open/close transitions need syncing.
-    if (!drawerHistSynced.current) {
-      drawerHistSynced.current = true;
-      return;
-    }
-    const onDrawerEntry = !!(history.state && history.state.drawer);
-    const onMobile = window.matchMedia(MOBILE_QUERY).matches;
-    if (navOpen && onMobile && !onDrawerEntry) {
-      try {
-        history.pushState({ __af: true, layout: useLayoutStore.getState().layout, drawer: true }, "");
-      } catch {}
-    } else if (!navOpen && onDrawerEntry) {
-      try {
-        history.back();
-      } catch {}
-    }
-  }, [navOpen]);
-
-  // popstate restores navOpen from the entry's drawer flag; popNavRef tells the
-  // "close on layout change" effect above to skip (so back can REOPEN the drawer).
-  useEffect(() => {
-    const onPop = (e: PopStateEvent) => {
-      const open = !!(e.state && e.state.drawer);
-      popNavRef.current = open;
-      setNavOpen(open);
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
-
-  // Horizontal swipes (show/hide the left pane; rotate running sessions on a phone). The
+  // Horizontal swipes (show/hide the left pane; rotate running sessions). The
   // recognition rules and their rationale live in app/swipeGestures.ts; this only wires up
   // the screen-state reads and the side effects.
   useEffect(() => {
     const mq = window.matchMedia(MOBILE_QUERY);
     return installSwipeGestures(window, {
       phone: () => mq.matches,
-      coarse: coarsePointer,
+      // A setting chosen by hand means the detection is not to be trusted here. "off" counts too:
+      // it turns off switching, not swiping the left pane open or closed.
+      coarse: () => coarsePointer() || getSettings().swipeSwitch !== "auto",
       // While a modal is up, don't let an edge swipe open the rail behind it.
-      modal: () => {
-        const { settingsOpen, adminOpen } = useSettingsUI.getState();
-        return settingsOpen || adminOpen;
-      },
+      modal: () => useSettingsUI.getState().settingsOpen,
       drawerOpen: () => navOpenRef.current,
       railOpen: () => useLeftRail.getState().open,
       // A popped-out tab is a minimal single-pane UI; switching session is outside what
       // it is for.
-      rotatable: () => popoutMode() !== "popout",
+      rotatable: () => popoutMode() !== "popout" && swipeSwitches(getSettings().swipeSwitch, mq.matches || coarsePointer()),
       setDrawer: setNavOpen,
       openRailOverlay: () => useLeftRail.getState().openOverlay(),
       closeRail: () => useLeftRail.getState().close(),
+      inMain: (target) => target instanceof Element && target.closest(".app-main") !== null,
       rotateSession: rotateToSession,
     });
   }, []);
@@ -307,12 +246,16 @@ export function App() {
     window.addEventListener("focus", refreshPrefs);
     const unHistory = wireLayoutHistory();
     const unKeys = wireKeys();
-    const unRailReveals = wireRailReveals();
+    // On a phone the pane is a drawer of its own, which showing a view does not open.
+    const unRailReveals = wireRailReveals(() => {
+      if (window.matchMedia(MOBILE_QUERY).matches) setNavOpen(true);
+    });
     const unReconcile = wireTerminalReconcile();
     // Attention beacon (docs/log/75 P3): report real interaction while visible, at most
     // once every 60s, so someone who is only reading does not look absent and get their
     // container stopped.
     const unAttention = wireAttentionBeacon();
+    const unAssistantScreen = wireAssistantScreen();
     const unBrowserReconcile = wireBrowserReconcile();
     const unBrowserAttachmentReconcile = wireBrowserAttachmentReconcile();
     const unWsRefresh = wireWorkspaceRefresh();
@@ -326,6 +269,8 @@ export function App() {
     // so the first snapshot frame is not dropped. The pollers still start as the fallback
     // and skip their tick while pushHealthy.
     const unPushApply = wirePushApply();
+    const unWriteRefused = wireWriteRefusedToast();
+    const unPrefsConflict = wirePrefsConflictToast();
     const stopPush = startPushChannel();
     const stopWsPoll = startWorkspacePolling();
     const stopSessPoll = startSessionsPolling();
@@ -342,8 +287,8 @@ export function App() {
       // static fallback answers until it lands, and a failure retries itself.
       await loadKindCatalogAfter(useTenantStore.getState().init(), () => alive);
       // The local settings copy records whose server copy it was merged with; until whoami has
-      // answered the user is "", which ui-prefs treats as an unknown owner.
-      setPrefsOwnerSource(() => (getUser() ? `${getTenant()}|${getUser()}` : ""));
+      // answered the owner is "", which ui-prefs treats as unknown.
+      setPrefsOwnerSource(prefsOwner);
       applyTenantAppearance();
       await hydrateUIPrefs();
       if (!alive) return;
@@ -360,10 +305,13 @@ export function App() {
       alive = false;
       resetKindCatalog(); // stops a pending retry
       unAttention();
+      unAssistantScreen();
       document.removeEventListener("visibilitychange", onPrefsVisible);
       window.removeEventListener("focus", refreshPrefs);
       unHistory();
       unKeys();
+      unWriteRefused();
+      unPrefsConflict();
       unRailReveals();
       unReconcile();
       unBrowserReconcile();
@@ -383,11 +331,13 @@ export function App() {
     };
   }, []);
 
-  // The kind catalog follows the tenant on its own: this must not share the effect below, which
+  // The kind catalog follows the tenant and the member on its own: this must not share the effect below, which
   // skips its first run after boot and so misses a tenant that settled late during boot.
   useEffect(() => {
-    if (booted) syncKindCatalogTenant();
-  }, [booted, tenant]);
+    if (booted) syncKindCatalogScope();
+  }, [booted, tenant, identityRev]);
+
+  useEffect(() => wireKindCatalogFollow(), []);
 
   // Appearance changes made in the other tabs of this browser (lib/settings.ts watchOtherTabs).
   useEffect(() => watchOtherTabs(), []);
@@ -414,18 +364,13 @@ export function App() {
       useReposStore.getState().clear();
       useSpacesStore.getState().clear();
       // Same for the other workspace-proxied snapshots: the Agent's answers (connections, import
-      // jobs, cloud logins, the chat list) are not keyed on the tenant, so drop and re-ask. The
-      // FILES tree, the connection hook and the chat rail reload on the tenant themselves.
+      // jobs, cloud logins) are not keyed on the tenant, so drop and re-ask. The FILES tree, the
+      // connection hook and the chat rail reload on the tenant themselves, and the chat store
+      // empties itself.
       clearCachedConns();
       useRepoJobsStore.getState().reset();
       void useRepoJobsStore.getState().refresh();
-      useChatStore.getState().resetConvs();
-      const aws = useAwsLoginStore.getState();
-      aws.reset();
-      void aws.refresh();
-      const gcp = useGcpLoginStore.getState();
-      gcp.reset();
-      void gcp.refresh();
+      reloadCloudLogins();
       const confirm = useAwsConfirmStore.getState();
       confirm.reset();
       void confirm.refresh();
@@ -467,7 +412,16 @@ export function App() {
     void useSessionsStore.getState().refresh();
   }, [booted, tenant]);
 
-  // The cloud-login profiles after a tenant switch (cloudProfilesReload.ts).
+  // Another user in the same tenant: the logins held are the previous one's. Before the load below,
+  // which reads the ref in the same commit.
+  const loginsRevRef = useRef(identityRev);
+  useEffect(() => {
+    if (identityRev === loginsRevRef.current) return;
+    loginsRevRef.current = identityRev;
+    reloadCloudLogins();
+    profilesReloadRef.current = true;
+  }, [identityRev]);
+  // The cloud-login profiles after a tenant or user switch (cloudProfilesReload.ts).
   useRetryLoad(
     async (signal) => {
       if (!profilesReloadRef.current) return true;
@@ -476,7 +430,7 @@ export function App() {
       if (done) profilesReloadRef.current = false;
       return done;
     },
-    [tenant],
+    [tenant, identityRev],
   );
 
   usePaneLayoutSync(booted, tenant, paneLayout, popout);
@@ -492,6 +446,14 @@ export function App() {
     browserAttachmentActionHandledRef.current = true;
     void openBrowserAttachment(attachmentId, { fromActionURL: true });
   }, [booted, tenant]);
+
+  // Settings read or saved while the user was not known wait for this. Asked at once as well: whoami
+  // may have answered during the boot's own read.
+  useEffect(() => {
+    if (!booted) return;
+    readForKnownOwner();
+    return onPrefsOwnerKnown(readForKnownOwner);
+  }, [booted]);
 
   // Layout re-load ONLY — deliberately narrower than the per-tenant sync above.
   // A DELAYED whoami resolution (CP transient 5xx at boot, a retry landed later)
@@ -514,8 +476,7 @@ export function App() {
     // A whoami that failed at boot, or a user change inside one tenant, moves the owner without
     // a tenant change, so the per-tenant effect above never re-applied the look.
     applyTenantAppearance();
-    void confirmDirtyNavigation("layout").then((proceed) => {
-      if (!proceed) return; // keep the shared-key layout rather than drop unsaved buffers
+    reloadLayoutForIdentity(() => {
       const popped = popoutSeedRef.current;
       if (popped) useLayoutStore.getState().initSinglePane(popped.content, popped.session, popped.wrap, layoutModeFor(popoutMode(), getSettings().paneLayout));
       else useLayoutStore.getState().loadMode(tenant, layoutModeFor(popoutMode(), getSettings().paneLayout));
@@ -553,9 +514,7 @@ export function App() {
         <main className="app-main">
           <PaneHost />
         </main>
-        {settingsOpen && <SettingsDialog />}
-        {adminOpen && <AdminDialog />}
-        {tenantOpen && <TenantDialog />}
+        {settingsOpen && <SettingsScreen />}
         {guideOpen && <GuideModal />}
         <SessionModals />
         {/* The launch stack (StartModal / LaunchModal). It renders nothing while there is
@@ -609,6 +568,7 @@ export function App() {
               <SandboxRail />
               {workspaceRunning ? (
                 <>
+                  <ProjectsSection />
                   <SoloSection>
                     <ProjectTree />
                   </SoloSection>
@@ -655,7 +615,7 @@ export function App() {
                 {workspaceRunning ? (
                   <AssistantSection />
                 ) : (
-                  <StoppedRailSection id="assistant" title={tr("ui.assistant")} icon="comment-discussion" />
+                  <StoppedAssistantSection />
                 )}
               </SoloSection>
             </RailView>
@@ -723,9 +683,9 @@ export function App() {
       </div>
       <McpOAuthReturn booted={booted} />
       <TeamsOAuthReturn booted={booted} />
-      {settingsOpen && <SettingsDialog />}
-      {adminOpen && <AdminDialog />}
-      {tenantOpen && <TenantDialog />}
+      {/* The tenant decides what its member is offered, so the link waits for it. */}
+      <SettingsLink ready={booted && tenantResolved} />
+      {settingsOpen && <SettingsScreen />}
       {guideOpen && <GuideModal />}
       <StartHost />
       <WorkItemModalHost />
@@ -745,24 +705,5 @@ export function App() {
       <CommandPalette />
       <CheatSheet />
     </div>
-  );
-}
-
-function StoppedRailSection({
-  id,
-  title,
-  icon,
-  defaultOpen = true,
-}: {
-  id: string;
-  title: string;
-  icon: string;
-  defaultOpen?: boolean;
-}) {
-  const tr = useT();
-  return (
-    <Section id={id} title={title} icon={icon} defaultOpen={defaultOpen}>
-      <div className="section-empty">{tr("ui.starts_when_workspace_running")}</div>
-    </Section>
   );
 }

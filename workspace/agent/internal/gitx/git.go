@@ -193,6 +193,19 @@ func workingCopyMarkerPath(dir string) (string, error) {
 	return "", fmt.Errorf("working-copy metadata not found")
 }
 
+// MetadataDir is where a working copy keeps its version control data, "" when there is none. The
+// copy's directory can stay the same while its .git names other data.
+func MetadataDir(dir string) string {
+	if fi, err := os.Stat(filepath.Join(dir, ".git")); err == nil && fi.IsDir() {
+		return filepath.Join(dir, ".git") // workingCopyMarkerPath does not follow a link
+	}
+	marker, err := workingCopyMarkerPath(dir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(marker)
+}
+
 // worktreeCreatorFile sits beside the working-copy id in the worktree's own git dir, so it
 // goes away with the worktree and is never shared with the parent.
 const worktreeCreatorFile = "agent-fleet-created-by"
@@ -728,8 +741,24 @@ func worktreeIntegration(parentDir, worktreeDir, targetBranch string, env []stri
 	return r, target
 }
 
+// repoIDWire is a row of GET /repos?view=ids.
+type repoIDWire struct {
+	Name          string `json:"name"`
+	WorkingCopyID string `json:"workingCopyId"`
+	Worktree      bool   `json:"worktree,omitempty"`
+}
+
+// HandleListRepos answers GET /repos. With ?view=ids it answers only which working copy each folder
+// holds, and runs no git: the full list can take seconds with many copies, too long for a check that
+// a dialog waits on. An Agent without the view answers the full list, which has the same fields.
 func HandleListRepos(w http.ResponseWriter, r *http.Request) {
-	repos, err := listRepos()
+	var repos any
+	var err error
+	if r.URL.Query().Get("view") == "ids" {
+		repos, err = listRepoIDs()
+	} else {
+		repos, err = listRepos()
+	}
 	if err != nil {
 		// 5xx, never an empty 200: the Console treats a 200 as "this is the whole list" and
 		// would blank the rail on a read error that says nothing about what is on disk.
@@ -737,6 +766,24 @@ func HandleListRepos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"repos": repos})
+}
+
+// listRepoIDs lists the folders listRepos does.
+func listRepoIDs() ([]repoIDWire, error) {
+	rows := []repoIDWire{}
+	entries, err := os.ReadDir(ReposRoot())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range entries {
+		dir := filepath.Join(ReposRoot(), e.Name())
+		if !e.IsDir() || repoJobActive(e.Name()) || (!IsGitRepo(dir) && !isSvnRepo(dir)) {
+			continue
+		}
+		_, _, linked := linkedGitDirs(dir)
+		rows = append(rows, repoIDWire{Name: e.Name(), WorkingCopyID: WorkingCopyID(dir), Worktree: linked})
+	}
+	return rows, nil
 }
 
 // listRepos builds the GET /repos list. The per-copy git answers come from listCache
@@ -1542,36 +1589,41 @@ func GitCreateBranch(dir, branch, sha string) bool {
 	return runOwnRepo(dir, "branch", branch, sha)
 }
 
-// MergedLocalBranches returns dir's local branches already contained in HEAD (safe to
-// delete — their commits live in the current line), excluding the checked-out branch.
-// Worktree-checked-out branches are also excluded (git refuses to delete those). The
-// cleanup survey uses this to propose merged temp/* branches left behind by removed
-// worktrees.
+// MergedLocalBranches returns dir's local branches that are contained in HEAD and that
+// `git branch -d` accepts, for the cleanup survey (merged temp/* branches left behind by
+// removed worktrees). The survey preselects these rows, so when in doubt leave one out.
+//
+// Never returned: a branch checked out in any worktree (the current one included); main,
+// master, develop and whatever origin/HEAD names, since a long-lived branch is often
+// "merged" without being finished; and a branch ahead of its upstream, which `-d` refuses
+// even when HEAD contains it.
 func MergedLocalBranches(dir string) []string {
-	// `--merged` (no ref) = merged into HEAD. Tab-separated so empty fields survive the
-	// split: name \t worktreepath (non-empty = checked out somewhere) \t HEAD ("*" =
-	// current). Skip the current branch and any worktree-checked-out branch (git refuses
-	// to delete those), plus the trunk.
-	out, err := Run(dir, "branch", "--merged",
-		"--format=%(refname:short)%09%(worktreepath)%09%(HEAD)")
+	// for-each-ref, not `branch --merged`: a bare --merged takes the next argument as its
+	// commit, and branch also lists a detached HEAD as a pseudo row. lstrip=2, not :short,
+	// which answers "heads/x" when a tag is also named x. runRaw, because the last row may
+	// end in empty fields that trimming would remove along with their tabs.
+	out, err := runRaw(dir, nil, "for-each-ref", "--merged=HEAD",
+		"--format=%(refname:lstrip=2)%09%(if)%(worktreepath)%(then)+%(end)%09%(upstream:trackshort)",
+		"refs/heads/")
 	if err != nil {
 		return nil
 	}
+	// Empty when the clone has no origin/HEAD, which matches no branch name.
+	ref, _ := refOutput(dir, nil, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+	defaultBranch := strings.TrimPrefix(ref, "refs/remotes/origin/")
 	var names []string
 	for _, ln := range strings.Split(out, "\n") {
-		if strings.TrimSpace(ln) == "" {
-			continue
-		}
 		f := strings.Split(ln, "\t")
-		if len(f) < 3 {
+		if len(f) != 3 {
 			continue
 		}
-		name, worktreePath, head := f[0], f[1], f[2]
-		if name == "" || name == "main" || name == "master" {
+		name, inWorktree, track := f[0], f[1] != "", f[2]
+		switch name {
+		case "", "main", "master", "develop", defaultBranch:
 			continue
 		}
-		if strings.TrimSpace(worktreePath) != "" || strings.TrimSpace(head) == "*" {
-			continue // checked out in a worktree or the current branch → not deletable
+		if inWorktree || strings.Contains(track, ">") { // ">" ahead, "<>" diverged
+			continue
 		}
 		names = append(names, name)
 	}

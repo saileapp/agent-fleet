@@ -5,6 +5,7 @@ import { rawJSON } from "../../../core/api/client.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import type { Tenant } from "../parts/adminShared.ts";
 
 export function TenantsList({
@@ -25,7 +26,7 @@ export function TenantsList({
       <div className="stage-head">
         <h4>{tr("admin.tenants_list")}</h4>
         {isSuper && (
-          <button className="primary" onClick={() => setAdding((v) => !v)}>
+          <button className="primary" data-settings-item="deployment.tenants.add" onClick={() => setAdding((v) => !v)}>
             <Icon name="add" /> {tr("admin.new_tenant")}
           </button>
         )}
@@ -63,6 +64,7 @@ export function NewTenant({ onCreated, onCancel }: { onCreated: () => void; onCa
   const toast = useToast();
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
+  useReportDirty(slug.trim() !== "" || name.trim() !== "");
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!slug.trim()) return;
@@ -75,7 +77,7 @@ export function NewTenant({ onCreated, onCancel }: { onCreated: () => void; onCa
     }
   };
   return (
-    <form className="new-tenant" onSubmit={submit}>
+    <form className="new-tenant" data-settings-item="deployment.tenants.add" onSubmit={submit}>
       <input {...NO_AUTOFILL} value={slug} onChange={(e) => setSlug(e.target.value)} placeholder={tr("admin.slug_ph")} autoFocus />
       <input {...NO_AUTOFILL} value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("admin.display_name_ph")} />
       <button type="submit" className="primary">{tr("admin.create")}</button>

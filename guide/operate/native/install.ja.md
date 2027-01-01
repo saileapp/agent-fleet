@@ -79,8 +79,8 @@ cd agent-fleet-native-<v>-linux-<arch>
 |---|---|
 | claude・codex・opencode・cursor・copilot・agy・rtk | ワークスペースの初回の起動で、`versions.json` で決まったバージョンを仮想の HOME に入れます。ネットワーク接続はこの処理にのみ必要です |
 | kiro（約 855 MB） | 初めて Kiro のセッションを起動したとき |
-| Grok Build | 頼むまで入りません。⚙設定 →「エージェント」のカードの「**Grok Build を導入**」で、決められたバージョンをホームディレクトリに入れます |
-| Muse Code | 頼むまで入りません。⚙設定 →「エージェント」のカードの「**Muse Code を導入**」で、決められたバージョンをホームディレクトリに入れます |
+| Grok Build | 頼むまで入りません。⚙設定 →「エージェント」の専用ページの「**Grok Build を導入**」で、決められたバージョンをホームディレクトリに入れます |
+| Muse Code | 頼むまで入りません。⚙設定 →「エージェント」の専用ページの「**Muse Code を導入**」で、決められたバージョンをホームディレクトリに入れます |
 
 ## データの置き場所
 
@@ -94,7 +94,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 
 ## リポジトリを OAuth でつなぐ
 
-非公開のリポジトリをクローン・プッシュするには、Console の **設定 → Git ホスティング**から GitHub、Bitbucket、GitLab、Gitea、Forgejo のいずれかをつなぎます。
+非公開のリポジトリをクローン・プッシュするには、Console の **設定 → 接続**から GitHub、Bitbucket、GitLab、Gitea、Forgejo のいずれかをつなぎます。
 トークンを貼り付けるだけなら、何も設定しなくても動きます。
 
 ワンクリックの「OAuth で接続」も使いたいときは、OAuth アプリを Console のテナントの設定で登録します（[連携に使う OAuth アプリを選ぶ](../../admin/access/oauth-apps.ja.md)）。環境変数はありません。

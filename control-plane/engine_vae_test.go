@@ -1,95 +1,16 @@
 package main
 
 import (
-	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelfile/modelfiletest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// vaeOversizedHeader is a file that DECLARES a header longer than the ceiling. Not a synthetic
-// impossibility: it is also the shape a `.ckpt` and a truncated upload land in, and all three have
-// to answer "nobody read it" rather than "no VAE in it".
-func vaeOversizedHeader() []byte {
-	out := make([]byte, 8, 64)
-	binary.LittleEndian.PutUint64(out, uint64(safetensorsHeadMax)+1)
-	return append(out, []byte(`{"first_stage_model.decoder.conv_in.weight":{}}`)...)
-}
-
-// The verdict read out of THIS deployment's bucket, which is the only road a row registered from
-// bytes already here has — there is no upstream URL, and there may never have been one the CP can
-// still reach (ADR 0085 P3 took the routes that re-read headers away).
-func TestEngineVaeOfObjectReadsTheStoredFile(t *testing.T) {
-	const key = "image/checkpoints/a.safetensors"
-	bundled := safetensorsFixture(t, []string{
-		"model.diffusion_model.input_blocks.0.0.weight",
-		"first_stage_model.decoder.conv_in.weight",
-	})
-	none := safetensorsFixture(t, []string{"model.diffusion_model.input_blocks.0.0.weight"})
-	for _, tc := range []struct {
-		name string
-		head []byte
-		err  error
-		want string
-	}{
-		{name: "bundled", head: bundled, want: engineVaeYes},
-		{name: "none", head: none, want: engineVaeNo},
-		// 🔴 The two that must NOT come out "no". A mark is a refusal to enable the row, and
-		// neither a header past the ceiling nor a bucket that would not answer is evidence about
-		// what the file contains.
-		{name: "header past the ceiling", head: vaeOversizedHeader(), want: engineVaeUnknown},
-		{name: "unreadable", err: errors.New("AccessDenied"), want: engineVaeUnknown},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bucket := &fakeEngineStorageHead{head: map[string][]byte{key: tc.head}}
-			if tc.err != nil {
-				bucket.prefixErr = map[string]error{key: tc.err}
-			}
-			got := engineVaeOfObject(t.Context(), "comfy", "checkpoint", key, newEngineStorage("models", bucket))
-			if got != tc.want {
-				t.Fatalf("verdict = %q, want %q", got, tc.want)
-			}
-			if len(bucket.prefixCalls[key]) == 0 {
-				t.Fatal("the bucket was never read")
-			}
-			if w := bucket.prefixCalls[key][0]; w != safetensorsHeadWindow {
-				t.Errorf("the first window was %d, want the cheap one (%d)", w, safetensorsHeadWindow)
-			}
-		})
-	}
-}
-
-// Everything the question does not apply to answers unknown without touching the bucket: a
-// megabyte pulled per registered part is a cost, and a verdict about a part or a LoRA is a fact
-// about the wrong file.
-func TestEngineVaeOfObjectAsksOnlyWhereItMeansSomething(t *testing.T) {
-	const key = "image/checkpoints/a.safetensors"
-	head := map[string][]byte{key: safetensorsFixture(t, []string{"first_stage_model.decoder.conv_in.weight"})}
-	for _, tc := range []struct{ name, provider, kind, key string }{
-		{"llm role", "llamacpp", "gguf", key},
-		{"lora", "comfy", engineModelKindLora, key},
-		{"pickle checkpoint", "comfy", "checkpoint", "image/checkpoints/a.ckpt"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bucket := &fakeEngineStorageHead{head: head}
-			if got := engineVaeOfObject(t.Context(), tc.provider, tc.kind, tc.key,
-				newEngineStorage("models", bucket)); got != engineVaeUnknown {
-				t.Fatalf("verdict = %q, want unknown", got)
-			}
-			if len(bucket.prefixCalls) != 0 {
-				t.Fatalf("the bucket was read anyway: %v", bucket.prefixCalls)
-			}
-		})
-	}
-	// And a deployment with no bucket at all, which must not panic on the way to unknown.
-	if got := engineVaeOfObject(t.Context(), "comfy", "checkpoint", key, nil); got != engineVaeUnknown {
-		t.Fatalf("verdict with no bucket = %q, want unknown", got)
-	}
-}
 
 func vaeTestRow(t *testing.T, st store.Store, id, verdict string, files ...store.EngineModelFile) {
 	t.Helper()
@@ -105,20 +26,20 @@ func vaeTestRow(t *testing.T, st store.Store, id, verdict string, files ...store
 	}
 }
 
-func vaeComfyAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store) {
+func vaeComfyAPI(t *testing.T) (engineadmin.Panel, *engineRuntimeState, store.Store) {
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st
 }
 
-func vaeModelRows(t *testing.T, a engineAdminAPI, e *engineRuntimeState) map[string]map[string]any {
+func vaeModelRows(t *testing.T, a engineadmin.Panel, e *engineRuntimeState) map[string]map[string]any {
 	t.Helper()
 	out := map[string]map[string]any{}
-	rows, _ := a.row(t.Context(), e)["model_rows"].([]map[string]any)
+	rows, _ := a.Row(t.Context(), e)["model_rows"].([]map[string]any)
 	for _, r := range rows {
 		id, _ := r["id"].(string)
 		out[id] = r
@@ -132,12 +53,12 @@ func vaeModelRows(t *testing.T, a engineAdminAPI, e *engineRuntimeState) map[str
 // that acted on them.
 func TestEngineVaeMarksOnlyWhatWasRead(t *testing.T) {
 	a, e, st := vaeComfyAPI(t)
-	vaeTestRow(t, st, "unread", engineVaeUnknown)
-	vaeTestRow(t, st, "hasvae", engineVaeYes)
-	vaeTestRow(t, st, "novae", engineVaeNo)
-	vaeTestRow(t, st, "declared", engineVaeNo,
+	vaeTestRow(t, st, "unread", modelfile.VaeUnknown)
+	vaeTestRow(t, st, "hasvae", modelfile.VaeYes)
+	vaeTestRow(t, st, "novae", modelfile.VaeNo)
+	vaeTestRow(t, st, "declared", modelfile.VaeNo,
 		store.EngineModelFile{Flag: "--vae", S3Key: "image/vae/sdxl_vae.safetensors"})
-	e.catalog.invalidate()
+	e.Catalog.Invalidate()
 
 	rows := vaeModelRows(t, a, e)
 	if rows["novae"]["vae_missing"] != true {
@@ -162,18 +83,18 @@ func TestPostModelReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 	h := newEngineLedgerHarness(t)
 	const key = "image/checkpoints/hand_registered.safetensors"
 	h.put(key, 6_900_000_000)
-	h.header(key, safetensorsFixture(t, []string{"model.diffusion_model.input_blocks.0.0.weight"}))
+	h.header(key, modelfiletest.Safetensors(t, []string{"model.diffusion_model.input_blocks.0.0.weight"}))
 	// A part in the same body: its header says nothing about the checkpoint that loads it, so it
 	// is not read at all.
 	h.put("image/vae/other.safetensors", 334_600_000)
-	h.header("image/vae/other.safetensors", safetensorsFixture(t, []string{"first_stage_model.decoder.conv_in.weight"}))
+	h.header("image/vae/other.safetensors", modelfiletest.Safetensors(t, []string{"first_stage_model.decoder.conv_in.weight"}))
 
 	code, out := adminModel(t, h.a, "POST", "image", "", `{"id":"hand","kind":"checkpoint","base_model":"sdxl",
 		"file_rows":[{"s3Key":"`+key+`"},{"flag":"--clip_l","s3Key":"image/vae/other.safetensors"}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("register = %d (%v)", code, out)
 	}
-	m, ok := engineCatalogModel(t.Context(), h.e, "hand")
+	m, ok := engineadmin.CatalogModel(t.Context(), h.e, "hand")
 	if !ok {
 		t.Fatal("no row was created")
 	}
@@ -181,14 +102,14 @@ func TestPostModelReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 	for _, f := range m.Files {
 		byFlag[f.Flag] = f
 	}
-	if byFlag[""].VaeBundled != engineVaeNo {
-		t.Fatalf("the checkpoint's verdict = %q, want %q", byFlag[""].VaeBundled, engineVaeNo)
+	if byFlag[""].VaeBundled != modelfile.VaeNo {
+		t.Fatalf("the checkpoint's verdict = %q, want %q", byFlag[""].VaeBundled, modelfile.VaeNo)
 	}
-	if byFlag["--clip_l"].VaeBundled != engineVaeUnknown {
+	if byFlag["--clip_l"].VaeBundled != modelfile.VaeUnknown {
 		t.Errorf("a part was given a verdict about itself: %+v", byFlag["--clip_l"])
 	}
-	if len(h.bucket.prefixCalls["image/vae/other.safetensors"]) != 0 {
-		t.Errorf("a part's header was read: %v", h.bucket.prefixCalls)
+	if len(h.bucket.PrefixCalls["image/vae/other.safetensors"]) != 0 {
+		t.Errorf("a part's header was read: %v", h.bucket.PrefixCalls)
 	}
 	// And the round trip: a body that CARRIES the verdict is believed, and the bucket is not
 	// re-read for it — which is what makes reading a row out of the panel and posting it back
@@ -200,12 +121,12 @@ func TestPostModelReadsTheVaeVerdictOutOfTheBucket(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("round trip = %d (%v)", code, out)
 	}
-	m, _ = engineCatalogModel(t.Context(), h2.e, "hand")
-	if f, _ := engineVaeCheckpoint(m); f.VaeBundled != engineVaeYes {
+	m, _ = engineadmin.CatalogModel(t.Context(), h2.e, "hand")
+	if f, _ := engineadmin.VaeCheckpoint(m); f.VaeBundled != modelfile.VaeYes {
 		t.Fatalf("the posted verdict = %q, want it carried through", f.VaeBundled)
 	}
-	if len(h2.bucket.prefixCalls) != 0 {
-		t.Errorf("the bucket was read for a fact the body already stated: %v", h2.bucket.prefixCalls)
+	if len(h2.bucket.PrefixCalls) != 0 {
+		t.Errorf("the bucket was read for a fact the body already stated: %v", h2.bucket.PrefixCalls)
 	}
 }
 
@@ -220,21 +141,21 @@ func TestCompleteSaysWhenTheVaeQuestionWasNeverAsked(t *testing.T) {
 	h.row(t, store.EngineModel{ID: "seeded", Kind: "checkpoint", BaseModel: "sdxl",
 		Files: []store.EngineModelFile{{S3Key: key}}})
 
-	answer := func(t *testing.T) engineCompleteAnswer {
+	answer := func(t *testing.T) engineadmin.CompleteAnswer {
 		t.Helper()
-		rec := h.call(t, h.a.completeModel, "POST", "/api/admin/engines/image/models/seeded/complete",
+		rec := h.call(t, h.a.CompleteModel, "POST", "/api/admin/engines/image/models/seeded/complete",
 			`{"check":true}`, map[string]string{"id": "seeded"})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("complete = %d %s", rec.Code, rec.Body.String())
 		}
-		var out engineCompleteAnswer
+		var out engineadmin.CompleteAnswer
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
 		return out
 	}
 	got := answer(t)
-	if got.Action != engineCompleteNone {
+	if got.Action != engineadmin.CompleteNone {
 		t.Fatalf("action = %q, want none — an unread header is not a gap", got.Action)
 	}
 	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "seeded.safetensors") {
@@ -243,7 +164,7 @@ func TestCompleteSaysWhenTheVaeQuestionWasNeverAsked(t *testing.T) {
 	// The control: the same row with the header READ says nothing. Without it, a warning emitted
 	// unconditionally would look identical.
 	h.row(t, store.EngineModel{ID: "seeded", Kind: "checkpoint", BaseModel: "sdxl",
-		Files: []store.EngineModelFile{{S3Key: key, VaeBundled: engineVaeYes}}})
+		Files: []store.EngineModelFile{{S3Key: key, VaeBundled: modelfile.VaeYes}}})
 	if got = answer(t); len(got.Warnings) != 0 {
 		t.Fatalf("warnings = %v on a row whose header was read", got.Warnings)
 	}
@@ -253,9 +174,9 @@ func TestCompleteSaysWhenTheVaeQuestionWasNeverAsked(t *testing.T) {
 // failure is inside the engine on every request, after the box has paid the checkpoint switch.
 func TestEngineVaeGuardRefusesEnable(t *testing.T) {
 	a, e, st := vaeComfyAPI(t)
-	vaeTestRow(t, st, "novae", engineVaeNo)
-	vaeTestRow(t, st, "unread", engineVaeUnknown)
-	e.catalog.invalidate()
+	vaeTestRow(t, st, "novae", modelfile.VaeNo)
+	vaeTestRow(t, st, "unread", modelfile.VaeUnknown)
+	e.Catalog.Invalidate()
 
 	code, out := adminModel(t, a, "PUT", "image", "novae", `{"enabled":true}`)
 	if code != http.StatusConflict {

@@ -216,6 +216,12 @@ interface LaunchModalProps {
   /** Keep Escape and Back here while a create is out, instead of letting them reach the dialog
    *  this one is stacked on. A new-space dialog always does. */
   holdKeys?: boolean;
+  /** A launch of a project's coordinator (ADR 0158): repo-less like `home`, with which it is passed,
+   *  in a folder the Agent keeps, with the execution method given by the kind and a first task.
+   *  `blocked`: `notice` says what has to be done first. */
+  coordinator?: { title: string; place: string; driverOf: (kind: string) => string; opens?: (kind: string) => boolean; blocked?: boolean };
+  /** What the opener has to say about this launch, above the form. */
+  notice?: ReactNode;
   onClose: () => void;
   /** Present when opened from the Start hub: the back action returns to it. */
   onBack?: () => void;
@@ -303,7 +309,7 @@ export function LaunchModal(props: LaunchModalProps) {
     <Modal
       title={
         <>
-          <Icon name="play" /> {props.home ? tr("launch.title_home") : props.newSpace ? tr("launch.title_new_space") : tr("launch.title", { repo })}
+          <Icon name="play" /> {props.coordinator ? props.coordinator.title : props.home ? tr("launch.title_home") : props.newSpace ? tr("launch.title_new_space") : tr("launch.title", { repo })}
         </>
       }
       onClose={onClose}
@@ -384,7 +390,7 @@ function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolea
   return [setEl, narrow];
 }
 
-function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
+function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, coordinator, notice, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
   const settings = useSettings();
   // Neither home nor a space has a working copy: no templates file, skills, subdir or worktree.
   const repoLess = home || space || newSpace;
@@ -498,7 +504,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // the tenant's and the member's driver default is not applied there; Details can still change it.
   const [driverPick, setDriverPick] = useState<string | null>(() => (spaceLaunch ? null : tenantDriver(uiState, initialKind)));
   // A managed-only kind has no Terminal choice, whatever a default or the catalog said earlier.
-  const driver = agentOf(kind).managedDriver && agentOf(kind).terminalDriver === false ? "managed" : (driverPick ?? (agentOf(kind).managedDriver ? "managed" : ""));
+  const driver = coordinator ? coordinator.driverOf(kind) : agentOf(kind).managedDriver && agentOf(kind).terminalDriver === false ? "managed" : (driverPick ?? (agentOf(kind).managedDriver ? "managed" : ""));
+  // The Agent writes this launch's first prompt, so there is no box for one, and what the home
+  // launch's draft holds is neither sent nor cleared.
+  const noPrompt = !!coordinator?.opens?.(kind);
   // The CP's answer, or the kinds list, can arrive after the dialog opened: fill in only what the
   // member has not edited by hand.
   const mounted = useRef(false);
@@ -1213,9 +1222,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       routeConnection: chosenRoute === "bedrock" && bedrockPick ? bedrockConnection(bedrockPick.id, bedrockRegion) : savedCatalogConnection || catalogConnection || undefined,
       startMode: hasStartMode ? startMode : "normal",
       skipPermissions: hasPermChoice ? skipPerm : undefined,
-      prompt: prompt.trim(),
+      prompt: noPrompt ? "" : prompt.trim(),
       title: title.trim(),
-      images: canPasteImage ? images.flatMap((x) => (x.file ? [x.file] : [])) : [],
+      images: canPasteImage && !noPrompt ? images.flatMap((x) => (x.file ? [x.file] : [])) : [],
       worktree,
       subdir: repoLess ? "" : subdir,
       base: worktree ? wtBase : "",
@@ -1238,11 +1247,13 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       // An unsuccessful launch leaves the fields here for the next attempt.
       if (!r.incomplete || r.incomplete.saved || r.incomplete.held) {
         if (shared?.clearAfterLaunch) shared.clearAfterLaunch();
-        else if (!repo || launchDraftStillClaimed(repo, draftClaim.current)) {
+        else if (!noPrompt && (!repo || launchDraftStillClaimed(repo, draftClaim.current))) {
           clearPromptDraft();
           attach.clear();
         }
       }
+      // onClose leaves a hub that a newer opening took over on screen: it must not stay locked.
+      setBusy(false);
       onClose();
       return;
     }
@@ -1293,12 +1304,12 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // Files the picked agent cannot take: launching would drop them from the draft unsent, so the
   // launch waits until they are removed or an agent that takes them is picked. Only a shared
   // draft can hold them; a dialog's own draft drops them on the switch.
-  const filesStuck = !canPasteImage && images.length > 0;
+  const filesStuck = !noPrompt && !canPasteImage && images.length > 0;
   // Existing-branch mode is only launchable once a branch is picked.
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = !(coordinator && (coordinator.blocked || (!noPrompt && !prompt.trim() && !images.length))) && kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.
@@ -1414,7 +1425,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               {someNoKey && (
                 <span className="ui-field-hint launch-route-nokey">
                   {tr("launch.route_no_key_hint")}{" "}
-                  <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("credentials")}>
+                  <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("credentials", { target: kind })}>
                     {tr("agents.runs_on_link")}
                   </button>
                 </span>
@@ -1607,7 +1618,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           <FieldLabel
             as="span"
             rowClassName="launch-prompt-label"
-            info={tr("launch.first_prompt_empty") + " " + tr("launch.first_prompt_note") + (canPasteImage ? " " + tr("launch.attach_note") : "")}
+            info={(coordinator ? "" : tr("launch.first_prompt_empty") + " ") + tr("launch.first_prompt_note") + (canPasteImage ? " " + tr("launch.attach_note") : "")}
             trailing={
             <span className="launch-prompt-tools">
               {/* + attach: the paste-less path. Mobile keyboards can't paste images into
@@ -1660,7 +1671,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
             </span>
             }
           >
-            {tr("launch.first_prompt")}
+            {tr(coordinator ? "launch.first_task" : "launch.first_prompt")}
           </FieldLabel>
           {/* In the flow, between the label row and the box: the dialog body scrolls, and an
               absolutely placed panel this tall was cut off at its bottom edge. */}
@@ -1704,7 +1715,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
             onDragOver={onDragOver}
             onDrop={onDrop}
             rows={4}
-            placeholder={tr("launch.first_prompt_ph")}
+            placeholder={tr(coordinator ? "launch.first_task_ph" : "launch.first_prompt_ph")}
           />
           {!space && agentBlock}
           {filesStuck && <span className="ui-field-hint ui-field-hint--warn" role="status">{tr("launch.attach_not_taken")}</span>}
@@ -1728,7 +1739,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           <div className="ui-field">
             <span className="ui-field-label">{tr("launch.field.location")}</span>
             <span className="ui-field-hint">
-              <Trans k="start.home_note" components={[<code />]} />
+              {coordinator ? coordinator.place : <Trans k="start.home_note" components={[<code />]} />}
             </span>
           </div>
         ) : !allowWorktree ? (
@@ -1761,7 +1772,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           onToggle={() => toggleSection("place", placeOpen, setPlaceOpen)}
         >
             <div className="ui-field">
-            <div className="ui-seg">
+            <div className="ui-seg launch-seg">
               <button type="button" className={"seg-btn" + (worktree ? " seg-btn--active" : "")} onClick={() => setWorktree(true)}>
                 <Icon name="repo-forked" /> {tr("launch.new_worktree")}
                 <span className="seg-sub">{tr("launch.new_worktree_sub")}</span>
@@ -1783,7 +1794,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                 {/* Branch: create a new one, or use an existing branch as it is. */}
                 <div className="ui-field">
                   <span className="ui-field-label">{tr("launch.field.branch")}</span>
-                  <div className="ui-seg">
+                  <div className="ui-seg launch-seg">
                     <button
                       type="button"
                       className={"seg-btn" + (branchMode === "new" ? " seg-btn--active" : "")}
@@ -1957,10 +1968,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               Terminal (CLI) choice to offer at all — driver stays "managed" unconditionally,
               set once at mount/kind-change (see setDriver above), so skipping the toggle here
               cannot leave a stale "" driver behind. */}
-          {agentOf(kind).managedDriver && agentOf(kind).terminalDriver !== false && (
+          {!coordinator && agentOf(kind).managedDriver && agentOf(kind).terminalDriver !== false && (
             <div className="ui-field">
               <span className="ui-field-label">{tr("launch.field.driver")}</span>
-              <div className="ui-seg">
+              <div className="ui-seg launch-seg">
                 <button
                   type="button"
                   className={"seg-btn" + (driver === "managed" ? " seg-btn--active" : "")}
@@ -2063,7 +2074,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               )}
             </div>
           )}
-          <div className="ui-field launch-own-default">
+          {/* A coordinator's execution method is not the member's choice, so not a default to keep. */}
+          {!coordinator && <div className="ui-field launch-own-default">
             <FieldLabel
               as="span"
               plain
@@ -2089,7 +2101,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               </span>
             )}
             {ownProblem && <span className="ui-field-hint ui-field-hint--warn">{tr(("launch.own_default_no_" + ownProblem) as never)}</span>}
-          </div>
+          </div>}
     </>
   );
 
@@ -2199,7 +2211,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     <>
       {/* What -> where -> details (ADR 0142 decision 7). */}
       <div className="ui-modal-body">
-        {promptBlock}
+        {notice}
+        {!noPrompt && promptBlock}
         {locationBlock}
         {detailsSection}
         {detailsNotes}

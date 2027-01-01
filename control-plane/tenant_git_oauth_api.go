@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/connectsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 )
 
 // Admin API for the tenant's git provider OAuth apps (docs/log/71 §71.4 + ADR0052).
@@ -51,15 +54,15 @@ func gitOAuthScopeLists(provider string) []gitOAuthScopeList {
 		return nil
 	}
 	var base []string
-	for _, sc := range strings.Fields(jiraScopes) {
+	for _, sc := range strings.Fields(connectsrv.JiraScopes) {
 		if sc != "offline_access" {
 			base = append(base, sc)
 		}
 	}
 	return []gitOAuthScopeList{
 		{Group: "base", Classic: base},
-		{Group: scopeGroupJiraSoftware, Granular: strings.Fields(jiraSoftwareScopes)},
-		{Group: scopeGroupConfluence, Classic: strings.Fields(confluenceClassicScopes), Granular: strings.Fields(confluenceGranularScopes)},
+		{Group: connectsrv.GroupJiraSoftware, Granular: strings.Fields(connectsrv.JiraSoftwareScopes)},
+		{Group: connectsrv.GroupConfluence, Classic: strings.Fields(connectsrv.ConfluenceClassicScopes), Granular: strings.Fields(connectsrv.ConfluenceGranularScopes)},
 	}
 }
 
@@ -143,14 +146,14 @@ func (m *manager) githubCard(ctx context.Context, tenantID string, b *gitOAuthBo
 		return err
 	}
 	b.Source, b.IsDefault = app.Source, app.Default
-	if app.Source == ghSourceCustom {
+	if app.Source == githubapp.SourceCustom {
 		b.AppType, b.AppTypeBy, b.InstallURL = app.Type, app.TypeBy, app.InstallURL
 	} else {
 		b.ClientID = ""
 	}
 	b.Builtin = &githubBuiltinWire{
-		OAuthApp:      m.githubBuiltinAvailable(ghSourceBuiltinOAuth),
-		GitHubApp:     m.githubBuiltinAvailable(ghSourceBuiltinApp),
+		OAuthApp:      m.githubBuiltinAvailable(githubapp.SourceBuiltinOAuth),
+		GitHubApp:     m.githubBuiltinAvailable(githubapp.SourceBuiltinApp),
 		OffByOperator: m.githubBuiltinOff,
 	}
 	return nil
@@ -344,13 +347,13 @@ func (g githubSave) auditDetail() string {
 func (m *manager) prepareGitHubSave(b *gitOAuthBody) (githubSave, *apiError) {
 	src := strings.TrimSpace(b.Source)
 	if src == "" {
-		src = ghSourceCustom
+		src = githubapp.SourceCustom
 	}
 	switch src {
-	case ghSourceNone:
+	case githubapp.SourceNone:
 		b.ClientID = ""
 		return githubSave{source: src}, nil
-	case ghSourceBuiltinOAuth, ghSourceBuiltinApp:
+	case githubapp.SourceBuiltinOAuth, githubapp.SourceBuiltinApp:
 		if !m.githubBuiltinAvailable(src) {
 			return githubSave{}, &apiError{http.StatusBadRequest, "builtin_unavailable",
 				"this deployment does not offer the built-in GitHub app " + src}
@@ -359,7 +362,7 @@ func (m *manager) prepareGitHubSave(b *gitOAuthBody) (githubSave, *apiError) {
 		// app without rewriting rows.
 		b.ClientID = ""
 		return githubSave{source: src}, nil
-	case ghSourceCustom:
+	case githubapp.SourceCustom:
 	default:
 		return githubSave{}, &apiError{http.StatusBadRequest, "bad_source", "unknown source: " + src}
 	}
@@ -368,19 +371,19 @@ func (m *manager) prepareGitHubSave(b *gitOAuthBody) (githubSave, *apiError) {
 	}
 	g := githubSave{source: src}
 	if raw := strings.TrimSpace(b.InstallURL); raw != "" {
-		page, ok := normalizeGitHubAppURL(raw)
+		page, ok := githubapp.NormalizeURL(raw)
 		if !ok {
 			return githubSave{}, &apiError{http.StatusBadRequest, "bad_install_url",
 				"the install URL must be https://github.com/apps/<app name>"}
 		}
 		g.installURL = page
 	}
-	appType, by, perr := ghProbeAppType(b.ClientID)
+	appType, by, perr := githubapp.ProbeType(b.ClientID)
 	if perr != nil {
-		return githubSave{}, &apiError{http.StatusBadRequest, perr.code, perr.msg}
+		return githubSave{}, &apiError{http.StatusBadRequest, perr.Code, perr.Msg}
 	}
 	g.appType, g.appTypeBy = appType, by
-	if appType == ghTypeOAuthApp {
+	if appType == githubapp.TypeOAuthApp {
 		// An OAuth App has nothing to install; a stale URL from an earlier app would
 		// send members to the wrong place.
 		g.installURL = ""
@@ -432,7 +435,7 @@ func (a tenantGitOAuthAPI) availability(w http.ResponseWriter, r *http.Request, 
 	}
 	// A GitHub App reaches only the repositories it is installed on, so the member is
 	// shown where to install it before connecting rather than after a clone fails.
-	if app, ok, err := a.mgr.githubOAuthApp(r.Context(), mv.TenantID); err == nil && ok && app.Type == ghTypeGitHubApp {
+	if app, ok, err := a.mgr.githubOAuthApp(r.Context(), mv.TenantID); err == nil && ok && app.Type == githubapp.TypeGitHubApp {
 		out[gitOAuthGitHub] = map[string]any{"configured": true, "app_type": app.Type, "install_url": app.InstallURL}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -440,7 +443,7 @@ func (a tenantGitOAuthAPI) availability(w http.ResponseWriter, r *http.Request, 
 
 // gitOAuthRedirectURI is the callback the tenant has to register with the provider, or
 // "" when the flow has none. One definition, used by the admin form and by the flow
-// itself (oauth_bitbucket.go), so the value shown can never drift from the value sent.
+// itself (internal/connectsrv), so the value shown can never drift from the value sent.
 // (GitHub uses the device flow and has none; Bitbucket and Jira are code grants.)
 func (m *manager) gitOAuthRedirectURI(provider string) string {
 	if m.publicBaseURL == "" {
@@ -450,7 +453,7 @@ func (m *manager) gitOAuthRedirectURI(provider string) string {
 	case gitOAuthBitbucket, gitOAuthJira:
 		return strings.TrimRight(m.publicBaseURL, "/") + "/api/oauth/" + provider + "/callback"
 	case gitOAuthTeams:
-		return strings.TrimRight(m.publicBaseURL, "/") + teamsOAuthCallbackPath
+		return strings.TrimRight(m.publicBaseURL, "/") + teamssignin.CallbackPath
 	}
 	return ""
 }

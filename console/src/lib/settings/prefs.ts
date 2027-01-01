@@ -14,7 +14,9 @@ import {
   ASSISTANT_RECOMMENDED_MODEL,
   CJK_FONT_AUTO,
   DEFAULT_MODEL,
+  SWIPE_SWITCH_MODES,
   type AppearanceShuffleMode,
+  type SwipeSwitch,
 } from "./options.ts";
 import { IMAGE_PROVIDERS } from "./imageProviders.ts";
 import { mergeRepoMaps, normalizeRepoMap, type RepoMap } from "./repoMap.ts";
@@ -113,6 +115,8 @@ const normalizeStringList = (v: unknown): string[] =>
 const normalizeAppearanceShuffle = (v: unknown): AppearanceShuffleMode =>
   APPEARANCE_SHUFFLE_MODES.find((m) => m.id === v)?.id ?? "off";
 
+const normalizeSwipeSwitch = (v: unknown): SwipeSwitch => SWIPE_SWITCH_MODES.find((m) => m.id === v)?.id ?? "auto";
+
 const PREFS = {
   termFont: synced("Source Code Pro"),
   termSize: synced(13),
@@ -128,6 +132,9 @@ const PREFS = {
   chatFont: synced("システム"), // i18n-exempt: raw font value matched in fontStack
   chatSize: synced(14),
   lineNumbers: synced(true),
+  /** The spinner of a working agent or assistant is a running cat (ui/WorkSpinner). Off shows the
+   *  plain spinner. */
+  nyanSpinner: synced(true),
   wrap: synced(false),
   tabSize: synced(4),
   minimap: synced(true),
@@ -144,6 +151,9 @@ const PREFS = {
   /** Main-area layout profile. Stored only on this device; each profile's
    * concrete layout remains per user, tenant and browser tab. */
   paneLayout: deviceLocal<"split" | "tabs">("tabs"),
+  /** Does swiping switch views and sessions (app/swipeSwitch.ts)? Device-local: it corrects what
+   * this device reports about itself. */
+  swipeSwitch: deviceLocal<SwipeSwitch>("auto", { normalize: normalizeSwipeSwitch }),
   // UI display language (docs/log/28 / ADR 0016), "ja" | "en". Unlike theme this is not
   // device-local: it syncs through the server so the language follows the person onto every
   // device. The default comes from the browser language, falling back to Japanese (detectLocale).
@@ -824,6 +834,16 @@ export const isDeviceLocalSetting = (key: keyof Settings): boolean => DEVICE_LOC
  *  settings export, and an import never applies them. */
 const MACHINE_WRITTEN: ReadonlySet<string> = new Set<Key>(["browserTimeZone"]);
 export const isMachineWrittenSetting = (key: string): boolean => MACHINE_WRITTEN.has(key);
+
+/** Keys that grow as the member works and that nobody sets by hand. Written from two tabs at once, the
+ *  later value goes in without a word: there is nothing to press again. */
+const LEARNED: ReadonlySet<string> = new Set<Key>(["quickReplies", "ssmHostUsage", "launchHistory"]);
+export const isLearnedSetting = (key: string): boolean => LEARNED.has(key) || MACHINE_WRITTEN.has(key);
+
+/** Accumulated keys whose stores write a list without entries as { v, items: [] } when the member
+ *  deletes the last one (lib/launchTemplates.ts, lib/promptHistory.ts). A bare empty value is a loss. */
+const MARKS_DELETION: ReadonlySet<string> = new Set<Key>(["launchTemplates", "launchHistory"]);
+export const marksDeletion = (key: string): boolean => MARKS_DELETION.has(key);
 
 export const isAgentDefaultedSetting = (key: keyof Settings): boolean => AGENT_DEFAULTED.has(key);
 

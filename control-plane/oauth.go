@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,8 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/localredirect"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -260,6 +264,26 @@ func (c config) session(r *http.Request) (sessionClaims, bool) {
 	return claims, true
 }
 
+// callbackCaller identifies the browser that reached a sign-in callback. The path is
+// auth-exempt, so nothing upstream has done it: under AUTH=oauth the Console session cookie is
+// verified here, and re-authorized the way authGate does on every other request; under
+// AUTH=proxy the gateway's identity header decides (an absent one fails closed); under
+// AUTH=dev the one fixed user is the caller.
+func (c config) callbackCaller(r *http.Request) (store.Identity, bool) {
+	if c.mgr.authMode == "oauth" {
+		claims, ok := c.session(r)
+		if !ok {
+			return store.Identity{}, false
+		}
+		if allowed, _ := c.sessionAllowed(r.Context(), claims); !allowed {
+			return store.Identity{}, false
+		}
+		return c.linkCaller(r, claims)
+	}
+	ident, aerr := c.mgr.identityFor(r.Context(), r)
+	return ident, aerr == nil
+}
+
 // sessionAllowed re-runs the authorization check for an established session
 // against the provider it was issued by. A session whose provider is no longer
 // configured is denied (the operator removed that IdP = that door is closed).
@@ -293,35 +317,43 @@ func (c config) sessionAllowed(ctx context.Context, claims sessionClaims) (bool,
 
 // identityStillAllowed is sessionAllowed for someone who presents no session — a PAT or an MCP
 // OAuth grant. It answers false only on a DEFINITIVE denial: every provider the identity signed in
-// with says no, and the inputs behind that (allowlist file, roster lookup) were readable. The caller
-// revokes permanently on false, so anything uncertain — a provider that cannot say (GitHub after a
-// restart or during an outage), an unreadable allowlist file, a failed roster lookup, a provider
-// that offers no verdict — answers true. "Unreadable" is judged on the reads the verdict itself
-// made (entryReadFaults), not on a separate probe that a later read could contradict.
+// with says no, and the inputs behind that (allowlist file, roster lookup, tenant provider
+// definitions) were readable. The caller revokes permanently on false, so anything uncertain — a
+// provider that cannot say (GitHub after a restart or during an outage), an unreadable allowlist
+// file, a failed roster lookup, a stale provider definition, a provider that offers no verdict —
+// answers true. "Unreadable" is judged on the reads the verdict itself made
+// (auth.WithEntryReadFault), not on a separate probe that a later read could contradict.
+//
+// A denial is judged a second time on reads that skip the caches: another replica may have admitted
+// the person less than a TTL ago. An allow, or an undecided first answer, costs no extra read.
 func (c config) identityStillAllowed(ctx context.Context, ident store.Identity) bool {
 	links, err := c.mgr.store.ListLinkedProviders(ctx, ident.ID)
 	if err != nil || len(links) == 0 {
 		return true
 	}
-	denied := false
+	return !c.linksDenied(ctx, ident, links) || !c.linksDenied(auth.WithFreshEntryReads(ctx), ident, links)
+}
+
+// linksDenied reports whether every one of links (at least one) gives a definitive "no".
+func (c config) linksDenied(ctx context.Context, ident store.Identity, links []store.LinkedProvider) bool {
 	for _, l := range links {
-		p, _ := c.providerFor(ctx, l.Provider).(auth.EntryVerdictor)
+		// Resolving the provider is part of the judgment: a tenant-defined one may come from a stale definition.
+		judgeCtx, readFailed := auth.WithEntryReadFault(ctx)
+		p, _ := c.providerFor(judgeCtx, l.Provider).(auth.EntryVerdictor)
 		if p == nil {
-			return true
+			return false
 		}
 		email := l.Email
 		if email == "" {
 			email = ident.Email
 		}
-		faults := entryReadFaults.Load()
-		v := p.EntryVerdict(ctx, auth.Principal{Provider: l.Provider, Subject: l.Subject, Email: email, Verified: true})
-		if v != auth.EntryDenied || entryReadFaults.Load() != faults {
+		v := p.EntryVerdict(judgeCtx, auth.Principal{Provider: l.Provider, Subject: l.Subject, Email: email, Verified: true})
+		if v != auth.EntryDenied || readFailed.Load() {
 			// Not a definitive "no": either undecided, or a read behind the "no" failed.
-			return true
+			return false
 		}
-		denied = true
 	}
-	return !denied
+	return true
 }
 
 // --- carrying the IdP subject downstream (docs/log/61 §61.5) -------------------
@@ -378,7 +410,7 @@ func sessionLoginRef(ctx context.Context) (loginRef, bool) {
 // exact email, or "@example.com" for a whole domain. All sources empty => deny
 // all (fail closed). This is the deployment-wide list; a provider may declare its
 // own (AF_OIDC_<ID>_ALLOWED_*), in which case that one applies instead.
-func (c config) emailAllowed(email string) bool {
+func (c config) emailAllowed(ctx context.Context, email string) bool {
 	email = strings.ToLower(strings.TrimSpace(email))
 	at := strings.LastIndexByte(email, '@')
 	if email == "" || at < 0 {
@@ -391,7 +423,7 @@ func (c config) emailAllowed(email string) bool {
 	if c.allowEmailsFile != "" {
 		b, err := os.ReadFile(c.allowEmailsFile)
 		if err != nil {
-			entryReadFaults.Add(1)
+			auth.NoteEntryReadFault(ctx)
 			return false
 		}
 		for _, line := range strings.Split(string(b), "\n") {
@@ -609,6 +641,7 @@ func (c config) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("oauth: provider %s exchange: %v", p.ID(), err)
+		c.tellSecretExpired(r.Context(), p, err)
 		if errors.Is(err, auth.ErrNotAllowed) { // e.g. a tid outside ALLOWED_TIDS
 			loginRedirect(w, r, "forbidden", tenant)
 		} else {
@@ -804,26 +837,24 @@ func (c config) authGate(next http.Handler) http.Handler {
 			return
 		}
 		// Likewise for /mcp-oauth while it is not served.
-		if (r.URL.Path == mcpOAuthAuthorize || r.URL.Path == mcpOAuthConsent) && !c.mgr.mcpOAuthServed.Load() {
+		if (r.URL.Path == mcpoauth.AuthorizePath || r.URL.Path == mcpoauth.ConsentPath) && !c.mgr.mcpOAuth.Served() {
 			next.ServeHTTP(w, r)
 			return
 		}
 		// And for the SSH sign-in pages.
 		// A 404 here, not a pass to the route: a cross-origin write would meet the browser write
 		// gate's 403 first, which would tell that the route exists.
-		if sshRoutesOff(r.URL.Path) && !c.mgr.sshSigninServed.Load() {
+		if sshsrv.GatedRoute(r.URL.Path) && !c.mgr.ssh().Served() {
 			http.NotFound(w, r)
 			return
 		}
 		// The newest helper version rides every answer of a served sign-in page, the login redirect
 		// included; a helper the policy refuses is told so before it is sent to a login it cannot use.
-		if r.Method == http.MethodGet && path.Clean(r.URL.Path) == sshLoginPath && c.mgr.sshSigninServed.Load() {
-			if p := c.mgr.sshHelper.Load(); p != nil {
-				p.announce(w)
-			}
+		if r.Method == http.MethodGet && path.Clean(r.URL.Path) == sshsrv.LoginPath && c.mgr.ssh().Served() {
+			c.mgr.ssh().AnnounceHelperVersion(w)
 		}
-		if c.mgr.sshLoginTooOld(r) {
-			sshHelperOldPage(w, r)
+		if c.mgr.ssh().LoginTooOld(r) {
+			sshsrv.OldHelperPage(w, r)
 			return
 		}
 		claims, ok := c.session(r)
@@ -1006,4 +1037,10 @@ func (c config) loginButtons(ctx context.Context, next, lang, tenant string, all
 		return `<div class="err">` + auth.LoginText[lang].ErrTenantNoProvider + `</div>`
 	}
 	return b.String()
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

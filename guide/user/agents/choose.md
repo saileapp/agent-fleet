@@ -1,6 +1,6 @@
 ---
 audience: "anyone choosing and connecting the agent their sessions run"
-source_of_truth: "the Console's Settings > Model credentials and Settings > Agents"
+source_of_truth: "the Console's Settings > Agents: Connection status, each agent's page and each shared provider's page"
 ---
 
 # Choose an agent
@@ -44,9 +44,20 @@ Both are terminal only, with no conversation, states or notifications.
 
 ## Connect
 
-Open **⚙Settings → Model credentials** and connect on the card of the agent you want. The steps differ per card, so follow each page in the table above.
-Model credentials groups cards by provider or destination: Anthropic, OpenAI, opencode.ai, Google, Meta, "GitHub, Cursor, Grok Build, Kiro", Other providers, Amazon Bedrock and Self-hosted. Each provider's card contains its API key and lists the agents that can use it under "**Usable by**". AWS profiles designated as model routes and the deployment's engine appear as read-only entries.
-A card appears only while the workspace is running and your organization's policy allows that agent.
+Open **⚙Settings → Agents**. Open the agent you want from the list and connect under "**Sign-in**". The steps differ per agent, so follow each page in the table above.
+API keys that several agents can use (Anthropic, OpenAI, Gemini) each have a page under "**Shared keys and providers**" in the same list, which names the agents that can use the key ("**Agents that can use it**"). You cannot limit a key to some of them. Amazon Bedrock (the AWS profiles designated as model routes) and the deployment's engine have a page there too, with nothing to enter.
+The agents appear only while the workspace is running.
+
+"**Connection status**", the first page, shows every agent your organization's policy allows.
+
+![Connection status: a notice that a login has expired with a button to sign in again, a diagram with lines from the agents to the model providers they can use, and a table of the agents with their state, what they can use now and what is left](../../assets/agents-status-en-light.webp)
+
+- A login that has expired is listed at the top, with a button that opens the agent's page.
+- The diagram joins each agent to the model providers it can use. It starts with "**Only shared**", the providers that several agents can use. "**All**" adds the ones only one agent uses. A dashed line is a login or key that one agent keeps for itself. A faint one cannot be used now.
+- The table has the same as text, with each agent's state. "**Left**" is what remains of the subscription, for the limit closest to running out, and when it was read. It shows "—" when the agent reports no limit or its sign-in is not in use.
+- Select a name to open its page.
+
+Once connected:
 
 - A connected card reads "**Connected**". claude and codex also show the account's email and plan.
 - A change to a connection takes effect at once.
@@ -66,17 +77,17 @@ Running sessions continue. The current sign-in remains active until the new sign
 
 ## Choose the behavior
 
-In **⚙Settings → Agents**, each card's "**Behavior**" sets the initial values for new sessions. The last-used settings for a repository take precedence.
+On an agent's page in **⚙Settings → Agents**, "**Behavior**" sets the initial values for new sessions. The last-used settings for a repository take precedence.
 
-Each card in **⚙Settings → Agents** also includes the following controls and information.
+The page also has the following controls and information.
 
-- "**Use this agent**": off hides the agent from every launch and refuses a launch that names it. "**Reset my settings**" at the top of the page brings it back (llama.cpp has its own "**Use llama.cpp**" instead).
+- "**Use this agent**": off hides the agent from every launch and refuses a launch that names it. Its page stays in the list as "**Off**", so you can switch it on again (llama.cpp has its own "**Use llama.cpp**" instead). A Workspace that has not been updated yet leaves the agent out of the list: use "**Reset my settings**" on Connection status, which switches every agent on again.
 - "**Default route**" applies to sessions started without an explicit route when the organization restricts routes. Only allowed routes are offered.
-- "**Runs on**": the routes the agent can use now, with a link to Model credentials.
+- "**Model providers it can use**": the routes the agent can run on, how each is paid for, and whether it is ready.
 
 A Bedrock default stores the designated AWS profile. A llama.cpp default stores the custom endpoint. If the default route is unavailable at launch, the launch fails without switching routes.
 
-![The Behavior block of the GitHub Copilot card, open: Default model, Default effort, Models to exclude (+ Add a model), Start mode, Tool permissions and RTK (token savings)](../../assets/agents-behavior-en-light.webp)
+!["Behavior" on the GitHub Copilot page: Default route, Default model, Default effort, Models to exclude (+ Add a model), Start mode, Tool permissions and RTK (token savings)](../../assets/agents-behavior-en-light.webp)
 
 | Setting | Behavior |
 |---|---|
@@ -129,12 +140,12 @@ The workspace image is too old to handle RTK and the other settings. [Recreate t
 
 ### The model I want is not offered
 
-Check that it is not under that card's "**Models to exclude**". Other causes are in
+Check that it is not under that agent's "**Models to exclude**". Other causes are in
 [Fix an agent's login or a missing model](../troubleshooting/agents.md#the-model-you-want-is-not-offered-or-launching-with-it-is-refused).
 
 ### The agent stopped because its sign-in expired
 
-Press "**Re-authenticate**" on the error and that agent's card opens in **⚙Settings → Model credentials**. Sign in again and the session can carry on where it stopped.
+Press "**Re-authenticate**" on the error and that agent's page opens in **⚙Settings → Agents**. Sign in again and the session can carry on where it stopped.
 The details are in [Fix an agent's login or a missing model](../troubleshooting/agents.md#the-agent-stopped-saying-its-login-has-expired).
 
 ## Related

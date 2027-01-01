@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { scrollRail } from "../../test/scrollRail.ts";
 import { t } from "../../lib/i18n/index.ts";
 
 const scheduleList = vi.fn();
@@ -14,6 +15,8 @@ const scheduleRuns = vi.fn(async () => ({ runs: [] }));
 const schedulePause = vi.fn();
 const scheduleRunNow = vi.fn();
 const scheduleDelete = vi.fn();
+const shelf = vi.fn((): unknown => ({ sessions: null, pending: false }));
+vi.mock("../sessions/useShelf.ts", () => ({ useShelf: () => null, useShelfRead: () => shelf() }));
 vi.mock("./api.ts", () => ({
   teamsPermission: async () => null,
   scheduleList: (...a: unknown[]) => scheduleList(...a),
@@ -257,6 +260,79 @@ describe("SchedulesSection reveal", () => {
     expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
     localStorage.removeItem("af-section-schedules");
   });
+
+  it("lists a row outside the active working set when it is asked for, and scrolls to it once it is there", async () => {
+    const { setSetting } = await import("../../lib/settings.ts");
+    const { useSchedulesStore } = await import("./store.ts");
+    useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute("data-sched-id") ?? "");
+    };
+    setSetting("workingSets", [{ id: "w1", name: "w1", repos: ["elsewhere"], convs: [], sessions: [], schedules: [] }]);
+    setSetting("workingSetActive", "w1");
+    scheduleList.mockResolvedValue([sched]);
+    await render();
+    expect(host.querySelector('[data-sched-id="sch_1"]')).toBeNull();
+    await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+    await act(async () => await new Promise((r) => setTimeout(r, 40)));
+    expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
+    expect(scrolled).toContain("sch_1");
+    await act(async () => setSetting("workingSetActive", ""));
+    await act(async () => setSetting("workingSetActive", "w1"));
+    expect(host.querySelector('[data-sched-id="sch_1"]')).toBeNull();
+    setSetting("workingSets", []);
+    setSetting("workingSetActive", "");
+  });
+});
+
+it("owes no scroll once another working set is chosen", async () => {
+  const { setSetting } = await import("../../lib/settings.ts");
+  const { useSchedulesStore } = await import("./store.ts");
+  useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.getAttribute("data-sched-id") ?? "");
+  };
+  const set = (id: string) => ({ id, name: id, repos: [], convs: [], sessions: [], schedules: ["sch_1"] });
+  setSetting("workingSets", [set("w1"), set("w2")]);
+  setSetting("workingSetActive", "w1");
+  let list!: (v: (typeof sched)[]) => void;
+  scheduleList.mockReturnValue(new Promise<(typeof sched)[]>((r) => (list = r)));
+  await render();
+  await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+  await act(async () => setSetting("workingSetActive", "w2"));
+  await act(async () => list([sched]));
+  await act(async () => await new Promise((r) => setTimeout(r, 40)));
+  expect(host.querySelector('[data-sched-id="sch_1"]')).not.toBeNull();
+  expect(scrolled).toEqual([]);
+  setSetting("workingSets", []);
+  setSetting("workingSetActive", "");
+});
+
+it("drops a scroll that was already booked when the tenant changes", async () => {
+  const { useSchedulesStore } = await import("./store.ts");
+  const { useTenantStore } = await import("../../core/store/tenant.ts");
+  useSchedulesStore.setState({ reveal: { id: null, n: 0 } });
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.getAttribute("data-sched-id") ?? "");
+  };
+  const frames = new Map<number, FrameRequestCallback>();
+  let n = 0;
+  vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) => (frames.set(++n, f), n));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const before = useTenantStore.getState().tenant;
+  scheduleList.mockResolvedValue([sched]);
+  await render();
+  await act(async () => useSchedulesStore.getState().revealSchedule("sch_1"));
+  expect(frames.size).toBeGreaterThan(0);
+  scheduleList.mockReturnValue(new Promise(() => {}));
+  await act(async () => useTenantStore.setState({ tenant: "other" }));
+  await act(async () => frames.forEach((f) => f(0)));
+  expect(scrolled).toEqual([]);
+  vi.unstubAllGlobals();
+  await act(async () => useTenantStore.setState({ tenant: before }));
 });
 
 // Sessions a schedule started are not in the repository tree; this view lists them.
@@ -1133,5 +1209,43 @@ describe("SchedulesSection slow list read around a row action", () => {
       expect(ids()).toEqual(["sch_t2"]);
       expect(pending).toHaveLength(1);
     });
+  });
+});
+
+describe("schedule row menu under a scroll", () => {
+  it("closes when a scroll moves the row", async () => {
+    scheduleList.mockResolvedValue([sched]);
+    await render();
+    const menu = () => document.querySelector(".sched-menu");
+    const wrap = () => host.querySelector<HTMLElement>(".sched-menu-wrap")!;
+    await act(async () => host.querySelector<HTMLButtonElement>(".sched-menu-btn")!.click());
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, wrap(), false);
+    expect(menu()).not.toBeNull();
+    await scrollRail(host, wrap());
+    expect(menu()).toBeNull();
+  });
+});
+
+describe("SchedulesSection run history of an archived session", () => {
+  it("says the session is archived instead of offering to open it", async () => {
+    scheduleList.mockResolvedValue([sched]);
+    scheduleRuns.mockResolvedValue({ runs: [{ fired_at: "2026-12-01T00:00:00Z", status: "ok", session: "sgone01" }] } as never);
+    const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+    useWorkspaceStore.setState({ state: "running" });
+    useSessionsStore.setState({ sessions: [], loaded: true });
+    shelf.mockReturnValue({ sessions: null, pending: true });
+    await render();
+    const main = () => host.querySelector<HTMLElement>(".sched-main")!;
+    // An earlier test's reveal request opens the history on its own.
+    if (main().getAttribute("aria-expanded") !== "true") await act(async () => main().click());
+    await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
+    const row = () => host.querySelector(".sched-run")!;
+    expect(row().getAttribute("role")).toBeNull(); // not before the shelf answered
+    expect(row().textContent).not.toContain("Archived");
+    shelf.mockReturnValue({ sessions: [{ name: "sgone01" }], pending: false });
+    await act(async () => useSessionsStore.setState({ sessions: [] }));
+    expect(row().textContent).toContain("Archived");
+    expect(row().getAttribute("role")).toBeNull();
   });
 });

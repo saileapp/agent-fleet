@@ -19,10 +19,13 @@ import { GcpConfigImport } from "./GcpConfigImport.tsx";
 import { RecentCloudRuns } from "../../cloudruns/cloudRuns.tsx";
 import { Field, Meta } from "../parts/mcpForm.tsx";
 import { RegionSelect } from "../parts/RegionSelect.tsx";
-import { FieldGroup, deleteRow, pick, postJSON } from "./SsmTab.tsx";
+import { loginStates, type ConnectLists } from "../connect/connectLists.ts";
+import { usePageReads } from "../connect/useAnswer.ts";
+import { FieldGroup, deleteRow, pick, postJSON, useRows } from "./rowApi.tsx";
 import { GcpProfileLoginModal, type GcpLoginProfile } from "../../gcplogin/GcpProfileLoginModal.tsx";
 import { useGcpLoginStore } from "../../gcplogin/store.ts";
 import { useGcpProfileLogout } from "../../gcplogin/useGcpProfileLogout.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 /** One row of GET /api/gcp/profiles. */
 export interface GcpProfile {
@@ -51,15 +54,16 @@ const emptyProfile: Record<string, string> = {
 
 type FieldEvent = ChangeEvent<HTMLInputElement>;
 
-export function GcpTab() {
+/** The page of the Google Cloud profiles. `lists` and `fresh` as in AwsProfiles.tsx. */
+export function GcpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "gcpProfiles" | "gcpLogins">; fresh?: string } = {}) {
   const tr = useT();
   const askConfirm = useConfirm();
   const toast = useToast();
-  const [profiles, setProfiles] = useState<GcpProfile[] | null>(null);
-  const [loadErr, setLoadErr] = useState("");
+  const { rows: profiles, err: loadErr, reload } = useRows(listGcpProfileRows, lists?.gcpProfiles, fresh);
   const [f, setF] = useState<Record<string, string>>(emptyProfile);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<GcpProfile | null>(null);
+  useReportEdited(f, editing ? pick(editing, emptyProfile) : emptyProfile);
   const [busy, setBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   // "Log in" / "Log in again" (ADR 0107 decision 3): the row's modal, and each row's login
@@ -67,33 +71,42 @@ export function GcpTab() {
   // modal closes; nothing polls.
   const [loginFor, setLoginFor] = useState<{ profile: GcpLoginProfile; force: boolean } | null>(null);
   const [states, setStates] = useState<Record<string, { state: string; account: string }>>({});
+  const begin = usePageReads(lists?.gcpLogins);
+  const take = useCallback(
+    (rows: readonly { name?: unknown; state?: unknown; account?: unknown }[]) => {
+      // No prototype: a profile named "__proto__" would otherwise set it instead of a key.
+      const m: Record<string, { state: string; account: string }> = Object.create(null);
+      for (const p of rows) m[String(p.name)] = { state: String(p.state ?? ""), account: String(p.account ?? "") };
+      setStates(m);
+    },
+    [],
+  );
   const loadStates = useCallback(() => {
+    // As after a change: a login or a logout may have come before it, on this page or elsewhere.
+    const read = begin(true);
+    const failed = () => {
+      if (read.failed()) setStates({});
+    };
     getGcpLoginStates()
       .then((d) => {
-        // No prototype: a profile named "__proto__" would otherwise set it instead of a key.
-        const m: Record<string, { state: string; account: string }> = Object.create(null);
-        for (const p of Array.isArray(d?.profiles) ? d.profiles : [])
-          m[String(p.name)] = { state: String(p.state ?? ""), account: String(p.account ?? "") };
-        setStates(m);
+        if (!Array.isArray(d?.profiles)) failed();
+        else if (read.ok(loginStates(d.profiles))) take(d.profiles);
       })
-      .catch(() => setStates({}));
-  }, []);
-  useEffect(loadStates, [loadStates]);
+      .catch(failed);
+  }, [take, begin]);
+  useEffect(loadStates, [loadStates, fresh]);
+  // The bar asks again when the member comes back to the window, and after a login from a notice.
+  useEffect(
+    () =>
+      useGcpLoginStore.subscribe((st, prev) => {
+        if (!st.profiles || st.profiles === prev.profiles) return;
+        begin(true).ok(loginStates(st.profiles));
+        take(st.profiles);
+      }),
+    [take, begin],
+  );
   const logout = useGcpProfileLogout();
   const loggingOut = useGcpLoginStore((s) => s.loggingOut);
-
-  // A failed GET keeps the last list (null if none ever loaded) and says so, as SsmTab does:
-  // replacing it with [] would close an open edit form as if its row had been deleted.
-  const reload = useCallback(() => {
-    listGcpProfileRows()
-      .then((d) => {
-        if (!Array.isArray(d)) throw new Error(d?.error?.message || "unexpected response");
-        setProfiles(d);
-        setLoadErr("");
-      })
-      .catch((e: unknown) => setLoadErr(String((e as Error | undefined)?.message || e)));
-  }, []);
-  useEffect(reload, [reload]);
 
   const close = () => {
     setZoneFromList(false);
@@ -242,7 +255,7 @@ export function GcpTab() {
         <b>{tr("gcp.intro_bold")}</b>
         {tr("gcp.intro_3")}
       </p>
-      <section className="ds-group">
+      <section className="ds-group" data-settings-item="gcp.profiles">
         <div className="ds-title">{tr("gcp.profile_cat")}</div>
         {loadErr && <p className="ssm-load-err">{tr(profiles === null ? "ssm.load_failed" : "ssm.refresh_failed", { msg: loadErr })}</p>}
         {profiles === null ? (

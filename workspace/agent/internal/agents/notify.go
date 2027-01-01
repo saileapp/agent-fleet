@@ -29,9 +29,15 @@ import (
 // recordSessionNotification — the same function the hook route calls.
 type StateNotifier func(sid, previous, state, excerpt string)
 
-// StateNotifierWithTurnEnd carries the immutable observation time of a polled
-// failure. The session can start another turn before the notifier runs.
-type StateNotifierWithTurnEnd func(sid, previous, state, excerpt, endedAt string)
+// TurnEnd is what the notifier must know of the turn that ended, taken with its end: the session
+// can start another turn, and end that one too, before the notifier runs.
+type TurnEnd struct {
+	At       string       // the end's completion key, "" when the caller had none
+	Question *Interaction // the question the turn left open without holding on to it (codex)
+}
+
+// StateNotifierWithTurnEnd is StateNotifier with the end by value.
+type StateNotifierWithTurnEnd func(sid, previous, state, excerpt string, end TurnEnd)
 
 // stateNotifier is registered once at startup (main) but read from driver goroutines
 // (codex readLoop / opencode pump), so it goes through atomic.
@@ -44,7 +50,7 @@ func SetStateNotifier(fn StateNotifier) {
 		SetStateNotifierWithTurnEnd(nil)
 		return
 	}
-	SetStateNotifierWithTurnEnd(func(sid, previous, state, excerpt, _ string) { fn(sid, previous, state, excerpt) })
+	SetStateNotifierWithTurnEnd(func(sid, previous, state, excerpt string, _ TurnEnd) { fn(sid, previous, state, excerpt) })
 }
 
 func SetStateNotifierWithTurnEnd(fn StateNotifierWithTurnEnd) {
@@ -62,15 +68,15 @@ func SetStateNotifierWithTurnEnd(fn StateNotifierWithTurnEnd) {
 // delivery for every managed codex session. previous/state are already settled synchronously
 // by the caller, so the (previous, state) pair survives whatever order the goroutines run in.
 func notify(sid, previous, state, excerpt string) {
-	notifyWithTurnEnd(sid, previous, state, excerpt, "")
+	notifyWithTurnEnd(sid, previous, state, excerpt, TurnEnd{})
 }
 
-func notifyWithTurnEnd(sid, previous, state, excerpt, endedAt string) {
+func notifyWithTurnEnd(sid, previous, state, excerpt string, end TurnEnd) {
 	fn := stateNotifier.Load()
 	if fn == nil {
 		return
 	}
-	go (*fn)(sid, previous, state, excerpt, endedAt)
+	go (*fn)(sid, previous, state, excerpt, end)
 }
 
 // MarkObservedTurnFailed settles a failure already attributed to a polled
@@ -81,7 +87,7 @@ func MarkObservedTurnFailed(sid, rev string) {
 		return
 	}
 	recordTurnEnd(sid, time.Now(), status.TurnEndReasonFailed, runOf(sid))
-	notifyWithTurnEnd(sid, "working", StateFailed, failure, at)
+	notifyWithTurnEnd(sid, "working", StateFailed, failure, TurnEnd{At: at})
 }
 
 // TurnRun names the input a turn is running, for attributing how the turn ended (#1560). Known
@@ -130,6 +136,33 @@ var turnRuns sync.Map // sid -> TurnRun
 func MarkTurnStart(sid string) {
 	turnRuns.Store(sid, TurnRun{})
 	status.PersistTurnStart(sid, "")
+}
+
+// OnInputTaken is told that the runtime of the session name has the input with the
+// ClientMessageID id. Set once at boot. It can be told twice, and under a driver's lock, so it
+// must not block or call back into a driver.
+var OnInputTaken func(name, id string)
+
+// NoteInputTaken is called by a driver once its runtime shows that it has the input. An accepted
+// or started one is not there yet: a stop can drop it before it goes out, and the runtime can
+// refuse it.
+func NoteInputTaken(name string, in TurnInput) {
+	if f := OnInputTaken; f != nil && in.ClientMessageID != "" {
+		f(name, in.ClientMessageID)
+	}
+}
+
+// OnInputNotTaken is told that the input with the ClientMessageID id left the queue of the session
+// name and its runtime is not known to have it. unsent: it certainly has not, because it refused it
+// or the input was dropped before it went out. Set once at boot, under OnInputTaken's rules.
+var OnInputNotTaken func(name, id string, unsent bool)
+
+// NoteInputNotTaken is called by a driver or its queue. A call that timed out or lost its connection
+// is not unsent.
+func NoteInputNotTaken(name string, in TurnInput, unsent bool) {
+	if f := OnInputNotTaken; f != nil && in.ClientMessageID != "" {
+		f(name, in.ClientMessageID, unsent)
+	}
 }
 
 // MarkTurnStartRun is MarkTurnStart for a turn whose input the driver has in hand: the turn's
@@ -275,18 +308,32 @@ const StateSpendLimit = "spend_limit"
 // excerpt so the operator report can say the turn errored and the chat bridge can post
 // the reason. Drivers that don't yet distinguish failures keep calling MarkTurnEnd.
 func MarkTurnEndErr(sid string, st TurnState, failure string) {
-	markTurnEnd(sid, st, failure, nil)
+	markTurnEnd(sid, st, failure, nil, TurnLeft{})
 }
 
 // MarkPolledTurnCompleted reports an inferred turn end without recording a driver's completion. rev
 // is the working revision the end was read for: when the record moved on since, nothing is written
 // and nothing is notified (status.SettlePolledTurnEnd).
 func MarkPolledTurnCompleted(sid, rev string, exact bool) {
-	markTurnEnd(sid, TurnCompleted, "", func() bool { return status.SettlePolledTurnEnd(sid, rev, exact) })
+	markTurnEnd(sid, TurnCompleted, "", func() bool { return status.SettlePolledTurnEnd(sid, rev, exact) }, TurnLeft{})
+}
+
+// TurnLeft is what a turn left open as it ended.
+type TurnLeft struct {
+	// Question is the one the member is told of with the end, nil for none.
+	Question *Interaction
+	// Waiting is the id of a question that waits on, one whose answer is on its way included. The
+	// work goes on in the turn that takes the answer (status.FirstWork).
+	Waiting string
+}
+
+// MarkTurnEndLeaving is MarkTurnEndErr for a turn that can leave a question open.
+func MarkTurnEndLeaving(sid string, st TurnState, failure string, left TurnLeft) {
+	markTurnEnd(sid, st, failure, nil, left)
 }
 
 // markTurnEnd is MarkTurnEndErr; settle, when set, writes the end instead and says whether it did.
-func markTurnEnd(sid string, st TurnState, failure string, settle func() bool) {
+func markTurnEnd(sid string, st TurnState, failure string, settle func() bool, left TurnLeft) {
 	previous, _ := status.Read(sid)
 	if st == TurnUnknown {
 		// We only lost sight of the runtime. idle is written (so nothing sticks on "in
@@ -321,9 +368,9 @@ func markTurnEnd(sid string, st TurnState, failure string, settle func() bool) {
 			return
 		}
 	case st == TurnCompleted:
-		status.PersistManagedTurnCompleted(sid)
+		status.PersistEndedTurn(sid, "idle", status.EndedTurn{ManagedCompleted: true, Question: left.Waiting})
 	default:
-		status.PersistTurnEndReason(sid, "idle", reason)
+		status.PersistEndedTurn(sid, "idle", status.EndedTurn{Reason: reason, Question: left.Waiting})
 	}
 	recordTurnEnd(sid, time.Now(), reason, runOf(sid))
 	if st == TurnFailed {
@@ -334,5 +381,6 @@ func markTurnEnd(sid string, st TurnState, failure string, settle func() bool) {
 		notify(sid, previous.State, StateAborted, failure)
 		return
 	}
-	notify(sid, previous.State, "idle", "")
+	at, _ := status.ReadCompletionKey(sid)
+	notifyWithTurnEnd(sid, previous.State, "idle", "", TurnEnd{At: at, Question: left.Question})
 }

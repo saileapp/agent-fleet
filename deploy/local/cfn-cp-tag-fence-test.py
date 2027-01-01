@@ -299,7 +299,7 @@ INVENTORY = [
     ("internal/runtime/runtime_ecs_ec2_slots.go", "runSlot", "TagSpecifications", 1, [
         on_create("RunInstances", "instance", SLOT),
         on_create("RunInstances", "instance", dict(SLOT, **{"af-replaces-home": "vol-home"}))]),
-    ("engine_fleet.go", "request", "TagSpecifications", 1, [
+    ("internal/enginefleet/fleet.go", "request", "TagSpecifications", 1, [
         on_create("CreateFleet", "instance", ENGINE)]),
     ("internal/runtime/runtime_ecs_ec2_volumes.go", "createHomeVolume", "TagSpecifications", 1, [
         on_create("CreateVolume", "volume", HOME),
@@ -404,7 +404,8 @@ INVENTORY = [
     ("internal/runtime/runtime_ecs_ec2_force_stop.go", "retireDeregisteredSlot", "CreateTags", 1, [
         on_existing("ec2:CreateTags", "instance", SLOT, {"af-slot-replace": T})]),
     ("internal/runtime/runtime_ecs_ec2_slot_replace.go", "retireUnusedReplacement", "CreateTags", 1, [
-        on_existing("ec2:CreateTags", "instance", SLOT, {"af-slot-replace": T})]),
+        on_existing("ec2:CreateTags", "instance", dict(SLOT, **{"af-replaces-home": "vol-home"}),
+                    {"af-slot-retire": T})]),
     ("internal/runtime/runtime_ecs_ec2_sweeper.go", "sweepSlotOwnerTags", "DeleteTags", 2, [
         on_existing("ec2:DeleteTags", "instance", SLOT, {"af-membership": None, "af-tenant": None}),
         on_existing("ec2:DeleteTags", "instance", QUARANTINED, {"af-tenant": None})]),
@@ -412,7 +413,7 @@ INVENTORY = [
         on_existing("ec2:CreateTags", "instance", SLOT, {"af-membership": "m-1", "af-tenant": "acme"}),
         on_existing("ec2:CreateTags", "instance", QUARANTINED, {"af-membership": "m-1"})]),
     # --- role changes ---
-    ("internal/runtime/runtime_ecs_ec2_start.go", "markQuarantined", "CreateTags", 1, [
+    ("internal/runtime/runtime_ecs_ec2_start.go", "markQuarantinedChecked", "CreateTags", 1, [
         on_existing("ec2:CreateTags", "instance", SLOT, {"af-role": "quarantined",
                     "af-quarantine-reason": "mount failed", "af-quarantine-at": T})]),
     ("internal/runtime/runtime_ecs_ec2_golden.go", "SetGoldenRole", "CreateTags", 1, [

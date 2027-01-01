@@ -1,5 +1,4 @@
-/* The modal shell — the outer frame shared by the settings, tenant settings and admin
- * dialogs, the left rail, the mobile drill-down, and the base styles for headings and notes.
+/* The shell of the settings screen — its outer frame, the left rail, the mobile drill-down, and the base styles for headings and notes.
  *
  * One slice of `settings.css` (ADR 0067 / FE-SETTINGS). A class name must appear in exactly
  * one file: every stylesheet in this Console is global, so the same class split across two
@@ -8,7 +7,7 @@
  *
  * Load order is decided by the @import list in settings.css; rename this file there too.
  */
-/* Settings dialog + tabs — extracted from the old console's styles.css
+/* The settings + tabs — extracted from the old console's styles.css
    (regions 6903–7352, 2138–2150) for pixel parity (docs/log/22 P7). Trimmed at P8.
    The old .modal-head/.modal-body hooks are mapped to the ui/Modal classes. */
 
@@ -62,8 +61,8 @@
    --topbar-accent) instead, so they are unaffected either way. */
 .settings-modal {
   background: var(--bg);
-  /* Retint accents (buttons, active tabs, …) to the top-bar surface, like the admin
-     modal — --topbar-accent is concrete so rebinding --accent here can't cycle. */
+  /* Retint accents (buttons, active tabs, …) to the top-bar surface — --topbar-accent is
+     concrete, so rebinding --accent here can't cycle. */
   --accent: var(--topbar-accent);
   /* Everything in the modal that paints --accent (primary button, preset chips, count badges)
      reads --on-accent; the theme's value was not chosen for the user's accent. Unset → the
@@ -76,20 +75,102 @@
   --active-bg: color-mix(in srgb, var(--topbar-accent) 18%, var(--bg));
 }
 
-/* Old .modal sizing: the settings dialog is a fixed large surface (not a
-   content-sized sheet) so the tab bar and content don't reflow per tab. Sized
-   up toward the admin modal's footprint (min(1100px,94vw)×min(900px,92vh))
-   so grouped forms have room to breathe — a touch more modest since the rail +
-   single-column forms are narrower than the admin drill-down. */
-.settings-modal.ui-modal {
-  width: min(1000px, 94vw);
-  max-width: min(1000px, 94vw);
-  height: min(760px, 90vh);
-  max-height: 90vh;
-}
-
 .settings-modal > header {
   background: var(--topbar-bg);
+}
+
+/* The settings screen: the same surface over the whole window. --app-h / --app-top (app/viewport.ts)
+   keep it above a phone's on-screen keyboard. */
+.settings-screen.ui-modal {
+  position: fixed;
+  top: var(--app-top, 0px);
+  left: 0;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: var(--app-h, 100%);
+  max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0;
+  border-radius: 0;
+}
+
+.settings-head {
+  justify-content: flex-start;
+  gap: 8px 16px;
+}
+
+.settings-scopes {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.settings-modal .settings-scope {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+/* Inside the button: the bar scrolls sideways, so it cuts off what is drawn around one. */
+.settings-modal .settings-scope:focus-visible {
+  outline-offset: -2px;
+}
+
+.settings-modal .settings-scope:hover:not(.settings-scope--active) {
+  background: var(--btn);
+}
+
+.settings-scope.settings-scope--active {
+  background: var(--active-bg);
+  font-weight: 600;
+}
+
+/* The tenant whose pages are shown. In the head, so that a phone names it inside a page too. */
+.settings-tenant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  font-size: var(--fs-13);
+}
+
+.settings-tenant-cap {
+  flex: 0 0 auto;
+  color: var(--dialog-muted);
+}
+
+.settings-tenant-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.settings-tenant .tenant-picker {
+  min-width: 0;
+  max-width: 260px;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+/* A page keeps a readable width however wide the window is. */
+.settings-screen .settings-content > * {
+  max-width: 1080px;
+}
+
+/* Wide enough for the name of a shared key and its state on one line. */
+.settings-screen .settings-rail {
+  width: 264px;
 }
 
 .settings-modal .settings-modal-body {
@@ -114,7 +195,8 @@
   flex: 0 0 auto;
   width: 176px;
   overflow-y: auto;
-  padding: 2px 12px 8px 2px;
+  /* None above: the search field sticks inside the padding, and items scrolled past would show over it. */
+  padding: 0 12px 8px 2px;
   margin-right: 14px;
   border-right: 1px solid var(--btn-border);
   display: flex;
@@ -134,7 +216,7 @@
   color: var(--fg);
   font-size: 12.5px;
   cursor: pointer;
-  /* Break Japanese at phrase boundaries: a long label ("AWS profiles/SSM" in ja) otherwise
+  /* Break Japanese at phrase boundaries: a long label ("Default commit identity" in ja) otherwise
      wraps mid-word. Browsers without it wrap as before. */
   word-break: auto-phrase;
 }
@@ -146,6 +228,63 @@
 .settings-rail-item.settings-rail-item--active {
   background: var(--active-bg);
   font-weight: 600;
+}
+
+/* An agent's page has its state at the end of the line, or under the name where both do not fit. */
+.settings-modal .settings-rail-item--state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.settings-rail-item--state > span {
+  margin-left: auto;
+}
+
+/* The search stays at the top of the rail while the pages or the results scroll under it. */
+.settings-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: 0 0 auto;
+  padding: 4px 0 6px;
+  background: var(--bg);
+}
+
+.settings-modal .settings-search input {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 12.5px;
+}
+
+.settings-search-none {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--dialog-muted);
+  font-size: 12.5px;
+}
+
+.settings-search-hit {
+  display: flex;
+  flex-direction: column;
+  /* Clear of the sticky field when the choice scrolls up to it. */
+  scroll-margin-top: 40px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  word-break: auto-phrase;
+  overflow-wrap: anywhere;
+}
+
+.settings-search-hit--sel {
+  background: var(--active-bg);
+}
+
+.settings-search-page {
+  color: var(--dialog-muted);
+  font-size: var(--fs-11);
 }
 
 .settings-content {
@@ -172,7 +311,7 @@
     min-height: 0;
     margin-right: 0;
     border-right: none;
-    padding: 2px 0 8px;
+    padding: 0 0 8px;
   }
 
   .settings-layout.entered .settings-rail {
@@ -181,6 +320,23 @@
 
   .settings-layout:not(.entered) .settings-content {
     display: none;
+  }
+
+  .settings-head {
+    flex-wrap: wrap;
+  }
+
+  /* The scopes belong to the list: a page has the whole height. */
+  .settings-head--entered .settings-scopes {
+    display: none;
+  }
+
+  .settings-modal .settings-scope {
+    min-height: 40px;
+  }
+
+  .settings-screen .settings-rail {
+    width: 100%;
   }
 
   .settings-modal .settings-layout.entered .settings-crumb {
@@ -215,51 +371,43 @@
   color: var(--dialog-muted);
 }
 
-/* Tenant settings modal (TenantDialog). Its skeleton reuses the same settings-* as the
-   personal settings; only the adjustments for content that comes from the admin modal
-   (.admin-*) are added here. Muted text inherited from .admin-* is too faint at the plain
-   --muted, so it is lifted to the dialog value for these two modals only (the admin modal
-   shows the same surfaces, hence the same rule). */
-:is(.tenant-modal, .admin-modal) .tc-slug,
-:is(.tenant-modal, .admin-modal) .admin-panel h4 .af-note,
-:is(.tenant-modal, .admin-modal) .af-suffix,
-:is(.tenant-modal, .admin-modal) .af-unit,
-:is(.tenant-modal, .admin-modal) .af-val.unset,
-:is(.tenant-modal, .admin-modal) .admin-hint,
-:is(.tenant-modal, .admin-modal) .admin-hint code {
+/* The pages of a tenant and of the deployment in the settings screen (useTenantPages,
+   useAdminPages). Muted text inherited from .admin-* is too faint at the plain --muted, so it is
+   lifted to the dialog value here. */
+.settings-screen--org .tc-slug,
+.settings-screen--org .admin-panel h4 .af-note,
+.settings-screen--org .af-suffix,
+.settings-screen--org .af-unit,
+.settings-screen--org .af-val.unset,
+.settings-screen--org .mrow-sub,
+.settings-screen--org .mnext dt,
+.settings-screen--org .admin-hint,
+.settings-screen--org .admin-hint code {
   color: var(--dialog-muted);
 }
 
-:is(.tenant-modal, .admin-modal) .settings-content .admin-panel + .admin-panel {
+.settings-screen--org .settings-content .admin-panel + .admin-panel {
   margin-top: 12px;
 }
 
-/* The two member levels (list → detail). They render the same implementation (tenantScope)
-   as the admin modal, so the rules apply to both. Without this the settings-modal button
+/* The two member levels (list → detail). Without this the settings-modal button
    reset (a bordered pill) turns the back control into a pill, so undo just that much.
-   .settings-crumb (mobile rail ↔ content) is a level of the modal itself while this is a
+   .settings-crumb (mobile rail ↔ content) is a level of the screen itself while this is a
    level inside the content; showing both is not a duplication. */
-:is(.tenant-modal, .admin-modal) .tenant-drill {
+.settings-screen--org .tenant-drill {
   margin: 0 0 12px;
 }
 
-:is(.tenant-modal, .admin-modal) .admin-back {
+.settings-screen--org .admin-back {
   border: none;
   background: transparent;
   color: var(--dialog-muted);
   padding: 4px 6px;
 }
 
-:is(.tenant-modal, .admin-modal) .admin-back:hover:not(:disabled) {
+.settings-screen--org .admin-back:hover:not(:disabled) {
   background: var(--btn);
   color: var(--fg);
-}
-
-/* Switcher for people who administer more than one tenant. It sits directly under the rail
-   heading, so it takes the same width and padding as a rail item. */
-.tenant-modal .tenant-picker {
-  width: 100%;
-  margin: 2px 0 0;
 }
 
 .font-chip {
@@ -390,37 +538,29 @@
   font-size: var(--fs-11);
 }
 
-/* Behavior-settings disclosure: the collapsed behavior header inside a provider card. Reuses
-   the .ps-title look (small uppercase mono) but as a full-width clickable row with a caret,
-   overriding the legacy :where(.settings-modal) button reset (border/padding/bg). */
-.settings-modal .ps-disclosure {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 4px 0;
-  margin: 2px 0;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  cursor: pointer;
-  font-size: 10.5px;
-  font-family: var(--mono);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--faint, var(--muted));
-}
-
-.settings-modal .ps-disclosure:hover:not(:disabled) {
-  background: transparent;
-  color: var(--fg);
-}
-
 .ssm-item-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* profile row "Log in" (#1028): sits with delete at the right end, not mid-row */
+.ssm-login {
+  margin-left: auto;
+  font-size: 11.5px;
+  padding: 2px 9px;
+}
+
+/* On a phone the buttons go on below the name, still at the right end. */
+.ssm-item-head:has(> .ssm-login) {
+  justify-content: flex-end;
+}
+
+/* Keeps the name at the left when the buttons start on the second line. */
+.ssm-item-head > :has(+ .ssm-login) {
+  margin-right: auto;
 }
 
 .ssm-alias {
@@ -477,23 +617,6 @@
   }
 
 }
-/* ===== Admin modal (AdminDialog) =====
-   The shell is the same ui/Modal + .settings-modal as the personal and tenant settings, so
-   the settings-modal rules apply as they are and nothing is redefined here. All that remains
-   is the size difference — admin needs the extra width (1100×900). */
-.admin-modal.ui-modal {
-  width: min(1100px, 94vw);
-  max-width: min(1100px, 94vw);
-  height: min(900px, 92vh);
-  max-height: 92vh;
-}
-
-.admin-modal > header > h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .settings-modal .admin-rail-back {
   display: inline-flex;
   align-items: center;
@@ -702,8 +825,9 @@
   white-space: nowrap;
 }
 
+/* Fills its row, and goes to the next line rather than down to a few characters before the "…". */
 .as-repo {
-  flex: 1;
+  flex: 1 1 120px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -742,10 +866,10 @@
 }
 
 .adm-allow-row .as-repo {
-  flex: 1;
+  flex: 1 1 120px;
 }
 
-/* Tenant-distributed MCP servers (docs/log/48 P4, AdminTab McpAdminView). Row layout
+/* Tenant-distributed MCP servers (docs/log/48 P4, McpAdminView). Row layout
    follows .adm-allow-row so the admin panels read as one family. */
 .adm-mcp-row {
   display: flex;
@@ -768,7 +892,7 @@
 }
 
 .adm-mcp-row .as-repo {
-  flex: 1;
+  flex: 1 1 120px;
 }
 
 .limit-edit {
@@ -800,12 +924,9 @@
 
 /* Named sizes fill the three numeric fields above in one click. They are a shortcut,
    not a separate mode, so they sit next to the fields rather than replacing them. */
-/* The tenant's machine picker and Boost panel are the SAME chip row outside .limit-edit, so every
-   rule below names all three (.limit-edit, .machine-picker, .boost-policy). Dropping the `.limit-edit` scope instead would make
-   `.le-presets` a global class, and this stylesheet already learned what two
-   definitions of one global name do to each other (docs/log/70 §70.10 / .view-head). */
+/* The tenant's Boost panel is the same chip row outside .limit-edit, so every rule below names
+   both. Dropping the scope would make `.le-presets` a global class (docs/log/70 §70.10). */
 .limit-edit .le-presets,
-.machine-picker .le-presets,
 .boost-policy .le-presets {
   display: flex;
   align-items: center;
@@ -814,7 +935,6 @@
 }
 
 .limit-edit .le-presets .chip,
-.machine-picker .le-presets .chip,
 .boost-policy .le-presets .chip {
   min-width: 44px;
   padding: 4px 10px;
@@ -828,13 +948,11 @@
 }
 
 .limit-edit .le-presets .chip:hover,
-.machine-picker .le-presets .chip:hover,
 .boost-policy .le-presets .chip:hover {
   border-color: var(--accent);
 }
 
 .limit-edit .le-presets .chip.chip--on,
-.machine-picker .le-presets .chip.chip--on,
 .boost-policy .le-presets .chip.chip--on {
   border-color: var(--accent);
   background: var(--accent);
@@ -857,30 +975,152 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The one-line spec under each machine chip: what the class actually buys. Monospace
-   for the instance types so the ranges line up down the list. */
-.machine-picker .machine-specs {
-  margin: 8px 0 4px;
-  padding-left: 18px;
-  list-style: disc;
+/* One radio row per machine (MachineRows.tsx). The whole row is the label, so it is the tap target. */
+.mrow-set {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.machine-picker .machine-specs li {
-  margin: 2px 0;
+.mrow-set legend {
+  padding: 0 0 8px;
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.mrow-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 14px;
+}
+
+.mrow-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mrow-group--wide {
+  grid-column: 1 / -1;
+}
+
+.mrow-class {
+  font-size: var(--fs-12);
+  font-weight: 600;
+}
+
+.mrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.mrow:hover {
+  border-color: var(--accent);
+}
+
+.mrow--on {
+  border-color: var(--accent);
+  background: var(--active-bg);
+}
+
+.mrow:focus-within:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* The row draws the focus ring. */
+.mrow input:focus {
+  outline: none;
+}
+
+.mrow-set:disabled .mrow {
+  border-color: var(--border);
+  cursor: default;
+}
+
+.mrow input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.mrow-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mrow-main {
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.mrow-sub {
+  font-size: var(--fs-12);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The card's own heading already asks this; the legend is for the radio group's name only. */
+.machine-picker .mrow-set legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.machine-picker .le-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.mnext-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* What the choice changes: the stored machine, a live boost, and what follows. */
+.mnext {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-13);
+}
+
+.mnext dt {
+  color: var(--muted);
+}
+
+.mnext dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.mnext .mnext-pick {
+  font-weight: 600;
 }
 
 @media (max-width: 760px) {
-  /* The admin modal on a phone: one column, forms stacked vertically, a larger tap target for
-     back. Scoped to .admin*, so the global form-row and friends are untouched. */
-  .admin-modal.ui-modal {
-      /* Same as the personal settings: rather than forcing a 100vw child into a padded
-         backdrop, fit it into the backdrop's phone content box. */
-      width: 100%;
-      max-width: 100%;
-      height: min(900px, 88dvh);
-      max-height: 88dvh;
-    }
-
   .admin-back {
     padding: 8px 14px;
     font-size: 14px;
@@ -931,7 +1171,6 @@
 }
 
 .mcp-item .ssm-item-head {
-  flex-wrap: wrap;
   justify-content: flex-start;
 }
 

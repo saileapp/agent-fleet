@@ -201,15 +201,83 @@ func TestCreateSessionSpaceIsCheckedBeforeThePolicy(t *testing.T) {
 }
 
 // resume_session over /mcp is a connection of the member's, so its start is deliberate (#4249): it
-// goes to the Agent's plain /start with no body and no origin parameter. A caller that fires by
-// itself says ?origin=automatic; this one must never, or a retired session could not be resumed.
+// goes to the Agent's /start with no body and no origin parameter. A caller that fires by itself
+// says ?origin=automatic; this one must never, or a retired session could not be resumed. It does
+// say that a tool asks (by_tool), so the member's session limit applies.
 func TestResumeSessionOverMCPIsADeliberateStart(t *testing.T) {
 	cp := newMemCP(t, memStore(t), "running")
 	text, isErr := memCall(t, cp, scopeWrite, "resume_session", map[string]any{"name": "s1"})
 	if isErr {
 		t.Fatalf("resume_session failed: %s", text)
 	}
-	if cp.gotMethod != "POST" || cp.gotPath != "/sessions/s1/start" || cp.gotBody != "" {
-		t.Fatalf("Agent call = %s %s body %q, want POST /sessions/s1/start with no body or origin parameter", cp.gotMethod, cp.gotPath, cp.gotBody)
+	if cp.gotMethod != "POST" || cp.gotPath != "/sessions/s1/start?by_tool=1" || cp.gotBody != "" {
+		t.Fatalf("Agent call = %s %s body %q, want POST /sessions/s1/start?by_tool=1 with no body", cp.gotMethod, cp.gotPath, cp.gotBody)
+	}
+}
+
+func TestArchivedSessionsOverMCP(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	cp.answer = `{"sessions":[{"name":"s1","display":"Build","archived":true}]}`
+	text, isErr := memCall(t, cp, scopeRead, "list_archived_sessions", nil)
+	if isErr || text != cp.answer || cp.calls != 1 || cp.gotMethod != "GET" || cp.gotPath != "/sessions/archived?limit=20" {
+		t.Fatalf("list: got %s %s, reply %s", cp.gotMethod, cp.gotPath, text)
+	}
+
+	args := map[string]any{"name": "s1"}
+	if _, isErr := memCall(t, cp, scopeRead, "restore_session", args); !isErr || cp.calls != 1 {
+		t.Fatal("read-only restore must fail before contacting the Agent")
+	}
+	if _, isErr := memCall(t, cp, scopeWrite, "restore_session", nil); !isErr || cp.calls != 1 {
+		t.Fatal("restore without a name must fail before contacting the Agent")
+	}
+
+	cp.answer = `{"name":"s1","alive":false}`
+	text, isErr = memCall(t, cp, scopeWrite, "restore_session", args)
+	if isErr || text != cp.answer || cp.calls != 2 || cp.gotMethod != "POST" || cp.gotPath != "/sessions/s1/restore" || cp.gotBody != "" {
+		t.Fatalf("want only a restore after listing, got %d calls, last %s %s body %q, reply %s", cp.calls, cp.gotMethod, cp.gotPath, cp.gotBody, text)
+	}
+}
+
+func TestArchivedSessionsPagesOverMCP(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	cp.answer = `{"sessions":[{"name":"s1"}],"limit":1,"nextCursor":"opaque"}`
+	text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", map[string]any{"limit": 1, "query": "a & b"})
+	if failed || !strings.Contains(text, `"nextCursor":"opaque"`) || !strings.Contains(text, "nextCursor as cursor") || cp.gotPath != "/sessions/archived?limit=1&query=a+%26+b" {
+		t.Fatalf("first page: %s %s", cp.gotPath, text)
+	}
+	cp.answer = `{"sessions":[{"name":"s2"}],"limit":20}`
+	text, failed = memCall(t, cp, scopeRead, "list_archived_sessions", map[string]any{"cursor": "opaque"})
+	if failed || text != cp.answer || cp.gotPath != "/sessions/archived?cursor=opaque&limit=20" {
+		t.Fatalf("next page: %s %s", cp.gotPath, text)
+	}
+	for _, args := range []map[string]any{{"limit": 0}, {"limit": 51}, {"limit": 1.5}, {"limit": "1"}, {"cursor": false}, {"cursor": ""}, {"query": 5}, {"query": strings.Repeat("a", 257)}} {
+		if _, failed := memCall(t, cp, scopeRead, "list_archived_sessions", args); !failed || cp.calls != 2 {
+			t.Fatalf("invalid arguments reached agent: %v", args)
+		}
+	}
+}
+
+func TestArchivedSessionsLegacyAgent(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	cp.answer = `{"sessions":[{"name":"unrelated"},{"name":"another"}]}`
+	for _, args := range []map[string]any{{"query": "billing"}, {"cursor": "previous"}, {"limit": 1}} {
+		text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", args)
+		if !failed || !strings.Contains(text, "update the Workspace Agent") || strings.Contains(text, "unrelated") {
+			t.Fatalf("%v: %s", args, text)
+		}
+	}
+	// A response cut off at the relay cap can still be valid JSON.
+	cp.incomplete = true
+	if text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", nil); !failed || !strings.Contains(text, "incomplete") {
+		t.Fatalf("clipped response: %s", text)
+	}
+}
+
+func TestArchivedSessionsCachedSchema(t *testing.T) {
+	cp := newMemCP(t, memStore(t), "running")
+	cp.answer = `{"sessions":[{"name":"s1"}],"limit":20,"nextCursor":"more"}`
+	text, failed := memCall(t, cp, scopeRead, "list_archived_sessions", nil)
+	if failed || !strings.Contains(text, "nextCursor as cursor") || !strings.Contains(text, "Refresh the tool list") {
+		t.Fatalf("no continuation instructions: %s", text)
 	}
 }

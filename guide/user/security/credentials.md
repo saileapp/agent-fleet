@@ -14,12 +14,12 @@ Register service credentials in their dedicated **⚙ Settings** tabs. Agents in
 
 | Credential type | Location | Details |
 |---|---|---|
-| GitHub, Bitbucket, GitLab and Gitea / Forgejo tokens | **⚙ Settings** → "**Git hosting**" | [Connect a Git service](../code/connect-git.md) |
-| Agent sign-ins, API keys, and endpoints | **⚙ Settings** → "**Model credentials**" | [Choose an agent](../agents/choose.md) |
-| Jira and Confluence | **⚙ Settings** → "**Issue tracker**" | [Use Jira](../integrations/jira.md) |
-| AWS | An SSO profile in **⚙ Settings** → "**AWS profiles/SSM**" | [Use AWS SSO](../integrations/aws-sso.md) |
+| GitHub, Bitbucket, GitLab and Gitea / Forgejo tokens | **⚙ Settings** → "**Connections**" | [Connect a Git service](../code/connect-git.md) |
+| Agent sign-ins, API keys, and endpoints | **⚙ Settings** → "**Agents**" | [Choose an agent](../agents/choose.md) |
+| Jira and Confluence | **⚙ Settings** → Connections → "**Jira / Confluence**" | [Use Jira](../integrations/jira.md) |
+| AWS | An SSO profile in **⚙ Settings** → "**AWS profiles**" | [Use AWS SSO](../integrations/aws-sso.md) |
 | Google Cloud | **⚙ Settings** → "**Google Cloud**" | [Use Google Cloud](../integrations/gcloud.md) |
-| MCP server tokens and headers | "**Authentication**" in **⚙ Settings** → "**MCP servers (used by sessions)**" | [Add an MCP server to your sessions](../integrations/mcp-servers.md) |
+| MCP server tokens and headers | "**Authentication**" in **⚙ Settings** → "**MCP servers**" | [Add an MCP server to your sessions](../integrations/mcp-servers.md) |
 
 - MCP server credentials are stored encrypted and never displayed again in the UI. URLs containing embedded usernames or passwords are rejected.
 - AWS and Google Cloud do not store long-lived keys. Agents execute each command via `af-aws-exec` or `af-gcloud-exec` using short-lived credentials from your sign-in.
@@ -31,7 +31,7 @@ Avoid placing tokens or passwords in any plain-text surface readable by agents o
 
 - Prompts sent to sessions or the assistant
 - [Instructions for agents](../agents/instructions.md), as well as repository `CLAUDE.md` and `AGENTS.md` files
-- Files inside a repository (such as `.env` or a project-root `.mcp.json`), where an accidental commit leaves secrets in Git history
+- Files inside a repository (such as `.env` or a `.mcp.json` at its root), where an accidental commit leaves secrets in Git history
 - Agent memory, memos, and inbox messages
 
 If you need a key for a service without a dedicated Settings screen, store it in a workspace file outside any repository.
@@ -55,7 +55,7 @@ Agents run inside the workspace under your own OS user and inherit access to any
 
 ## Console tokens and cookies
 
-Tokens issued under "**MCP tokens & apps**" operate your workspace with your full member authority, and your Console session cookie represents your active sign-in.
+Tokens issued under "**MCP tokens**" operate your workspace with your full member authority, and your Console session cookie represents your active sign-in.
 
 - Never place Console tokens or cookies in session prompts or workspace files; Agent Fleet cannot detect them there.
 - Use Console tokens exclusively in external clients outside the workspace, such as Claude Code or Claude Desktop on your local machine.
@@ -63,7 +63,7 @@ Tokens issued under "**MCP tokens & apps**" operate your workspace with your ful
 
 ## Responding to a leak
 
-1. For a Console token, click "**Revoke**" under "**MCP tokens & apps**". For an OAuth connection, click "**Revoke**" on its entry under "**Connected apps**".
+1. For a Console token, click "**Revoke**" under "**MCP tokens**". For an OAuth connection, click "**Revoke**" on its entry under "**Connected apps**".
 2. For an external service connection, revoke the token or key on the provider's side, then reconnect in **⚙ Settings**.
 3. If the conversation was shared, unshare it immediately.
 4. Notify your administrator.

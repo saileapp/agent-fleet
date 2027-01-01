@@ -161,6 +161,10 @@ func relayProbeRequest(t *testing.T, ctx context.Context, base, method, pattern,
 	switch method + " " + pattern {
 	case "PUT /api/fs/file":
 		body = []byte(cpPutBody("repos/app/a.txt", "x\n"))
+	case "POST /api/assistant/answer":
+		body = []byte(`{"ask":{"session":"s1"},"choice":0}`)
+	case "POST /api/assistant/start":
+		body = []byte(`{"offer":{"launch":{"from":"s1","kind":"claude"}},"audience":[]}`)
 	case "POST /api/agents/memory/import":
 		var b bytes.Buffer
 		mw := multipart.NewWriter(&b)
@@ -199,7 +203,7 @@ func (f countingRuntimeFactory) New(runtime.Workspace, runtime.SecretKeys, []str
 // agentProbeAnswers is what the fake Agent answers for a route instead of 200 {}, where the CP
 // audits only an answer that reports a change.
 var agentProbeAnswers = map[string]string{
-	// oauth_mcp_client.go audits the disconnect only when the Agent says a grant was dropped.
+	// internal/mcpsignin audits the disconnect only when the Agent says a grant was dropped.
 	"DELETE /mcp-servers/x1/oauth": `{"serverId":"x1","issuer":"https://issuer.invalid","hadGrant":true,"revoked":true}`,
 	// A worktree-output call is audited only when the answer lists a removed directory.
 	"POST /cleanup/worktree-output": `{"status":"candidate","removed":[{"rel":"node_modules","bytes":1}]}`,
@@ -207,6 +211,9 @@ var agentProbeAnswers = map[string]string{
 	"POST /cleanup/af-work": `{"removed":[{"name":"x","bytes":1}]}`,
 	// A bulk archive is audited only when the answer says a session was archived.
 	"POST /sessions/archive-stopped": `{"results":[{"name":"s1","outcome":"archived"}],"archived":1}`,
+	// The start's receipt names its audit row.
+	"POST /assistant/answer": `{"session":"s1","state":"sent","audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f683"}`,
+	"POST /assistant/start":  `{"session":"s1","audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`,
 	// A sign-in step is audited only when the Agent says it stored the credential.
 	"POST /connections/agy/complete":        `{"connected":true,"stored":true}`,
 	"POST /connections/claude/complete":     `{"connected":true,"stored":true}`,

@@ -25,8 +25,18 @@ var settingsRelays = []agentRelay{
 	{route: "GET /api/agents/rtk/gain"},
 	// User instructions (docs/log/60 / ADR 0042) — the source of truth and its
 	// destinations are both inside the container, so this is only an Agent relay.
+	{route: "GET /api/settings-backup"},
+	{route: "GET /api/settings-backup/copy"},
+	{route: "POST /api/settings-scan"},
+	{route: "POST /api/settings-backup", sign: signBody},
+	{route: "POST /api/settings-restore", sign: signBody},
 	{route: "GET /api/user-notes"},
+	// The save of whichever fields it carries. The Agent refuses it since every Console saves by the
+	// edit below; the Console still sends it to an Agent that has no edit yet.
 	{route: "PUT /api/user-notes"},
+	// The text, the switch and the targets, each refused when changed elsewhere since (ADR 0160
+	// decision 3). Signed: the instructions are the member's to decide.
+	{route: "POST /api/user-notes/edit", sign: signBody},
 	{route: "GET /api/user-notes/preview"},
 	// Personal skills catalog (#2792) — read-only, answered inside the container.
 	{route: "GET /api/skills/catalog"},
@@ -61,7 +71,11 @@ var settingsRelays = []agentRelay{
 	// and a session holds the same AGENT_TOKEN the relay uses. The Agent asks for the mark only on a write that arms such a
 	// setting (workspace/agent/ui_prefs.go); the rest ignore it.
 	{route: "GET /api/env/ui-prefs"},
+	// The save of the whole object. The Agent refuses it since every Console saves by the edit below;
+	// the Console still sends it to an Agent that has no edit yet.
 	{route: "PUT /api/env/ui-prefs", sign: signBody},
+	// Only what changed, refused when it was changed elsewhere since (ADR 0160 decision 3).
+	{route: "POST /api/env/ui-prefs/edit", sign: signBody},
 	// AI assist per-feature resolution (docs/log/103 §103.6) — proxied to the Agent. Owner-only
 	// on purpose, no twin in registerSessionShareRoutes: it answers with THIS workspace's own
 	// backend/pin state, which a share recipient has no business reading (the same reasoning as

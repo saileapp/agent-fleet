@@ -2,6 +2,7 @@
   "audiences": {
     "mcp memory=false member admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -10,6 +11,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -29,6 +31,7 @@
     ],
     "mcp memory=false member read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -41,6 +44,7 @@
     ],
     "mcp memory=false member write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -49,6 +53,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -68,6 +73,7 @@
     ],
     "mcp memory=false super_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -76,6 +82,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -105,6 +112,7 @@
     ],
     "mcp memory=false super_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -123,6 +131,7 @@
     ],
     "mcp memory=false super_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -131,6 +140,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -160,6 +170,7 @@
     ],
     "mcp memory=false tenant_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -168,6 +179,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -197,6 +209,7 @@
     ],
     "mcp memory=false tenant_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -215,6 +228,7 @@
     ],
     "mcp memory=false tenant_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -223,6 +237,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -252,6 +267,7 @@
     ],
     "mcp memory=true member admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -260,6 +276,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -287,6 +304,7 @@
     ],
     "mcp memory=true member read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -303,6 +321,7 @@
     ],
     "mcp memory=true member write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -311,6 +330,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -338,6 +358,7 @@
     ],
     "mcp memory=true super_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -346,6 +367,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -383,6 +405,7 @@
     ],
     "mcp memory=true super_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -405,6 +428,7 @@
     ],
     "mcp memory=true super_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -413,6 +437,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -450,6 +475,7 @@
     ],
     "mcp memory=true tenant_admin admin:dangerous": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -458,6 +484,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -495,6 +522,7 @@
     ],
     "mcp memory=true tenant_admin read": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "list_cleanup_candidates",
@@ -517,6 +545,7 @@
     ],
     "mcp memory=true tenant_admin write": [
       "list_my_sessions",
+      "list_archived_sessions",
       "get_session_status",
       "get_session_output",
       "send_to_session",
@@ -525,6 +554,7 @@
       "resume_session",
       "list_cleanup_candidates",
       "archive_session",
+      "restore_session",
       "delete_worktree",
       "delete_session",
       "delete_branch",
@@ -731,7 +761,7 @@
       "name": "add_memo"
     },
     "archive_session": {
-      "description": "Archive a finished session, hiding it from the active list (its conversation is kept; restorable from the Console — reversible). Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
+      "description": "Archive a finished session to hide it from the active list and keep its conversation. Use restore_session to bring it back. Acts on a list_cleanup_candidates action=archive_session item. Interrupts any running work, so confirm it is finished with the user first.",
       "inputSchema": {
         "properties": {
           "name": {
@@ -747,7 +777,7 @@
       "name": "archive_session"
     },
     "create_session": {
-      "description": "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; codex, copilot, cursor, grok, kiro and opencode sessions default to the managed driver, not TUI; lcpp, muse and pi are always managed. If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
+      "description": "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the `space` field of a session in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree=true`. A space that does not exist or is being deleted is refused, and so is one where another AI session is running (a `shell` session is a person's terminal and may share it). Take the folder from the `space` field of a session in list_my_sessions. Before a model override (any kind), call list_models and use a returned model id; codex, copilot, cursor, grok, kiro and opencode sessions default to the managed driver, not TUI; lcpp, muse and pi are always managed. If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session. Link to `consoleUrl` when present and use `name` for get_session_status / get_session_output.",
       "inputSchema": {
         "properties": {
           "branch": {
@@ -779,7 +809,7 @@
             "type": "string"
           },
           "route_connection": {
-            "description": "stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Model credentials > Anthropic API key; bedrock takes <profile id>@<region> for one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own); bedrock-deployment takes none",
+            "description": "stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Agents > Anthropic API key; bedrock takes <profile id>@<region> for one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own); bedrock-deployment takes none",
             "type": "string"
           },
           "space": {
@@ -897,7 +927,7 @@
       "name": "flush_memos"
     },
     "get_agent_usage": {
-      "description": "Subscription usage and rate limits for the agent CLIs in your Workspace (claude, codex, agy and muse; opencode, copilot, cursor, grok and kiro have no usage source). claude and codex report fiveHour / sevenDay windows with pct (percent used, 0-100) and resetsAt (ISO instant the limit lifts); codex may add planType and resetCredits. agy has a different shape: account / plan plus groups (each quota pool's label, remainingPct and resetsAt — e.g. the Starter pool). authed=false means that CLI has no subscription login; ageSec is the capture age in seconds. Use when asked how much quota remains or when a limit resets.",
+      "description": "Subscription usage and rate limits for the agent CLIs in your Workspace (claude, codex, agy and muse; opencode, copilot, cursor, grok and kiro have no usage source). claude and codex report fiveHour / sevenDay windows with pct (percent used, 0-100) and resetsAt (ISO instant the limit lifts); codex may add planType and resetCredits. agy has a different shape: account / plan plus groups (each quota pool's label, remainingPct and resetsAt — e.g. the Starter pool). authed=false means that CLI has no subscription login; ageSec is the capture age in seconds. A CLI whose read failed comes back as {ok:false, error}: unknown, not zero or signed out. Use when asked how much quota remains or when a limit resets.",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -987,6 +1017,31 @@
       },
       "name": "list_allowlist"
     },
+    "list_archived_sessions": {
+      "description": "List archived sessions newest first. Pass nextCursor back as cursor until nextCursor is absent. Show `display` to the user and pass `name` to restore_session. For deleted sessions, use list_cleanup_archives.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "Opaque nextCursor from the previous page. Omit for a new search.",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Maximum sessions per page (default 20, maximum 50).",
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "Case-insensitive substring of name, display title, repository or branch. Omit when continuing the same search.",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_archived_sessions"
+    },
     "list_cleanup_archives": {
       "description": "List the cleanup archives (the gz safety net that delete_session / delete_branch write before removing anything). Each has an id, timestamp, reason and the sessions/branches/spaces it holds (for a space the archive is only a manifest; the member's own files wait in a sibling <id>.space folder). Use to find an archive to restore_cleanup_archive (undo) or purge_cleanup_archive (reclaim for good).",
       "inputSchema": {
@@ -1028,7 +1083,7 @@
       "name": "list_models"
     },
     "list_my_sessions": {
-      "description": "List the coding-agent sessions in your Workspace (every kind but the raw shell/ssm terminals). Each has a human-readable `display` name and an opaque `name` slug: refer to sessions by `display` when talking to the user (the slug means nothing to them); pass `name` to the other session tools.",
+      "description": "List the coding-agent sessions in your Workspace (every kind but the raw shell/ssm terminals). Each has a human-readable `display` name and an opaque `name` slug: refer to sessions by `display` when talking to the user (the slug means nothing to them). Link `display` to `consoleUrl` when present and pass `name` to the other session tools.",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1440,6 +1495,22 @@
         "type": "object"
       },
       "name": "restore_cleanup_archive"
+    },
+    "restore_session": {
+      "description": "Return an archived session to your Workspace’s session list without starting it. Pass the `name` from list_archived_sessions. Use resume_session separately to start it.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "description": "session name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "restore_session"
     },
     "resume_session": {
       "description": "Resume a stopped session (relaunches it from its saved state; the conversation history is kept; a live session is left as-is). Drive it afterwards with send_to_session.",

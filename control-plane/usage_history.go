@@ -71,8 +71,8 @@ var usageStopPullTimeout = 3 * time.Second
 
 // usageHistoryRuntime reports whether a runtime takes part in the usage history: only the ones
 // that name a box (ecs-ec2) do, because the history is per box.
-func usageHistoryRuntime(rt runtime.Runtime) (machineProfiler, bool) {
-	mp, ok := rt.(machineProfiler)
+func usageHistoryRuntime(rt runtime.Runtime) (runtime.MachineProfiler, bool) {
+	mp, ok := rt.(runtime.MachineProfiler)
 	return mp, ok
 }
 
@@ -164,7 +164,7 @@ func (m *manager) stopAtLastSighting(ctx context.Context, ws store.Workspace, rt
 }
 
 func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt runtime.Runtime, pull, atLastSeen bool) error {
-	m.closeSSHAdmission(ctx, ws) // the stops the CP issues end here: once this commits the relay admits nothing more
+	m.ssh().CloseAdmission(ctx, ws) // the stops the CP issues end here: once this commits the relay admits nothing more
 	_, history := usageHistoryRuntime(rt)
 	if pull {
 		m.pullBeforeStop(ctx, ws, rt, history)

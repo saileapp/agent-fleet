@@ -6,7 +6,7 @@
 #   partial = the variable is assigned more than once, so the key set is not fully opened
 #   dyn     = a non-literal key is present, so the key set is not statically known and it cannot become a struct
 # A key gained or lost in this diff IS the wire possibly changing. State in the PR why it was retaken.
-# count: 152
+# count: 153
 admin_sessions.go adminAPI.allSessions x1 {sessions}
 admin_stats.go adminAPI.memberSessions x3 {sessions}
 admin_stats.go adminAPI.memberStats x1 {agent_silent,auto_stop,boot_failed,cpu_pct,disk_observed_at,disk_pending,disk_quota,disk_used,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} cond{agent_silent,auto_stop,boot_failed,cpu_pct,disk_observed_at,disk_pending,disk_quota,disk_used,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} dyn+partial
@@ -15,32 +15,7 @@ audit.go adminAPI.audit x1 {audit,limit,truncated}
 cloudcost.go adminAPI.cloudCost x1 {attributed_micro,from,members,meta,monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services,to} cond{monthly,monthly_members,monthly_members_total,shared_groups,shared_micro,shared_roles,shared_services}
 cloudcost.go adminAPI.oneMemberCloudCost x1 {days,from,meta,monthly,services,to,total_micro} cond{monthly}
 drawio_stencils.go drawioStencils.index x1 {cached,sets,version}
-egress.go egressAPI.allowlistAdd x1 {entry,id,state}
-egress.go egressAPI.allowlistList x1 {allowlist,builtin,defaults}
-egress.go egressAPI.mode x2 {enforce,mode}
-egress.go egressAPI.policy x1 {allowlist,enforce,tcp} cond{tcp}
-egress.go egressAPI.stats x1 {days,egress,enforce,mode}
-egress_member.go egressAPI.propose x1 {already,entry,id,state} cond{already,id}
-engine_admin.go engineAdminAPI.put x2 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin.go engineAdminAPI.putClass x1 {api,base_models,box,class,class_default,class_is_default,class_replace_pending,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,class_replace_pending,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin.go engineAdminAPI.putIdle x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin.go engineAdminAPI.putNegative x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin.go engineAdminAPI.putSpot x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin.go engineAdminAPI.replaceBox x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin.go engineAdminAPI.unpinClass x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin_ingest.go engineAdminAPI.deleteIngest x1 {jobs}
-engine_admin_ingest.go engineAdminAPI.listIngestFiles x1 {files,kv_from,kv_mib_fixed,kv_mib_per_1k_tokens} cond{kv_from,kv_mib_fixed,kv_mib_per_1k_tokens}
-engine_admin_ingest.go engineAdminAPI.postIngest x1 {action,bytes,code,created_at,file_flag,id,kind,message,model_id,s3_key,source,state} cond{bytes,code,file_flag,kind,message}
-engine_admin_ingest.go engineAdminAPI.resolveIngest x1 {artifact_identity,base_model,base_model_suggest,bytes,can_ingest,civitai_needs_account,commercial_use,context_length,deployment_civitai_token,deployment_token,gated,gated_needs_acceptance,kv_mib_fixed,kv_mib_per_1k_tokens,license,license_name,license_url,login_required,params_hint,params_hint_quote,plan,restrictions,sha256,source,trained_words,vae_bundled} cond{artifact_identity,base_model,base_model_suggest,civitai_needs_account,context_length,gated_needs_acceptance,kv_mib_fixed,kv_mib_per_1k_tokens,license,license_name,license_url,login_required,params_hint,params_hint_quote,restrictions,trained_words,vae_bundled}
-engine_admin_models.go engineAdminAPI.deleteModel x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,purge,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,purge,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin_models.go engineAdminAPI.postModel x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin_models.go engineAdminAPI.putModel x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
-engine_admin_row.go engineAdminAPI.get x1 {catalog_sources,comfy_lan,engines,super_admin} cond{comfy_lan}
-engine_gateway.go engineGateway.catalog x1 {engines}
-engine_gateway.go engineGateway.issueSessionToken x1 {base_url,expires_at,models,token}
 engine_member.go engineMemberAPI.status x1 {engines}
-engine_model_meta.go engineAdminAPI.refreshModelMeta x1 {display_name,found,id,preview_url,thumb_url,version_name}
-engine_refusal.go writeAPIRefusalWith x1 {error} dyn
 git_lfs.go gitServerAPI.lfsBatch x1 {objects,transfer}
 git_lfs.go writeLFSErr x1 {message}
 git_lfs_locks.go gitServerAPI.lfsLockCreate x1 {lock}
@@ -48,12 +23,46 @@ git_lfs_locks.go gitServerAPI.lfsLockCreate x2 {lock,message}
 git_lfs_locks.go gitServerAPI.lfsLocksList x1 {locks,next_cursor}
 git_lfs_locks.go gitServerAPI.lfsLocksVerify x1 {next_cursor,ours,theirs}
 git_lfs_locks.go gitServerAPI.lfsUnlock x1 {lock}
+internal/connectsrv/bitbucket.go API.BitbucketStart x1 {authorize_url}
+internal/connectsrv/github.go API.GitHubPoll x1 {connected,install_url,not_installed,token_expires} cond{install_url,not_installed,token_expires}
+internal/connectsrv/github.go API.GitHubPoll x1 {interval,pending}
+internal/connectsrv/github.go API.GitHubPoll x1 {pending}
+internal/connectsrv/github.go API.GitHubStart x1 {expires_in,flow_id,interval,user_code,verification_uri}
+internal/connectsrv/jira.go API.JiraStart x1 {authorize_url}
+internal/egresssrv/api.go API.AllowlistAdd x1 {entry,id,state}
+internal/egresssrv/api.go API.AllowlistList x1 {allowlist,builtin,defaults}
+internal/egresssrv/api.go API.Mode x2 {enforce,mode}
+internal/egresssrv/api.go API.Policy x1 {allowlist,enforce,tcp} cond{tcp}
+internal/egresssrv/api.go API.Stats x1 {days,egress,enforce,mode}
+internal/egresssrv/member.go API.Propose x1 {already,entry,id,state} cond{already,id}
+internal/engineadmin/admin.go Panel.Put x2 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/admin.go Panel.PutClass x1 {api,base_models,box,class,class_default,class_is_default,class_replace_pending,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,class_replace_pending,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/admin.go Panel.PutIdle x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/admin.go Panel.PutNegative x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/admin.go Panel.PutSpot x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/admin.go Panel.ReplaceBox x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/admin.go Panel.unpinClass x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/ingest.go Panel.DeleteIngest x1 {jobs}
+internal/engineadmin/ingest.go Panel.ListIngestFiles x1 {files,kv_from,kv_mib_fixed,kv_mib_per_1k_tokens} cond{kv_from,kv_mib_fixed,kv_mib_per_1k_tokens}
+internal/engineadmin/ingest.go Panel.PostIngest x1 {action,bytes,code,created_at,file_flag,id,kind,message,model_id,s3_key,source,state} cond{bytes,code,file_flag,kind,message}
+internal/engineadmin/ingest.go Panel.ResolveIngest x1 {artifact_identity,base_model,base_model_suggest,bytes,can_ingest,civitai_needs_account,commercial_use,context_length,deployment_civitai_token,deployment_token,gated,gated_needs_acceptance,kv_mib_fixed,kv_mib_per_1k_tokens,license,license_name,license_url,login_required,params_hint,params_hint_quote,plan,restrictions,sha256,source,trained_words,vae_bundled} cond{artifact_identity,base_model,base_model_suggest,civitai_needs_account,context_length,gated_needs_acceptance,kv_mib_fixed,kv_mib_per_1k_tokens,license,license_name,license_url,login_required,params_hint,params_hint_quote,restrictions,trained_words,vae_bundled}
+internal/engineadmin/model_meta.go Panel.RefreshModelMeta x1 {display_name,found,id,preview_url,thumb_url,version_name}
+internal/engineadmin/models.go Panel.DeleteModel x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,purge,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,purge,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/models.go Panel.PostModel x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/models.go Panel.PutModel x1 {api,base_models,box,class,class_default,class_is_default,classes,desired,enabled,error,events,file_flags,has_models,idle_min_secs,idle_secs,key,last_demand,lifecycle,managed,mode,model_rows,model_swaps,models,negative_always,negative_max,offer,offer_trail,offers,provider,provider_unserved,service_since,spot_allowed,state,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm,warm_model,window_counted_secs,window_secs,window_units} cond{base_models,box,class,class_default,class_is_default,classes,error,events,file_flags,idle_min_secs,idle_secs,last_demand,lifecycle,model_swaps,negative_always,negative_max,offer,offer_trail,offers,provider_unserved,service_since,spot_allowed,stop_eta,url,vram_fits,vram_need_mib,vram_need_model,vram_need_source,warm_model,window_counted_secs,window_secs,window_units}
+internal/engineadmin/refusal.go writeAPIRefusalWith x1 {error} dyn
+internal/engineadmin/row.go Panel.Get x1 {catalog_sources,comfy_lan,engines,super_admin} cond{comfy_lan}
+internal/enginegw/gateway.go Gateway.Catalog x1 {engines}
+internal/enginegw/gateway.go Gateway.IssueSessionToken x1 {base_url,expires_at,models,token}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminDelete x1 {deleted,name}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminList x1 {google_workspace,servers,tenant}
-internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {servers,unreadable,watchSources}
+internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {assistantSources,servers,unreadable,watchSources}
+internal/mcpsrv/mcp_session_links.go API.withSessionLinks x1 {} dyn
 internal/mcpsrv/mcp_workspace_preset.go ServerAPI.AdminCreateWorkspacePreset x1 {created}
 internal/memosrv/delivery_routes.go memoAPI.fireTarget x1 {error,runLimit}
 internal/memosrv/memo.go memoAPI.flushVia x1 {ids,sent,sentAt}
+internal/schedsrv/schedule.go API.Runs x1 {runs,schedule_id}
+internal/schedsrv/schedule.go API.deleteRow x1 {deleted,id}
 internal/tenantsrv/tenant_slot_class.go Admin.SetTenantSlotClass x1 {slot_class,tenant}
 internal/tenantsrv/tenants.go Admin.AddMembership x1 {role,tenant,user_key}
 internal/tenantsrv/tenants.go Admin.CleanHome x1 {cleaned,pending,tenant}
@@ -76,6 +85,15 @@ internal/tenantsrv/tenants.go Admin.SetUserLimit x1 {cpu_effective,cpu_limit,dis
 internal/tenantsrv/tenants.go Admin.StopWorkspace x1 {stopped,tenant}
 internal/tenantsrv/tenants.go Admin.TerminatePoolSlot x1 {instance_id,quarantine_reason,terminated}
 internal/tenantsrv/tenants.go Tenants.List x2 {identity,super_admin,tenants}
+internal/ttssrv/api.go Server.Dict x1 {dict}
+internal/ttssrv/api.go Server.Speakers x1 {live,speakers}
+internal/ttssrv/api.go Server.Status x1 {providers}
+internal/ttssrv/api.go adminAPI.get x1 {dict,enabled,engine,managed,mode,polly}
+internal/ttssrv/api.go adminAPI.put x1 {dict,enabled,engine,managed,mode,polly}
+internal/ttssrv/api.go adminAPI.putDict x1 {dict,enabled,engine,managed,mode,polly}
+internal/ttssrv/wake.go wakeAPI.post x1 {providers,started}
+internal/workitemsrv/api.go API.DeleteQuery x1 {ok}
+internal/workitemsrv/api.go API.DeleteSession x1 {ok}
 internal_git.go gitServerAPI.branches x1 {branches,default_branch}
 internal_git.go gitServerAPI.repoDelete x1 {deleted}
 internal_git.go gitServerAPI.reposList x1 {repos}
@@ -84,20 +102,12 @@ internal_git_browse.go gitServerAPI.tree x2 {entries,path,ref}
 login_provider_api.go loginProviderAPI.list x1 {providers}
 metrics.go workspaceAPI.stats x1 {cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} cond{cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} dyn+partial
 notification.go notificationAPI.list x1 {items,maxSeq,sourceState,unseenCount}
-oauth_bitbucket.go config.handleBitbucketOAuthStart x1 {authorize_url}
-oauth_github_device.go config.handleGithubDevicePoll x1 {connected,install_url,not_installed,token_expires} cond{install_url,not_installed,token_expires}
-oauth_github_device.go config.handleGithubDevicePoll x1 {interval,pending}
-oauth_github_device.go config.handleGithubDevicePoll x1 {pending}
-oauth_github_device.go config.handleGithubDeviceStart x1 {expires_in,flow_id,interval,user_code,verification_uri}
-oauth_jira.go config.handleJiraOAuthStart x1 {authorize_url}
 oauth_link.go accountAPI.detachLoginMethod x1 {detached}
 oauth_link.go accountAPI.loginMethods x1 {enabled,linkable,linked}
 pat.go patAPI.create x1 {endpoint,expires_at,id,name,scope,tenant,token}
 pat.go patAPI.list x1 {ceiling,max_ttl_days,tokens}
 pat.go patAPI.revoke x1 {ok}
 routes.go registerAuthRoutes x1 {image,runtime,version,workspace_image} cond{image,runtime,workspace_image}
-schedule.go scheduleAPI.deleteRow x1 {deleted,id}
-schedule.go scheduleAPI.runs x1 {runs,schedule_id}
 session_handoff.go sessionHandoffAPI.accept x2 {status}
 session_handoff.go sessionHandoffAPI.decide x1 {status}
 session_handoff.go sessionHandoffAPI.giveBack x1 {status}
@@ -133,19 +143,10 @@ tenant_idp_api.go tenantIdPAPI.queue x1 {providers}
 tenant_idp_api.go tenantIdPAPI.remove x1 {deleted}
 tenant_idp_api.go tenantIdPAPI.setStatus x1 {error,members}
 tenant_idp_api.go tenantIdPAPI.setStatus x1 {id,status}
-tts.go registerTTSRoutes x1 {dict}
-tts.go registerTTSRoutes x1 {live,speakers}
-tts.go registerTTSRoutes x1 {providers}
-tts.go ttsAdminAPI.get x1 {dict,enabled,engine,managed,mode,polly}
-tts.go ttsAdminAPI.put x1 {dict,enabled,engine,managed,mode,polly}
-tts.go ttsAdminAPI.putDict x1 {dict,enabled,engine,managed,mode,polly}
-tts_wake.go ttsWakeAPI.post x1 {providers,started}
 update.go updateApply x2 {error}
 update.go updateApply x2 {mode,ok,to}
 usage.go adminAPI.usage x1 {days,from,monthly,monthly_members,monthly_members_total,to,totals} cond{monthly,monthly_members,monthly_members_total}
 usage_monthly.go adminAPI.oneMemberUsageMonthly x1 {from,monthly,to}
-workitems.go workItemsAPI.deleteQuery x1 {ok}
-workitems.go workItemsAPI.deleteSession x1 {ok}
 workspace_handlers.go workspaceAPI.get x1 {agentSilent,bootPhase,browserUnavailable,docsRoot,homeWipeFailed,name,slotReplace,stale,state} cond{agentSilent,bootPhase,browserUnavailable,docsRoot,homeWipeFailed,slotReplace,stale}
 workspace_handlers.go workspaceAPI.memberHomeWipe x2 {name,state}
 workspace_handlers.go workspaceAPI.sessionsList x1 {sessions}

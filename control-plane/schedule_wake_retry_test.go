@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/inmemagent"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +11,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/inmemagent"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 type wakeRetryRuntime struct {
@@ -22,9 +24,13 @@ type wakeRetryRuntime struct {
 	starts   atomic.Int32
 	startErr error
 	homeTask bool
+	onState  func()
 }
 
 func (r *wakeRetryRuntime) State(context.Context) string {
+	if r.onState != nil {
+		r.onState()
+	}
 	if r.running.Load() {
 		return "running"
 	}
@@ -103,7 +109,7 @@ func newWakeRetryFixture(t *testing.T, agent http.HandlerFunc) *wakeRetryFixture
 	slot := time.Now().UTC().Truncate(time.Second)
 	wake := store.Schedule{ID: "sch_wake_retry", MembershipID: ws.MembershipID, TenantID: ws.TenantID,
 		SpecKind: "once", Spec: slot.Format(time.RFC3339), NextRun: slot.Format(time.RFC3339),
-		SessionMode: scheduleModeWake, WakePolicy: "wake", Enabled: true,
+		SessionMode: "wake", WakePolicy: "wake", Enabled: true,
 		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}
 	if err := st.CreateSchedule(ctx, wake); err != nil {
 		t.Fatal(err)
@@ -111,13 +117,17 @@ func newWakeRetryFixture(t *testing.T, agent http.HandlerFunc) *wakeRetryFixture
 	return &wakeRetryFixture{t: t, st: st, mgr: mgr, rt: rt, blocker: blocker, ws: ws, slot: slot, wake: wake}
 }
 
-func (e *wakeRetryFixture) scheduler(mgr *manager) *scheduler {
-	f := newWakeFirer(mgr, time.Nanosecond, time.Second)
-	e.t.Cleanup(f.waitReleases)
-	return newScheduler(e.st, f, time.Minute)
+func (e *wakeRetryFixture) scheduler(mgr *manager) *schedsrv.Scheduler {
+	return e.schedulerOn(e.st, mgr)
 }
 
-func (e *wakeRetryFixture) restart() *scheduler {
+func (e *wakeRetryFixture) schedulerOn(st schedsrv.Store, mgr *manager) *schedsrv.Scheduler {
+	f := schedsrv.NewWakeFirer(newScheduleCP(mgr), time.Nanosecond, time.Second)
+	e.t.Cleanup(f.WaitReleases)
+	return schedsrv.New(st, f, time.Minute)
+}
+
+func (e *wakeRetryFixture) restart() *schedsrv.Scheduler {
 	mgr := &manager{store: e.st, rtFactory: e.mgr.rtFactory, conns: newConnRegistry(), rts: map[string]cachedRT{}}
 	return e.scheduler(mgr)
 }
@@ -152,16 +162,16 @@ func (e *wakeRetryFixture) stop() {
 func TestWakeRetryRecoversAfterQuotaClears(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newWakeRetryFixture(t, nil)
-		e.scheduler(e.mgr).tickAt(t.Context(), e.slot)
+		e.scheduler(e.mgr).TickAt(t.Context(), e.slot)
 		e.pending(time.Minute, "skipped_quota")
 		e.blocker.running.Store(false)
 
 		sc := e.restart()
-		sc.tickAt(t.Context(), e.slot.Add(time.Minute-time.Second))
+		sc.TickAt(t.Context(), e.slot.Add(time.Minute-time.Second))
 		if e.rt.starts.Load() != 0 {
 			t.Fatal("started before the persisted backoff elapsed")
 		}
-		sc.tickAt(t.Context(), e.slot.Add(time.Minute))
+		sc.TickAt(t.Context(), e.slot.Add(time.Minute))
 		e.wantSpent()
 		assertWakeNotifications(t, e.st, e.wake)
 		if e.rt.starts.Load() != 1 {
@@ -187,27 +197,27 @@ func TestWakeRetryRecoversAfterLifecycleRefusal(t *testing.T) {
 					if err := e.st.InsertHomeOperation(ctx, op); err != nil {
 						t.Fatal(err)
 					}
-					sc.tickAt(ctx, e.slot)
+					sc.TickAt(ctx, e.slot)
 					e.pending(time.Minute, status)
 					if done, err := e.st.FinishHomeOperation(ctx, op.ID, store.HomeOperationFinish{}); err != nil || !done {
 						t.Fatalf("finish home operation: done=%v err=%v", done, err)
 					}
 				} else {
-					lease, err := acquireWorkspaceLifecycleLease(ctx, e.st, e.ws.MembershipID)
+					lease, err := wslease.Acquire(ctx, e.st, e.ws.MembershipID)
 					if err != nil {
 						t.Fatal(err)
 					}
 					defer lease.Close()
 					if status == "skipped_stopped" {
-						stamp := leaseTS(e.slot)
-						claimed, err := e.st.ClaimWorkspaceIdleStop(ctx, e.ws.ID, e.ws.MembershipID, lease.token, stamp, stamp)
+						stamp := wslease.TS(e.slot)
+						claimed, err := e.st.ClaimWorkspaceIdleStop(ctx, e.ws.ID, e.ws.MembershipID, lease.Token(), stamp, stamp)
 						if err != nil || !claimed {
 							t.Fatalf("claim idle stop: claimed=%v err=%v", claimed, err)
 						}
 					}
-					sc.tickAt(ctx, e.slot)
+					sc.TickAt(ctx, e.slot)
 					e.pending(time.Minute, status)
-					if err := e.st.ReleaseWorkspaceIdleStop(ctx, e.ws.ID, lease.token); err != nil {
+					if err := e.st.ReleaseWorkspaceIdleStop(ctx, e.ws.ID, lease.Token()); err != nil {
 						t.Fatal(err)
 					}
 					lease.Close()
@@ -215,7 +225,7 @@ func TestWakeRetryRecoversAfterLifecycleRefusal(t *testing.T) {
 				if e.rt.starts.Load() != 0 {
 					t.Fatal("started before the lifecycle operation finished")
 				}
-				sc.tickAt(ctx, e.slot.Add(time.Minute))
+				sc.TickAt(ctx, e.slot.Add(time.Minute))
 				e.wantSpent()
 				assertWakeNotifications(t, e.st, e.wake)
 				if e.rt.starts.Load() != 1 {
@@ -231,7 +241,7 @@ func TestWakeCatchesUpOnFirstAttemptAfterRetryWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newWakeRetryFixture(t, nil)
 		e.blocker.running.Store(false)
-		e.scheduler(e.mgr).tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
+		e.scheduler(e.mgr).TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 		e.wantSpent()
 		assertWakeNotifications(t, e.st, e.wake)
 		if e.rt.starts.Load() != 1 {
@@ -246,7 +256,7 @@ func TestWakeRetryExhausts(t *testing.T) {
 	sc := e.scheduler(e.mgr)
 	attempts := []time.Duration{0, time.Minute, 3 * time.Minute, 7 * time.Minute, 11 * time.Minute}
 	for i, attempt := range attempts {
-		sc.tickAt(t.Context(), e.slot.Add(attempt))
+		sc.TickAt(t.Context(), e.slot.Add(attempt))
 		if i+1 < len(attempts) {
 			e.pending(attempts[i+1], "skipped_quota")
 			assertWakeNotifications(t, e.st, e.wake)
@@ -254,7 +264,7 @@ func TestWakeRetryExhausts(t *testing.T) {
 	}
 	e.wantSpent()
 	e.blocker.running.Store(false)
-	e.restart().tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
+	e.restart().TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 	assertWakeNotifications(t, e.st, e.wake, "quota")
 	if e.rt.starts.Load() != 0 {
 		t.Fatalf("starts = %d after exhausting the quota retries", e.rt.starts.Load())
@@ -263,10 +273,10 @@ func TestWakeRetryExhausts(t *testing.T) {
 
 func TestWakeRetryExpiresWhileControlPlaneIsDown(t *testing.T) {
 	e := newWakeRetryFixture(t, nil)
-	e.scheduler(e.mgr).tickAt(t.Context(), e.slot)
+	e.scheduler(e.mgr).TickAt(t.Context(), e.slot)
 	e.pending(time.Minute, "skipped_quota")
 	e.blocker.running.Store(false)
-	e.restart().tickAt(t.Context(), e.slot.Add(scheduleRetryWindow))
+	e.restart().TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 	e.wantSpent()
 	assertWakeNotifications(t, e.st, e.wake, "quota")
 	if e.rt.starts.Load() != 0 {
@@ -276,7 +286,7 @@ func TestWakeRetryExpiresWhileControlPlaneIsDown(t *testing.T) {
 
 func TestExplicitStopCancelsPendingWakeRetry(t *testing.T) {
 	e := newWakeRetryFixture(t, nil)
-	e.scheduler(e.mgr).tickAt(t.Context(), e.slot)
+	e.scheduler(e.mgr).TickAt(t.Context(), e.slot)
 	stale := e.pending(time.Minute, "skipped_quota")
 	future := e.wake
 	future.ID = "sch_wake_future"
@@ -293,10 +303,11 @@ func TestExplicitStopCancelsPendingWakeRetry(t *testing.T) {
 
 	e.blocker.running.Store(false)
 	sc := e.restart()
-	sc.tickAt(t.Context(), e.slot.Add(time.Minute))
+	sc.TickAt(t.Context(), e.slot.Add(time.Minute))
 	// A scheduler may already have listed this attempt before Stop acquired the fence.
-	sc.fireOne(t.Context(), stale, e.slot.Add(time.Minute))
-	sc.fireOne(t.Context(), stale, e.slot.Add(scheduleRetryWindow))
+	sc = e.schedulerOn(listedStore{e.st, stale}, e.mgr)
+	sc.TickAt(t.Context(), e.slot.Add(time.Minute))
+	sc.TickAt(t.Context(), e.slot.Add(schedsrv.RetryWindow))
 	e.wantSpent()
 	assertWakeNotifications(t, e.st, e.wake)
 	if e.rt.starts.Load() != 0 {
@@ -321,7 +332,7 @@ func TestExplicitStopWinsDuringWakeRetryReadiness(t *testing.T) {
 		}
 	})
 	sc := e.scheduler(e.mgr)
-	sc.tickAt(ctx, e.slot)
+	sc.TickAt(ctx, e.slot)
 	e.pending(time.Minute, "skipped_quota")
 	e.blocker.running.Store(false)
 	e.rt.startErr = errors.New("ambiguous runtime response")
@@ -329,7 +340,7 @@ func TestExplicitStopWinsDuringWakeRetryReadiness(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sc.tickAt(ctx, e.slot.Add(time.Minute))
+		sc.TickAt(ctx, e.slot.Add(time.Minute))
 	}()
 	defer func() {
 		cancel()
@@ -348,7 +359,7 @@ func TestExplicitStopWinsDuringWakeRetryReadiness(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("retry did not return")
 	}
-	e.restart().tickAt(ctx, e.slot.Add(3*time.Minute))
+	e.restart().TickAt(ctx, e.slot.Add(3*time.Minute))
 	assertWakeNotifications(t, e.st, e.wake)
 	ws, ok, err := e.st.GetWorkspaceByMembership(ctx, e.ws.MembershipID)
 	if err != nil || !ok || ws.State != "stopped" || e.rt.running.Load() || e.rt.starts.Load() != 1 {

@@ -731,8 +731,8 @@ func TestSyncEngineProvidersOverridesWindowWhenWarm(t *testing.T) {
 }
 
 // ADR 0093 段0 追补: a ROUTER-mode llama-server's /props describes the router, not the loaded
-// model, so default_generation_settings.n_ctx there is 0 — and the Control Plane's props()
-// (control-plane/engine_gateway.go's enginePropsAugmentRouterWindow) used to add the real window
+// model, so default_generation_settings.n_ctx there is 0 — and the Control Plane's Props()
+// (control-plane/internal/enginegw/gateway.go's enginePropsAugmentRouterWindow) used to add the real window
 // under router_selected_model. That field has since been replaced by router_models (see the two
 // tests below), but a BORROWED row whose lending deployment's Control Plane predates the
 // replacement still answers with only this older field — enginePropsWindow has to keep falling
@@ -764,7 +764,7 @@ func TestSyncEngineProvidersOverridesWindowFromRouterSelectedModel(t *testing.T)
 	}
 }
 
-// The current shape: control-plane/engine_gateway.go's enginePropsAugmentRouterWindow reports
+// The current shape: control-plane/internal/enginegw/gateway.go's enginePropsAugmentRouterWindow reports
 // router_models, an array of every id /v1/models actually listed, rather than a single guessed
 // "selected" one. This is the same-id case (the loaded model happens to match the catalogue's
 // declared default) — TestSyncEngineProvidersFilesWindowUnderTheLiveModelNotTheGuess below is the
@@ -840,7 +840,7 @@ func TestSyncEngineProvidersFilesWindowUnderTheLiveModelNotTheGuess(t *testing.T
 
 // The other half of decision 7: an engine that is not answering /props leaves the catalogue's
 // declared window exactly as it was. No retry, no wait — a 503 is read once and the sync moves
-// on, which is the whole point of this route never running ensureReady behind it.
+// on, which is the whole point of this route never running EnsureReady behind it.
 func TestSyncEngineProvidersKeepsDeclaredWindowWhenEngineAsleep(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -892,7 +892,7 @@ func TestSyncEngineProvidersKeepsDeclaredWindowWhenPropsRouteIs404(t *testing.T)
 }
 
 // A provider other than llamacpp has no /props to read (the Control Plane's own gate answers
-// 404 for one — control-plane/engine_gateway.go's props()), so this side must not even ask.
+// 404 for one — control-plane/internal/enginegw/gateway.go's Props()), so this side must not even ask.
 func TestSyncEngineProvidersNeverAsksPropsForNonLlamacppProvider(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

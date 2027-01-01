@@ -136,7 +136,8 @@ const confirmState = vi.hoisted(() => ({ answer: true }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => confirmState.answer }));
 
 const { announceSignInDone } = await import("./mcpOAuthSignal.ts");
-const { McpTab, McpTabForMember } = await import("./McpTab.tsx");
+const { McpTab } = await import("./McpTab.tsx");
+const { ConnectTestPage } = await import("../../../test/ConnectTestPage.tsx");
 const { useOAuthBoardState } = await import("./mcpOAuthBoard.tsx");
 const { EXCHANGE_RECHECK_MS } = await import("./mcpOAuth.ts");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
@@ -206,6 +207,18 @@ describe("a shared sign-in", () => {
     expect(rowOf("A").textContent).toContain("https://a.example.com/mcp");
     expect(rowOf("A").textContent).not.toContain("Not signed in");
     expect(diff(rowOf("A"))).toBeNull();
+  });
+
+  it("goes to the panel of the shared sign-in, or to the server's own row, when asked for a server", async () => {
+    const { useSettingsUI } = await import("../store.ts");
+    const flashed = () => q(".p-card-flash");
+    useSettingsUI.setState({ settingsTarget: "mcp:b" });
+    await mount();
+    expect(flashed()).toEqual(q('[data-testid="mcp-group"]'));
+    expect(useSettingsUI.getState().settingsTarget).toBeNull();
+    flashed()[0]!.classList.remove("p-card-flash");
+    await act(async () => useSettingsUI.setState({ settingsTarget: "mcp:solo" }));
+    expect(flashed()).toEqual([rowOf("SOLO")]);
   });
 
   it("is one group card: the members sit in a nested list inside it, labelled by the panel; a server outside is not in it", async () => {
@@ -503,7 +516,7 @@ describe("a tenant or member switch", () => {
     fake.covers = ["a", "b"];
     fake.hold = { a: new Promise<void>((r) => (release = r)) };
     useTenantStore.setState({ tenant: "t1", identityRev: 1 } as never);
-    await mount(<McpTabForMember />);
+    await mount(<ConnectTestPage id="mcp" />);
 
     fake.granted = false;
     await act(async () => useTenantStore.setState({ tenant: "t2", identityRev: 2 } as never));
@@ -528,7 +541,7 @@ describe("round 2", () => {
     fake.servers = [def("solo", { group: "", origin: "user", editable: true })];
     fake.startNeedsClient = true;
     useTenantStore.setState({ tenant: "t1", identityRev: 1 } as never);
-    await mount(<McpTabForMember />);
+    await mount(<ConnectTestPage id="mcp" />);
     await click(button(host, "Sign in"));
     const inputs = q('[data-testid="mcp-oauth-client"] input');
     expect(inputs.length).toBeGreaterThan(0);
@@ -953,6 +966,20 @@ describe("refusals shown on the tab", () => {
 });
 
 describe("a step-up is one server's", () => {
+  it("is what a request for that server goes to, and the panel for another member", async () => {
+    const { useSettingsUI } = await import("../store.ts");
+    fake.servers = [def("a"), def("b"), def("c")];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+    fake.stepUps = { b: "wide:mail" };
+    useSettingsUI.setState({ settingsTarget: "mcp:b" });
+    await mount();
+    expect(q(".p-card-flash")).toEqual([rowOf("B")]);
+    q(".p-card-flash")[0]!.classList.remove("p-card-flash");
+    await act(async () => useSettingsUI.setState({ settingsTarget: "mcp:a" }));
+    expect(q(".p-card-flash")).toEqual(q('[data-testid="mcp-group"]'));
+  });
+
   it("shows on the row of the server whose tool asked, not on the group panel or the other rows", async () => {
     fake.servers = [def("a"), def("b"), def("c")];
     fake.granted = true;

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sshsrv"
 	"log"
 	"net"
 	"net/http"
@@ -28,15 +29,19 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/gitfsck"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
 	"github.com/k-k1/agent-fleet/control-plane/internal/identitycheck"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedlimit"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/writegate"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslistener"
 )
 
 // buildVersion is stamped by the release pipeline via
@@ -75,7 +80,7 @@ type config struct {
 	// forward proxy's POST /internal/egress; egressDedup collapses would-block audit
 	// rows to one per (day, host). Both empty/nil unless egress is configured.
 	egressToken string
-	egressDedup *egressAuditDedup
+	egressDedup *egresssrv.AuditDedup
 	// egressProxyAddr mirrors AF_EGRESS_PROXY_ADDR: set = workspace containers are
 	// actually routed through the forward proxy. The member-facing check reports it as
 	// `configured` so the Console only warns about unreachable MCP hosts on deployments
@@ -85,7 +90,7 @@ type config struct {
 	// attribution reports as infrastructure (ADR 0122, addendum 2026-10-24).
 	egressInfra []netip.Prefix
 	// egressEventRetention mirrors AF_EGRESS_EVENT_RETENTION_DAYS: how long raw egress events
-	// and the address intervals that attribute them are kept (egress_purge.go). 0 = forever.
+	// and the address intervals that attribute them are kept (internal/egresssrv/purge.go). 0 = forever.
 	egressEventRetention time.Duration
 	// TTS read-aloud (docs/log/24 + ADR0013): base URL of the VOICEVOX engine the CP calls
 	// directly. In dev the CP runs on the host and reaches docker's published
@@ -118,20 +123,20 @@ func main() {
 	// Subcommand: `control-plane egress-proxy` runs the log-only forward proxy
 	// (docs/log/20 M2) instead of the CP server, reusing this same image/binary.
 	if len(os.Args) > 1 && os.Args[1] == "egress-proxy" {
-		runEgressProxy()
+		egresssrv.RunProxy()
 		return
 	}
 	// Subcommand: `control-plane egress-agent` runs the agent on the egress gateway (ADR
 	// 0122 decision 4, internal/egressagent): Squid's policy files from the CP, and Squid's
 	// log shipped to the CP from a file offset.
 	if len(os.Args) > 1 && os.Args[1] == "egress-agent" {
-		runEgressAgent()
+		egresssrv.RunAgent()
 		return
 	}
 	// Subcommand: `control-plane egress-relay` hands the gateway's intercepted port 443 to
 	// Squid as explicit CONNECTs (internal/egressagent.Relay).
 	if len(os.Args) > 1 && os.Args[1] == "egress-relay" {
-		runEgressRelay()
+		egresssrv.RunRelay()
 		return
 	}
 	// Subcommand: `control-plane drawio-preseed` fills the stencil cache ahead of
@@ -336,7 +341,7 @@ func main() {
 	if err := mgr.backfill(ctx); err != nil {
 		log.Printf("backfill warning: %v", err)
 	}
-	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC(), scheduleRetryWindow, nil); err != nil {
+	if _, _, err := schedlimit.ReleaseHeld(ctx, st, time.Now().UTC(), schedsrv.RetryWindow, nil); err != nil {
 		log.Printf("WARNING: release held usage-limit resumes: %v", err)
 	}
 
@@ -393,14 +398,14 @@ func main() {
 	// Full public base (scheme+host) for the in-container memo bridge (AF_CP_BASE_URL).
 	mgr.publicBaseURL = strings.TrimRight(publicBaseURL, "/")
 	// Whether SSH is served is settled here, ahead of every reconciler and request.
-	mgr.initSSHServed(mgr.publicBaseURL)
-	if _, refused := cpEgressHostsOf(mgr.publicBaseURL, mgr.internalBaseURL); len(refused) > 0 && egressProxyAddr != "" {
+	mgr.ssh().InitServed(mgr.publicBaseURL)
+	if _, refused := egresssrv.CPHosts(mgr.workspaceFacingURLs()...); len(refused) > 0 && egressProxyAddr != "" {
 		log.Printf("WARNING: egress: %v not admitted as the CP's own host (not http(s), not one exact host, or an IPv6 literal): in enforce, workspaces cannot reach the CP there", refused)
 	}
 	// docs/log/81: the parent of the preview subdomains (e.g. pv.example.com). A leading
 	// "." and upper case are normalised away so it can be compared — reading a slightly
 	// mistyped setting charitably beats having the whole feature go dead.
-	mgr.githubBuiltinOff = githubBuiltinOffFromEnv(os.Getenv("AF_GITHUB_BUILTIN_APPS"))
+	mgr.githubBuiltinOff = githubapp.BuiltinOff(os.Getenv("AF_GITHUB_BUILTIN_APPS"))
 	mgr.previewDomain = strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("AF_PREVIEW_DOMAIN")), "."))
 	mgr.devIdPEnvOff = !envBool("AF_DEV_IDP", true)
 	mgr.memoRepoSettings = envBool("AF_MEMO_QUEUE_REPO_SETTINGS", true)
@@ -425,11 +430,11 @@ func main() {
 		autostart: envBool("AF_AUTOSTART", true),
 		// docs/log/20 M2 egress ingestion auth + audit dedup (empty token => endpoint 401s).
 		egressToken: os.Getenv("AF_EGRESS_TOKEN"),
-		egressDedup: &egressAuditDedup{},
+		egressDedup: &egresssrv.AuditDedup{},
 		// Whether containers are actually routed through the proxy (docs/log/48 §9).
 		egressProxyAddr:      egressProxyAddr,
-		egressInfra:          parseEgressInfraCIDRs(os.Getenv("AF_EGRESS_INFRA_CIDRS")),
-		egressEventRetention: parseEgressRetention(os.Getenv("AF_EGRESS_EVENT_RETENTION_DAYS")),
+		egressInfra:          egresssrv.ParseInfraCIDRs(os.Getenv("AF_EGRESS_INFRA_CIDRS")),
+		egressEventRetention: egresssrv.ParseRetention(os.Getenv("AF_EGRESS_EVENT_RETENTION_DAYS")),
 		// docs/log/24 TTS: the default is dev's docker-published endpoint (host loopback).
 		voicevoxURL: envx.Or("AF_VOICEVOX_URL", "http://127.0.0.1:50021"),
 		// docs/log/81: the parent of the preview subdomains. Empty = host-mode preview is
@@ -452,7 +457,8 @@ func main() {
 	// AF_MCP_CATALOG_FEATURED=off makes it nil, and Run returns at once.
 	go cfg.mcpCatalogFeatured.Run(context.Background())
 
-	// Tells tenant administrators before the client secret of an integration app expires (#6966).
+	// Tells tenant administrators before the client secret of an integration app (#6966) or of a
+	// sign-in method (#7002) expires.
 	go adminnotice.WatchOAuthSecrets(context.Background(), mgr.store)
 
 	// P3-9 idle-stop (docs/log/19): a background reaper halts idle claude sessions
@@ -515,23 +521,23 @@ func main() {
 	// egress events has anything to attribute, and the recorder costs orchestrator reads.
 	if os.Getenv("AF_EGRESS_TOKEN") != "" {
 		iv := envx.DurationOr(os.Getenv("AF_EGRESS_ADDRESS_INTERVAL"), time.Minute)
-		go newAddressRecorder(mgr, iv).run(context.Background())
+		go egresssrv.NewAddressRecorder(mgr.store, egressWorkspaces{mgr}, iv).Run(context.Background())
 	}
 	// Raw events are deleted whether or not this deployment still ingests: retention must not
 	// depend on AF_EGRESS_TOKEN staying set.
 	if cfg.egressEventRetention > 0 {
-		purger := newEgressPurger(mgr, cfg.egressEventRetention)
+		purger := egresssrv.NewPurger(mgr.store, cfg.egressEventRetention)
 		if raw := os.Getenv("AF_EGRESS_ARCHIVE_URL"); raw != "" {
 			// A misconfigured archive stops the CP rather than falling back to deleting
 			// events the operator asked to keep.
-			sink, err := newEgressArchiveSink(context.Background(), raw)
+			sink, err := egresssrv.NewArchiveSink(context.Background(), raw)
 			if err != nil {
 				log.Fatalf("egress archive: %v", err)
 			}
-			purger.archive = newEgressArchiver(mgr.store, sink)
+			purger.Archive = egresssrv.NewArchiver(mgr.store, sink)
 			log.Printf("egress archive: raw events are archived per UTC day before the purge")
 		}
-		go purger.run(context.Background())
+		go purger.Run(context.Background())
 	} else if os.Getenv("AF_EGRESS_ARCHIVE_URL") != "" {
 		log.Printf("egress archive: ignored, AF_EGRESS_EVENT_RETENTION_DAYS=0 keeps raw events and nothing is purged")
 	}
@@ -561,7 +567,7 @@ func main() {
 
 	// A first host-key pin a restart cut short is brought back by a loop of its own, since the
 	// sampler and the reaper below can each be switched off.
-	go mgr.runSSHHostKeyRecovery(context.Background())
+	go mgr.ssh().RunHostKeyRecovery(context.Background())
 
 	// Showback usage sampler (P3-9): credits running-seconds per workspace so the
 	// admin usage view can attribute infra occupancy per tenant/member. Non-
@@ -646,17 +652,17 @@ func main() {
 		// so simultaneous wakes don't OOM the shared host. Default 2m; AF_SCHEDULE_JITTER=0
 		// disables. Set before any schedule's next_run is computed so it takes effect.
 		if strings.TrimSpace(os.Getenv("AF_SCHEDULE_JITTER")) == "0" {
-			scheduleJitterMax = 0
+			schedsrv.JitterMax = 0
 		} else {
-			scheduleJitterMax = envx.DurationOr(os.Getenv("AF_SCHEDULE_JITTER"), 2*time.Minute)
+			schedsrv.JitterMax = envx.DurationOr(os.Getenv("AF_SCHEDULE_JITTER"), 2*time.Minute)
 		}
-		firer := newWakeFirer(mgr, settle, ready)
-		schedulerRunning = true // so the operator API stops warning that fires never happen
-		sched := newScheduler(mgr.store, firer, iv).withGate(mgr.store, firer).withQueue(memoQueueRunnerFor(mgr, firer))
-		sched.pendingLimitResumeID = firer.pendingLimitResumeID
-		go sched.run(context.Background())
-		logSchedulerFirerNote(firer)
-		log.Printf("scheduler: enabled (interval=%s settle=%s wake_timeout=%s jitter=%s)", iv, settle, ready, scheduleJitterMax)
+		firer := schedsrv.NewWakeFirer(newScheduleCP(mgr), settle, ready)
+		schedsrv.Running = true // so the operator API stops warning that fires never happen
+		sched := schedsrv.New(mgr.store, firer, iv).WithGate(mgr.store, firer).WithQueue(memoQueueRunnerFor(mgr, firer)).WithAssistantWake(firer.AssistantWakes)
+		sched.PendingLimitResumeID = firer.PendingLimitResumeID
+		go sched.Run(context.Background())
+		schedsrv.LogFirerNote(firer)
+		log.Printf("scheduler: enabled (interval=%s settle=%s wake_timeout=%s jitter=%s)", iv, settle, ready, schedsrv.JitterMax)
 	}
 	// AF_MEMO_QUEUE_REPO_RECHECK reads each enabled queue's repository settings file again on this
 	// interval, in running workspaces only, so the Console can say the file differs (#4881). Off
@@ -703,9 +709,7 @@ func main() {
 	// In oauth mode the CP is the edge (behind Funnel): gate every request on a
 	// verified session. dev/proxy modes keep the prior behavior (no gate; proxy
 	// trusts the upstream oauth2-proxy header).
-	// Invalidation of the shared sessions read sits on the mux itself (agent_sessions_share.go).
-	invalidating := cfg.mgr.invalidatesSessionsOnWrite(mux)
-	guarded := cfg.mgr.sshSigninGate(browserWriteGate(invalidating))
+	guarded := cfg.guard(mux)
 	var handler http.Handler = guarded
 	if cfg.mgr.authMode == "oauth" {
 		if provErr != nil {
@@ -802,7 +806,7 @@ func main() {
 	// behaviour.
 	wsAddr := strings.TrimSpace(os.Getenv("AF_CP_INTERNAL_LISTEN"))
 	if wsAddr != "" {
-		if workspaceListenerOnEveryInterface(rtProfile, wsAddr) {
+		if wslistener.OnEveryInterface(rtProfile, wsAddr) {
 			log.Printf("WARNING: AF_CP_INTERNAL_LISTEN=%s binds every interface of this docker host, so the workspace listener is reachable from the LAN as well as from workspaces — bind the docker0 gateway address instead (09 §9.3)", wsAddr)
 		}
 	} else if mgr.internalBaseURL != "" {
@@ -903,16 +907,7 @@ func superAdminEmailList() []string {
 
 // envBool parses a boolean env var (1/true/yes/on = true, 0/false/no/off = false);
 // blank or unrecognized falls back to def.
-func envBool(k string, def bool) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return def
-	}
-}
+func envBool(k string, def bool) bool { return envx.Bool(k, def) }
 
 // cookiePurposeKeysFromEnv is on unless AF_COOKIE_PURPOSE_KEYS is explicitly 0/false/no/off
 // (ECS: CookiePurposeKeys=0). An empty value, which is what an untouched ECS parameter passes,
@@ -1002,7 +997,7 @@ func loggedURI(u *url.URL) string {
 	}
 	ep := u.EscapedPath()
 	if strings.Contains(u.Path, "oauth") || u.Path == devIdPPath || strings.HasPrefix(u.Path, devIdPPath+"/") ||
-		strings.HasPrefix(u.Path, sshLoginPath) {
+		strings.HasPrefix(u.Path, sshsrv.LoginPath) {
 		return ep + "?<redacted>"
 	}
 	// The login page keeps where to go back to in "next": for the SSH sign-in that holds the
@@ -1013,7 +1008,7 @@ func loggedURI(u *url.URL) string {
 			return ep + "?<redacted>"
 		}
 		for _, nx := range q["next"] {
-			if nextIsSSHLogin(nx) {
+			if sshsrv.NextIsLogin(nx) {
 				return ep + "?<redacted>"
 			}
 		}
@@ -1108,6 +1103,27 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // by a stale copy of the list, and no cookie-authenticated route can be exempt by omission.
 var writeGatePolicy = writegate.Policy{Exempt: isAuthExempt, SameOrigin: checkWSOrigin, Multipart: multipartUploadRoute}
 
+// guard puts the write checks in front of the mux. authGate goes around it, never inside: the user
+// check compares with the identity header authGate sets.
+func (c config) guard(mux http.Handler) http.Handler {
+	// Invalidation of the shared sessions read sits on the mux itself (agent_sessions_share.go).
+	return c.mgr.ssh().Gate(browserWriteGate(c.mgr.writeUserGate(c.mgr.invalidatesSessionsOnWrite(mux))))
+}
+
+// writeUserGate refuses a write made as another user than the one signed in (writegate.CheckUser).
+func (m *manager) writeUserGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The raw header, as whoami reports it: resolveIdentity has no email under AUTH=dev.
+		if rej := writeGatePolicy.CheckUser(r, r.Header.Get(m.emailHeader)); rej != nil {
+			writeAPIErr(w, &apiError{rej.Status, rej.Code, rej.Message})
+			return
+		}
+		// Checked, so nothing behind this (a relay to the Agent included) has a use for the address.
+		r.Header.Del(writegate.UserHeader)
+		next.ServeHTTP(w, r)
+	})
+}
+
 // browserWriteGate refuses cross-origin cookie-authenticated writes (see internal/writegate).
 func browserWriteGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1150,4 +1166,30 @@ func multipartUploadRoute(r *http.Request) bool {
 		}
 	}
 	return memberOriginHashedRoute(r)
+}
+
+// workspaceListenerHandler checks for public dev traffic before Edge
+// strips the evidence. Every allowed route carries its own bearer token.
+func workspaceListenerHandler(full *http.ServeMux, mgr *manager) http.Handler {
+	handler := logRequests(gzipMiddleware(etagJSON(mgr.invalidatesSessionsOnWrite(wslistener.Only(full)))))
+	return mgr.refusePublicDevAuth(wslistener.Edge(handler, mgr.emailHeader, withPeerIP))
+}
+
+// serveWorkspaceListener serves the workspace listener on ln, bound by recordThenServe. One that
+// cannot bind or stops serving is fatal, like the main one: workspaces configured to call it would
+// otherwise fail one feature at a time with nothing in the log saying why.
+func serveWorkspaceListener(ln net.Listener, full *http.ServeMux, mgr *manager) {
+	addr := ln.Addr().String()
+	srv := &http.Server{Addr: addr, Handler: workspaceListenerHandler(full, mgr), ReadHeaderTimeout: 10 * time.Second}
+	log.Printf("workspace listener on %s (%d routes, ADR 0106 decision 8)", addr, len(wslistener.Routes))
+	go func() {
+		if err := srv.Serve(ln); err != nil {
+			log.Fatalf("workspace listener (AF_CP_INTERNAL_LISTEN=%s): %v", addr, err)
+		}
+	}()
+}
+
+// withPeerIP records the connection's own address as the client, whatever the hop count says.
+func withPeerIP(r *http.Request) context.Context {
+	return context.WithValue(r.Context(), clientIPKey{}, resolveClientIP(r, 0))
 }

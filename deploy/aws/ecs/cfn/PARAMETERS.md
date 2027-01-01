@@ -444,7 +444,7 @@ rebuilt stack produces new values. Background: ADR 0070.
 Setting it is what puts the engine under the CP's control: the admin toggle then flips the
 service's desired count between 0 and 1, and `GET /api/tts/status` reports
 `running`/`starting`/`stopped` from ECS rather than from a stored setting. Cluster and
-region are deliberately not passed alongside it — `tts_ecs.go` falls back to
+region are deliberately not passed alongside it — `tts_wiring.go` falls back to
 `AF_ECS_CLUSTER` and `AF_ECS_REGION`, and the engine lives in the same cluster.
 
 ### `VoicevoxUrl`
@@ -1006,7 +1006,7 @@ fails the stack operation for `McpOAuth=on` without `McpEnabled=on` rather than 
 OAuth path answering 404. `PUBLIC_BASE_URL` here is always `https://<Fqdn>`.
 
 `McpOAuthTrustedHosts` empty = the CP's built-in list (`claude.ai,claude.com,chatgpt.com`).
-A super admin can override the list at runtime in the Admin modal (Deployment > MCP sign-in
+A super admin can override the list at runtime under Admin (Deployment > MCP sign-in
 hosts); the saved list wins and this parameter is the fallback while nothing is saved. `none`
 leaves loopback clients only. Operator view: `guide/operate/secure/mcp.md#sign-remote-mcp-clients-in-with-oauth`.
 
@@ -1073,7 +1073,7 @@ SSH route then).
   helper prints a one-line "update available" message from its commands. It never refuses anything.
 
 The pattern: `AllowedPattern` is the CP's own strict semantic-version expression
-(`control-plane/ssh_helper.go`, `sshSemverRE`) with the empty string allowed, so `1.4.0`,
+(`control-plane/internal/sshsrv/helper.go`, `sshSemverRE`) with the empty string allowed, so `1.4.0`,
 `1.4.0-rc.1` and `1.4.0+build.5` pass and `v1.4.0`, `1.4`, `01.4.0` and a value with a space do not.
 CloudFormation refuses the stack operation for a value that fails it. That is the point: the CP
 itself logs a warning and **ignores** a value that is not a semantic version (no minimum is
@@ -1196,7 +1196,7 @@ administrators set). It does four things.
 
   `AF_CP_INTERNAL_URL` moves every Agent → CP call onto that path, not only the model calls
   (ADR 0106 decision 8): the workspace listener serves only the token-authenticated routes the
-  Agent calls (`control-plane/workspace_listener.go`). The hops were reasoned about from the
+  Agent calls (`control-plane/internal/wslistener`). The hops were reasoned about from the
   template and the AWS documentation, not measured: Agent → its Service Connect proxy → the
   CP's proxy → the CP. Only the ECS sandbox gate verifies them: a stand-in that stays silent
   until just before the deadline must complete.
@@ -1560,7 +1560,7 @@ recovery window, so a name that repeated on gateway → nat-gateway → gateway 
 create; the interface id makes it new each time the gateway is created.
 
 The CP only holds the token once 30-ingress has been updated (`update.sh`) and a new CP task has
-started. Until then `egressAPI.tokenOK` answers 401, the gateway agent never gets a first policy,
+started. Until then `egresssrv.API.tokenOK` answers 401, the gateway agent never gets a first policy,
 and its bootstrap mode stays closed (ADR 0122), which cuts every workspace off that is routed
 through the gateway. So the route must not move first: `GatewayRouteEnabled=false` builds the
 gateway (interface, token, instance, address) while `WorkspaceDefaultRoute` stays on the NAT
@@ -1742,7 +1742,7 @@ per-tenant rows (docs/log/71). AF_RUNTIME and AF_ECS_*: PARAMETERS.md.
 ### `AF_TTS_ECS_SERVICE`
 
 --- Speech: the VOICEVOX engine of 50-tts (ADR 0070). Unset = Polly only. ---
-AF_TTS_ECS_CLUSTER / _REGION are deliberately absent: tts_ecs.go falls back to
+AF_TTS_ECS_CLUSTER / _REGION are deliberately absent: tts_wiring.go falls back to
 AF_ECS_CLUSTER and AF_ECS_REGION above, and the engine is in the same cluster.
 
 ### `AF_ENGINES_SSM_PARAM`

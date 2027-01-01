@@ -4,12 +4,12 @@ package main
 // the one bounce that lets a caller learn the window llama-server actually started with.
 //
 // What is pinned:
-//   - the same five gates serve() runs, in the same order, reached through the real mux handler
+//   - the same five gates Serve() runs, in the same order, reached through the real mux handler
 //     (not a lower-level function that skips membership/tenant resolution — those are exactly
-//     what this route shares with serve() and must not diverge from);
+//     what this route shares with Serve() and must not diverge from);
 //   - provider is a sixth gate this route adds of its own: only llamacpp has a /props to read;
 //   - a box that is not answering gets a 503 WITHOUT this route ever starting it — no ECS
-//     UpdateService call, which is the observable proof that ensureStarted was never reached;
+//     UpdateService call, which is the observable proof that EnsureStarted was never reached;
 //   - a box that is answering gets the upstream body relayed as it stands.
 
 import (
@@ -25,13 +25,15 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // enginePropsSharedOnce and enginePropsShared build the real SQLite store, signing key and one
 // allowed membership ONCE per test binary rather than once per test. The other gateway test
-// files in this package hold no store at all — props() is the one route that runs the same
-// membership/tenant gates serve() does — but that does not make it worth a fresh
+// files in this package hold no store at all — Props() is the one route that runs the same
+// membership/tenant gates Serve() does — but that does not make it worth a fresh
 // store.OpenSQLite + Migrate for each of the seven tests below: every one of them only READS
 // the result, so sharing it costs nothing any of them individually needs.
 //
@@ -113,11 +115,11 @@ func enginePropsFixture(t *testing.T) (mgr *manager, signKey []byte, membershipI
 	return enginePropsShared.mgr, enginePropsShared.signKey, enginePropsShared.membershipID
 }
 
-func propsGateway(mgr *manager, signKey []byte, eng *engineRuntimeState) engineGateway {
-	return engineGateway{mgr: mgr, reg: &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"llm": eng},
-		signKey: signKey,
-	}}
+func propsGateway(t *testing.T, mgr *manager, signKey []byte, eng *engineRuntimeState) enginegw.Gateway {
+	return testEngineGateway(t, mgr, &engineRegistry{
+		ByKey:   map[string]*engineRuntimeState{"llm": eng},
+		SignKey: signKey,
+	})
 }
 
 func propsRequest(tok string) *http.Request {
@@ -134,10 +136,10 @@ func propsRequest(tok string) *http.Request {
 func TestEnginePropsNoToken401(t *testing.T) {
 	mgr, signKey, _ := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(""))
+	g.Props(rec, propsRequest(""))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no token: status = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
@@ -149,25 +151,25 @@ func TestEnginePropsNoToken401(t *testing.T) {
 func TestEnginePropsBrokenToken401(t *testing.T) {
 	mgr, signKey, _ := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest("not-a-real-token"))
+	g.Props(rec, propsRequest("not-a-real-token"))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("broken token: status = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
 }
 
-// A token minted for a DIFFERENT engine must be refused exactly like serve()'s claims.Key !=
+// A token minted for a DIFFERENT engine must be refused exactly like Serve()'s claims.Key !=
 // key check (:476) — the token is valid, signed, unexpired, and still not good for this route.
 func TestEnginePropsWrongEngineToken401(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "image", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong-engine token: status = %d, want 401: %s", rec.Code, rec.Body.String())
 	}
@@ -178,12 +180,12 @@ func TestEnginePropsWrongEngineToken401(t *testing.T) {
 func TestEnginePropsNonLlamacppProvider404(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	eng.def.Provider = "comfy"
-	g := propsGateway(mgr, signKey, eng)
+	eng.Def.Provider = "comfy"
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("comfy provider: status = %d, want 404: %s", rec.Code, rec.Body.String())
 	}
@@ -206,13 +208,13 @@ func TestEnginePropsSleepingEngine503NeverWakes(t *testing.T) {
 	url := up.URL
 	up.Close() // closed before any request: nothing is listening there anymore
 
-	api := &engineTestECS{desired: 0}
+	api := &engineTestECS{Desired: 0}
 	eng := newTestEngine(t, url, api)
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("sleeping engine: status = %d, want 503: %s", rec.Code, rec.Body.String())
 	}
@@ -220,13 +222,13 @@ func TestEnginePropsSleepingEngine503NeverWakes(t *testing.T) {
 		t.Errorf("body = %s, want the engine_unavailable code", rec.Body.String())
 	}
 	// The whole point of decision 7: this route reads whatever is already running, and never
-	// buys a box to answer the question. ensureStarted is the only thing that ever calls
+	// buys a box to answer the question. EnsureStarted is the only thing that ever calls
 	// UpdateService, so this failing to move is the proof it was never reached.
-	if api.updates != 0 {
-		t.Errorf("ECS saw %d UpdateService call(s) — a read of /props must never start the engine", api.updates)
+	if api.Updates != 0 {
+		t.Errorf("ECS saw %d UpdateService call(s) — a read of /props must never start the engine", api.Updates)
 	}
-	if api.desired != 0 {
-		t.Errorf("desired count = %d, want 0 — /props must never buy a box", api.desired)
+	if api.Desired != 0 {
+		t.Errorf("desired count = %d, want 0 — /props must never buy a box", api.Desired)
 	}
 }
 
@@ -246,14 +248,14 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	eng.apiKey = "engine-secret"
-	g := propsGateway(mgr, signKey, eng)
+	eng.APIKey = "engine-secret"
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("warm engine: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -274,21 +276,21 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 	if out.DefaultGenerationSettings.NCtx != 32768 {
 		t.Errorf("n_ctx = %d, want 32768 — the upstream body must be relayed, not rebuilt", out.DefaultGenerationSettings.NCtx)
 	}
-	if api.updates != 0 {
-		t.Errorf("ECS saw %d UpdateService call(s) — reading /props must never touch the engine's lifecycle", api.updates)
+	if api.Updates != 0 {
+		t.Errorf("ECS saw %d UpdateService call(s) — reading /props must never touch the engine's lifecycle", api.Updates)
 	}
 }
 
 // --- a borrowed row: the far gateway's OWN /engine/{key}/props, never guessed -----
 
-// Mirrors engine_gateway_remote_test.go's shape (ADR 0079 decision 4): the far side is asked
+// Mirrors internal/enginegw/remote_test.go's shape (ADR 0079 decision 4): the far side is asked
 // for exactly its OWN /engine/{their-key}/props.
 //
 // The far side's key is deliberately spelled DIFFERENTLY from the local row's ("chat-far" vs.
 // "llm"): composing the target from the LOCAL key would happen to land on the right path when
 // the two spellings coincide, which is exactly what let a guess pass as "read from the far
 // side" before this test forced them apart. base_url is the only place the far key is stated
-// (internal/engine/remote_token.go:81-83) — never eng.def.Key, which is this deployment's own.
+// (internal/engine/remote_token.go:81-83) — never eng.Def.Key, which is this deployment's own.
 func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
 
@@ -315,21 +317,21 @@ func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 	}))
 	defer far.Close()
 
-	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, engineClient)
+	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, enginedial.Client)
 	rem := remotes.ForKey("llm")
 	eng := &engineRuntimeState{
-		def: engineDef{
+		Def: engineDef{
 			Key: "llm", API: engineAPIChat, Provider: "llamacpp",
 			URL: far.URL, Lifecycle: engineLifecycleRemote,
 		},
-		remote: rem,
-		apiKey: "local-key-that-must-not-travel",
+		Remote: rem,
+		APIKey: "local-key-that-must-not-travel",
 	}
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("borrowed row: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -363,8 +365,8 @@ func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 
 // The shape this whole follow-up exists for: a router-mode llama-server's
 // default_generation_settings describes the ROUTER, not any one model, so n_ctx there is 0.
-// props() must then read the model's real window from /v1/models — directly, never through
-// serve() — and add it under router_models without disturbing anything /props itself said.
+// Props() must then read the model's real window from /v1/models — directly, never through
+// Serve() — and add it under router_models without disturbing anything /props itself said.
 // Measured against a real router deployment (2026-09-20): 262144, in data[].meta.n_ctx.
 //
 // The upstream body also carries a "seed" bigger than float64's 53-bit mantissa (max int64,
@@ -388,14 +390,14 @@ func TestEnginePropsRouterModeReadsV1ModelsForWindow(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	eng.apiKey = "engine-secret"
-	g := propsGateway(mgr, signKey, eng)
+	eng.APIKey = "engine-secret"
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("router props: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -427,8 +429,8 @@ func TestEnginePropsRouterModeReadsV1ModelsForWindow(t *testing.T) {
 	if modelsAuth != "Bearer engine-secret" {
 		t.Errorf("/v1/models Authorization = %q, want the engine's own apiKey", modelsAuth)
 	}
-	if api.updates != 0 {
-		t.Errorf("ECS saw %d UpdateService call(s) — reading /v1/models directly must never touch the engine's lifecycle", api.updates)
+	if api.Updates != 0 {
+		t.Errorf("ECS saw %d UpdateService call(s) — reading /v1/models directly must never touch the engine's lifecycle", api.Updates)
 	}
 	// The precision check: a map[string]any round trip decodes this into a float64 and
 	// re-encodes it as something else (measured: 9223372036854775807 becomes
@@ -468,20 +470,20 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	eng.apiKey = "engine-secret"
-	eng.catalog = &engineCatalog{source: func(context.Context) ([]store.EngineModel, error) {
+	eng.APIKey = "engine-secret"
+	eng.Catalog = &engineCatalog{Source: func(context.Context) ([]store.EngineModel, error) {
 		return []store.EngineModel{
 			{ID: "qwen3.8-27b-uncensored-q4_k_m", Kind: "checkpoint", Enabled: true, Default: true},
 			{ID: "llama-3.1-8b-instruct-q4_k_m", Kind: "checkpoint", Enabled: true},
 		}, nil
 	}}
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("router props: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -503,7 +505,7 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 	}
 }
 
-// A single-model engine's /props already answers a real window, so props() must never pay a
+// A single-model engine's /props already answers a real window, so Props() must never pay a
 // second upstream round trip reading /v1/models for it — the positive control for design choice
 // (a) over (b) in enginePropsAugmentRouterWindow's doc comment: read /v1/models ONLY when /props
 // came back windowless.
@@ -519,23 +521,23 @@ func TestEnginePropsSingleModelNeverReadsV1Models(t *testing.T) {
 	}))
 	defer up.Close()
 
-	api := &engineTestECS{desired: 1, running: 1}
+	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("single-model props: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 	if sawModels {
-		t.Error("props() read /v1/models for an engine whose /props already answered a real window")
+		t.Error("Props() read /v1/models for an engine whose /props already answered a real window")
 	}
 }
 
 // A borrowed row is never augmented locally: its /v1/models lives on the FAR deployment, and
-// reading it directly from this process would mean dialing the far gateway's serve() — exactly
+// reading it directly from this process would mean dialing the far gateway's Serve() — exactly
 // the demand-record-and-wake path this route exists to avoid. It is relayed exactly as the far
 // side answered, windowless or not (a version-skew case this side cannot itself close until the
 // far deployment carries this same patch).
@@ -563,27 +565,27 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 	}))
 	defer far.Close()
 
-	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, engineClient)
+	remotes := engine.NewRemotesFor(far.URL, "afei_borrower", nil, enginedial.Client)
 	rem := remotes.ForKey("llm")
 	eng := &engineRuntimeState{
-		def: engineDef{
+		Def: engineDef{
 			Key: "llm", API: engineAPIChat, Provider: "llamacpp",
 			URL: far.URL, Lifecycle: engineLifecycleRemote,
 		},
-		remote: rem,
+		Remote: rem,
 	}
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
-	g.props(rec, propsRequest(tok))
+	g.Props(rec, propsRequest(tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("borrowed router row: status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), enginePropsRouterWindowField) {
+	if strings.Contains(rec.Body.String(), enginegw.PropsRouterWindowField) {
 		t.Errorf("body = %s, a borrowed row must not be augmented locally", rec.Body.String())
 	}
 	if farSawModels {
-		t.Error("this deployment dialed the far side's /v1/models directly — that goes through the far gateway's serve(), the wake path this route exists to avoid")
+		t.Error("this deployment dialed the far side's /v1/models directly — that goes through the far gateway's Serve(), the wake path this route exists to avoid")
 	}
 }

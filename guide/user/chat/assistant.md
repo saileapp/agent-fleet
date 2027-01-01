@@ -18,6 +18,67 @@ Use the "**Assistants**" view in the left pane to chat with an AI without attach
 
 An assistant chat has no working directory and does not create or edit files. For tasks that produce files, such as saving a translation to a new file, start a session instead ([Start a session](../sessions/start.md)).
 
+## See what waits for you
+
+Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two tabs.
+
+| Tab | What it shows |
+|---|---|
+| **Conversation** | What the Assistant wrote: a summary each day and messages during the day. The newest 200 messages stay, and each entry says when its state has changed since. |
+| **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. |
+
+What could not be checked is listed under "**Not fully known**". The reload button collects the present state again.
+
+### What the Assistant writes, and when
+
+| Message | When |
+|---|---|
+| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are. |
+| Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
+| "**New summary**" | When you press it. |
+
+- A model writes these texts through Claude Code, with at most one model call for each message and none when nothing waits. The states and the buttons come from Agent Fleet.
+- Nothing is sent to a model, and nothing is written by itself, before the Assistant's first message, which names the destination, was on your screen. When the destination changes, you are told again first.
+- What a model is given is taken from "**To do**" (titles, branches, states) and from the beginnings of your sessions' questions, plans that wait for approval and recent last answers, whichever agent the session uses. Text that looks like a secret is left out.
+- When Claude Code is not signed in or not allowed, or a call fails, the message has fixed wording.
+
+### Act on it
+
+- "**Start**" is offered on a pull request with failed checks, a conflict or requested changes when exactly one working copy has its branch checked out, no session there is busy, and the launch settings can be determined. It starts a session with exactly the first prompt and the settings that are shown. "**Edit**" opens the launch dialog instead.
+- A single-choice question of a running Managed session has its options as buttons when all of it can be shown. A press is your answer to the session. Answer other questions, and those of Terminal (CLI) sessions, in the session.
+- Other buttons open the session, pull request, schedule or setting concerned.
+- Nothing is started, answered or changed until you press a button.
+- To ask something, type at the bottom of **Conversation** and press "**Ask**". A chat with the Agent Fleet Assistant opens with your text as a draft; send it there.
+
+### Hide what you do not need now
+
+| Button | Hides it |
+|---|---|
+| "**Later**" | Until the next day in your time zone. |
+| "**Not needed**" | Until its state changes, such as when the checks fail again after a fix. |
+
+What you hid is left out of new messages, of "**To do**" and of what a model is given from then on. It stands behind the link "**1 hidden**" (with the number) at the end of "**To do**", where "**Show again**" brings it back. A message that is already in the conversation stays readable.
+
+### Choose what it writes and looks at
+
+Under **⚙ Settings → Assistant**, while the workspace is running:
+
+| Setting | Description |
+|---|---|
+| Let the Assistant write by itself | When off, there are no messages during the day, and the daily summary has fixed wording and is written only when you open the pane. "**New summary**" still works. |
+| Daily summary at | The hour of the daily summary, in your time zone. The default is 08:00. A day has one summary: when today's is already written, a new time counts from tomorrow. In the quiet hours its notification waits until they end. |
+| Start the workspace for the daily summary | Off by default. When on, a stopped workspace is started at the hour of the daily summary and runs, at that cost, until it is stopped again. Turning it on the first time needs a running workspace whose Assistant pane you have opened. It is not offered where the deployment does not start workspaces by the clock. |
+| Messages during the day, at most | What happens beyond the limit stands in "**To do**" alone. A new limit counts from the next day. |
+| Quiet hours from / until | No message is written during the day in these hours. |
+| Let it read your sessions' questions and last answers | When off, none of that text goes to a model, and the answer buttons stay: the Assistant knows that a session waits, but not what it asks. |
+| What the Assistant looks at | Turns each source on or off, such as pull requests or schedules. A source that is off is in no new message, not in "**To do**", and is not given to a model. |
+
+### While the workspace is stopped
+
+Only work items, schedules and message queues are shown, including those you hid or turned off. Opening the pane does not start the workspace; press "**Start workspace**" for that.
+
+With “Start the workspace for the daily summary” on, you can still turn it, and “Let the Assistant write by itself”, off or on here while the workspace is stopped. A workspace is started at most once for a date. A workspace that the summary started writes by itself only while this setting stays on and the time and time zone stay as they were booked. Otherwise it stays quiet until the workspace is started again; “New summary” and your conversations work as usual. A date that was missed, for example because the start failed, is not made up later. If the workspace turns out to run a version from before this setting, it is started once and the setting turns itself off.
+
 ## Start a chat
 
 1. Click **+** ("**New chat**") in the header of the "**Assistants**" view.
@@ -125,7 +186,7 @@ If the conversation's CLI fails before streaming any output due to a usage or ra
 
 ### The target CLI cannot be selected
 
-That CLI is not connected yet. Log in under **⚙ Settings → Model credentials** to make it available ([Choose an agent](../agents/choose.md)).
+That CLI is not connected yet. Log in under **⚙ Settings → Agents** to make it available ([Choose an agent](../agents/choose.md)).
 
 ## Related
 

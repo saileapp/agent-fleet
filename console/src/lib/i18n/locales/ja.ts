@@ -21,6 +21,7 @@ import { errors } from "./ja/errors.ts";
 import { fleetgraph } from "./ja/fleetgraph.ts";
 import { gallery } from "./ja/gallery.ts";
 import { imggen } from "./ja/imggen.ts";
+import { projects } from "./ja/projects.ts";
 import { limits } from "./ja/limits.ts";
 import { inbox } from "./ja/inbox.ts";
 import { memo } from "./ja/memo.ts";
@@ -33,6 +34,7 @@ import { schedules } from "./ja/schedules.ts";
 import { sandboxes } from "./ja/sandboxes.ts";
 import { sessions } from "./ja/sessions.ts";
 import { settings } from "./ja/settings.ts";
+import { settingsitems } from "./ja/settingsitems.ts";
 import { sharing } from "./ja/sharing.ts";
 import { tools } from "./ja/tools.ts";
 import { usage } from "./ja/usage.ts";
@@ -43,6 +45,7 @@ export const ja = {
   ...common,
   ...errors,
   ...settings,
+  ...settingsitems,
   ...tools,
   ...memory,
   ...assistant,
@@ -65,6 +68,7 @@ export const ja = {
   ...memo,
   ...gallery,
   ...imggen,
+  ...projects,
   ...engines,
   ...fleetgraph,
   ...inbox,

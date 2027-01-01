@@ -119,6 +119,8 @@ its own (`withPreviewResolved`), because a new tab cannot carry the tenant heade
 2. **Resolve the identity** — email → identity (`dev` uses the fixed `DEV_USER`). A
    person with no membership joins a tenant whose auto-join domain matches, or is
    provisioned into the default tenant (`AF_PROVISION=auto`) or refused (`invite`).
+   A write that names another user than the signed-in one (`X-AF-User`) was refused before
+   this, right behind the auth gate (`writegate.CheckUser`, [05 §5.4](05-api.md#54-cross-cutting-rules)).
 3. **Check the membership** — `X-AF-Tenant`, then the query fallback.
 4. **Resolve the workspace runtime** — membership → workspace row (allocating one if
    needed, §3.3) → unwrap the DEK (§3.4) → build the Runtime through the factory,
@@ -205,7 +207,7 @@ crypto-shredding — is [07 §7.6](07-security.md). Only the wiring is here:
 - **The bridge tokens** are injected at the same time (`workspaceExtraEnv`): one
   per-membership token per purpose — `AF_INTERNAL_GIT_TOKEN`, `AF_MEMO_TOKEN`,
   `AF_SCHEDULE_TOKEN`, `AF_MCP_TOKEN`, `AF_DOCS_TOKEN`, `AF_ENGINE_ISSUE_TOKEN`,
-  `AF_GIT_OAUTH_TOKEN`, `AF_AWS_PROFILES_TOKEN` and `AF_BRANCH_RULES_TOKEN` (plus `AF_ROUTE_ISSUE_TOKEN` when `AF_PROVIDED_ROUTES=1`), with `AF_CP_BASE_URL`. Each is
+  `AF_GIT_OAUTH_TOKEN`, `AF_AWS_PROFILES_TOKEN`, `AF_BRANCH_RULES_TOKEN`, `AF_SESSION_LIMIT_TOKEN` and `AF_ASSISTANT_TOKEN` (plus `AF_ROUTE_ISSUE_TOKEN` when `AF_PROVIDED_ROUTES=1`), with `AF_CP_BASE_URL`. Each is
   deterministic (an HMAC of the membership id under a key derived from the master key,
   or from a random key kept in `WS_DATA` when there is none), so re-injecting it on
   every start changes nothing, and **each opens its own endpoint only**: a leaked memo
@@ -601,7 +603,7 @@ Memos you accumulate and send to a session in one go (the tables are
   with the same rule in SQL (`store.memoEligibleSQL`): `Eligible` opens a threshold and is what a claim takes,
   `Count` keeps a drain going. A blocked message holds no slot and is skipped by the claim, a press included. Each
   tick, a pending message whose prerequisite can no longer be satisfied (closed aborted, unknown or another non-clean
-  outcome, a bad first turn, an overdue retire, a PR closed unmerged (`pr_closed`), the session gone before any
+  outcome, a bad first turn (a quick one with no recorded outcome waits for the answer first), an overdue retire, a PR closed unmerged (`pr_closed`), the session gone before any
   snapshot (`session_gone`), no first turn and no PR 24 hours after the close (`no_pr`), `unconfirmed`, deleted,
   moved, superseded, sent by hand) goes to `held` with `memo.held_reason` (`{"after","reason","at"}`, cleared by any
   write that leaves `held`); one blocked longer than `max_task_hours` since it became pending is notified once
@@ -736,7 +738,9 @@ disables.
   refused, the wake failed, a quota held) make the queue wait, 5 minutes doubling with each
   one in a row up to 4 hours, read from the queue's newest deliveries. **Circuit breaker**: the last two deliveries with a
   recorded first turn, created since the queue was last resumed (`breaker_after`), that
-  both failed, were aborted, or ended within a minute without a clean end pause the queue
+  both failed, were aborted, or ended within a minute without a clean end (a quick turn with no recorded
+  outcome is cleared by a `Done:` last answer, `store.TurnBad`, and is passed over as undecided until the run
+  closed and that answer was tried once, `breakerRun`) pause the queue
   (`paused`, `paused_reason`) and notify once (`memo-queue-paused`);
   `POST /api/memo-queues/{id}/resume` lifts it. A pause stops fires by themselves, not
   "fire now". **An Agent that does not send `queueReport`** is not fired into by itself: a

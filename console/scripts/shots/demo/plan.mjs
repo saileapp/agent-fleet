@@ -5,8 +5,8 @@
 // A Claude session started in plan mode shows its plan as a card → Approve → it edits and runs the
 // tests → the working copy's Changes pane lists the files → a commit message and Commit → the commit
 // graph shows the new commit on top. Every step goes through the route the Console really calls:
-// Approve is POST /api/sessions/<name>/input {"keys":["Enter"]} (console/src/features/mirror/
-// planDecision.ts), Commit is POST /api/repos/<name>/commit {message, all}
+// Approve is POST /api/sessions/<name>/plan-respond {"decision":"approve"} (console/src/core/api/
+// client.ts), Commit is POST /api/repos/<name>/commit {message, all}
 // (console/src/features/scm/ChangesView.tsx). Neither the Changes pane nor the graph polls, so the
 // recording presses their Refresh buttons, as a person would.
 import { L, ago, assistant, messagesBody, phases, repoRow, router, tool, txt, user } from "./kit.mjs";
@@ -49,7 +49,8 @@ export function fixtures(locale, fx) {
       path: "/home/dev/repos/webshop",
       state: sessionState(),
       alive: true,
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
+      lastAnswerModel: "claude-sonnet-5-6",
       branch: "main",
       createdAt: t0,
       mode: "plan",
@@ -67,7 +68,7 @@ export function fixtures(locale, fx) {
           tool("Grep", "redeemCoupon  ·  src/", "src/coupons/redeem.ts:9\nsrc/checkout/index.ts:41"),
           tool("Read", "src/coupons/redeem.ts", L(locale, "38 行を読み込みました", "read 38 lines")),
         ],
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
       ),
     ];
     if (!state.approved) return messagesBody(SESSION, turns, "plan", { pendingPlan: plan(locale), mode: "plan" });
@@ -90,7 +91,7 @@ export function fixtures(locale, fx) {
         ),
       );
     }
-    turns.push(assistant(3, new Date().toISOString(), work, "claude-sonnet-5-5"));
+    turns.push(assistant(3, new Date().toISOString(), work, "claude-sonnet-5-6"));
     return messagesBody(SESSION, turns, state.phase === "edited" ? "idle" : "working");
   };
 
@@ -139,11 +140,11 @@ export function fixtures(locale, fx) {
   };
   const re = [
     [
-      /^\/api\/sessions\/([^/]+)\/input$/,
+      /^\/api\/sessions\/([^/]+)\/plan-respond$/,
       (m, q, method, body) => {
         if (method !== "POST" || m[1] !== SESSION) return null;
-        if (Array.isArray(body?.keys) && body.keys.includes("Enter")) state.approved = true;
-        return {};
+        if (body?.decision === "approve") state.approved = true;
+        return { ok: true };
       },
     ],
     [/^\/api\/sessions\/([^/]+)\/messages$/, (m) => (m[1] === SESSION ? messages() : null)],
@@ -180,8 +181,8 @@ function text(locale) {
     ja: {
       cap: [
         "プランモードで始めたセッションは、まず計画を出す。その場で承認する。",
-        "作業が始まる。作業コピーの変更はチャットのすぐ横に出る。",
-        "ブラウザのままステージしてコミット。作業コピーごとの本物の git。",
+        "作業が始まる。作業ディレクトリの変更はチャットのすぐ横に出る。",
+        "ブラウザのままステージしてコミット。作業ディレクトリごとの本物の git。",
       ],
       message: "顧客ごとのクーポン利用上限を追加",
     },

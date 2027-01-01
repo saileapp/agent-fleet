@@ -7,15 +7,11 @@
 export const tools = {
   // === MCP サーバー（features/settings/McpTab.tsx・docs/log/48 P1）===
   // 実効レジストリ（組み込み ∪ テナント配布 ∪ 個人登録）の一覧と、個人スコープの CRUD。
-  "mcp.ws_required_title": "ワークスペースが停止しています",
-  "mcp.ws_required_hint":
-    "MCP サーバーの登録内容はワークスペース内の暗号化ストアにあります。起動すると読み込めます。",
-  "mcp.direction": "ここはセッションやアシスタントが使うサーバーです。外部のアプリからこのワークスペースを操作させるときは、次のタブを開いてください:",
-  "mcp.direction_link": "外部からのアクセス",
+  "mcp.direction": "ここはセッションやアシスタントが使うサーバーです。外部のアプリからこのワークスペースを操作させるときは、次のページを開いてください:",
   "mcp.intro":
     "任意の MCP サーバーを登録して、アシスタントチャットと対話セッションから使えるようにします。環境変数とヘッダの値はワークスペース内に暗号化保存され、この画面には返りません。",
   "mcp.project_scope_note":
-    "プロジェクトスコープ（リポジトリの .mcp.json 等）はここでは扱いません。リポジトリの右クリックメニュー「プロジェクト設定…」から扱います。",
+    "リポジトリの中の定義（.mcp.json 等）はここでは扱いません。リポジトリの右クリックメニュー「リポジトリ設定…」から扱います。",
   "mcp.empty": "登録済みの MCP サーバーはありません。",
   "mcp.add": "MCP サーバーを追加",
   "mcp.edit": "編集",
@@ -172,7 +168,7 @@ export const tools = {
   "mcp.kinds_all": "すべてのエージェント",
   "mcp.not_ready":
     "必要な値が揃っていないため、有効でも実際には渡されません（未入力のヘッダがあります）。",
-  "mcp.builtin_note": "組み込み連携です。接続情報は 接続 › 運用・監視 で設定します。",
+  "mcp.builtin_note": "組み込み連携です。接続情報は 接続 › 運用と監視 の、そのサービスのページで設定します。",
   "mcp.builtin_teams_note": "組み込み連携です。サインイン、サインインし直し、切断は 接続 › チャット連携 の Microsoft Teams で行います。",
   "mcp.name_clash": "{kinds} には追加していません。その CLI 自身の設定に「{name}」という名前のサーバーが既にあり、そちらはそのまま残しています。次のセッションからこのサーバーを使うには、CLI 側の項目の名前を変えるか削除してください。",
   "mcp.builtin_af_note": "Agent Fleet 自身のサーバーで、すべてのセッションに配られます。セッションが「受けた指示を完了した」と申告でき、完了報告がより早くオペレーターへ届きます。設定は不要です。",
@@ -605,7 +601,7 @@ export const tools = {
   "machine.tool_in_use": "{name} は実行中のビルドかインストールが使っています。終わってからもう一度押してください。",
   "machine.tool_empty_failed": "{name} を空にできませんでした: ",
   "machine.tool_note":
-    "go・npm（npx を含む）・uv・pip・Maven・Gradle がホームに溜めるキャッシュです。Gradle の 2 行（gradle-caches・gradle-wrapper）は、~/repos のどのプロジェクトも指定していないバージョンだけです（ほかの場所のプロジェクトや、wrapper を使わない素の gradle は見ていません）。上限なく増え、自動では消えません（下のスイッチが入っているときの Go ビルドキャッシュを除く）。数えるには全ファイルを読むので、ボタンを押したときだけ測ります。",
+    "go・npm（npx を含む）・uv・pip・Maven・Gradle がホームに溜めるキャッシュです。Gradle の 2 行（gradle-caches・gradle-wrapper）は、~/repos の中のどの Gradle wrapper も指定せず、SDKMAN でも入れていないバージョンだけです（ほかの場所のビルドや、wrapper を使わない素の gradle は見ていません）。上限なく増え、自動では消えません（下のスイッチが入っているときの Go ビルドキャッシュを除く）。数えるには全ファイルを読むので、ボタンを押したときだけ測ります。",
   "machine.left_title": "使われなくなったファイル",
   "machine.left_failed": "使われなくなったファイルを測れませんでした。",
   "machine.left_kind_chromium": "Chromium の使い捨てプロファイル",
@@ -705,7 +701,7 @@ export const tools = {
   "env.recreate_desc_2": " のみ削除。セッションは失われます）。",
   "env.recreate_btn": "作り直す",
   "env.cleanhome_head": "ホームをクリーンアップする",
-  "env.cleanhome_desc_1": "ログイン・接続以外のホーム（",
+  "env.cleanhome_desc_1": "ログイン・接続を除くホーム（",
   "env.cleanhome_desc_2": "・各種キャッシュ）を消して作り直します。より深いリセット。",
   "env.cleanhome_btn": "クリーンアップ",
   "env.recreate_confirm_title": "ワークスペースを作り直しますか？",
@@ -713,7 +709,7 @@ export const tools = {
   "env.cleanhome_confirm_title": "ホームをクリーンアップしますか？",
   "env.cleanhome_confirm_body":
     "ログイン・接続を除くホーム全体（~/spaces とその中のファイルを含む）を削除し、最新イメージで作り直します。作り直しより深いリセットで、ホーム側が使えなくなり、作り直しでも直らないときに使います。",
-  "env.dz_keep_login": "ログイン・接続（GitHub / Bitbucket / Claude）は保持されます",
+  "env.dz_keep_login": "ログイン・接続は保持されます",
   "env.dz_keep_home_1": " 以外のホーム（",
   "env.dz_keep_home_2": " など）は残ります",
   "env.dz_lose_sessions": "実行中のセッションは失われます",
@@ -723,14 +719,14 @@ export const tools = {
   "env.dz_unavailable":
     "このデプロイメントではワークスペースの作り直しとホームのクリーンアップを使えません（ホームが Control Plane から届かない場所にあります）。再起動はワークスペースバーから行えます。",
 
-  // --- SSM 設定（features/settings/SsmTab.tsx）---
+  // --- AWS profiles and SSM hosts (AwsProfiles.tsx, SsmHosts.tsx) ---
   "ssm.comm_failed": "通信に失敗しました: {msg}",
   "ssm.save_failed_http": "保存に失敗しました: HTTP {status}{detail}",
   "ssm.save_failed_404": "（/api/ssm が提供されていません。CP の再起動が必要かもしれません）",
   "ssm.delete_failed_http": "削除に失敗しました: HTTP {status}{detail}",
   "ssm.load_failed": "一覧を読み込めませんでした: {msg}",
   "ssm.refresh_failed": "一覧を更新できませんでした。最後に読み込んだものを表示しています: {msg}",
-  "ssm.intro_1": "af-aws-exec と SSM セッションがログインに使う AWS プロファイルと、SSM Session Manager でログインする EC2 の設定です。ここには ",
+  "ssm.intro_1": "af-aws-exec、SSM ホスト、AWS の接続がログインに使う AWS プロファイルです。ここには ",
   "ssm.intro_bold": "AWS の秘密情報は保存しません",
   "ssm.intro_2": "（短命の認証情報はログインのときに ",
   "ssm.intro_3": " でブラウザ認証し、ワークスペース内にのみ保持されます）。",
@@ -1196,10 +1192,7 @@ export const tools = {
   "tts.voice_default": "設定の話者",
   "tts.voice_polly": "Polly（{voice}）",
 
-  // --- Git 接続（features/settings/GitTab.tsx）---
-  "git.ws_required_title": "外部 Git 接続はワークスペース内で実行されます",
-  "git.ws_required_hint": "外部プロバイダの認証はコンテナ内の Agent を経由するため、ワークスペースの起動が必要です。",
-  "git.cat_hosting": "Git ホスティング",
+  // --- Git 接続（features/settings/connect/GitCards.tsx）---
   "git.cat_internal": "内部リポジトリ（フリート内）",
   "git.internal_name": "内部 Git",
   "git.count": "{count} 個",
@@ -1223,9 +1216,7 @@ export const tools = {
   "git.identity_saved": "コミット identity を保存しました",
   "git.name_placeholder_ex": "name（例: 山田太郎）",
   "git.identity_help": "空欄なら接続アカウントを使用します。端末 / claude のコミットにも適用され、リポジトリごとに上書きできます。",
-  // --- Subversion credentials (GitTab, docs/log/41 amendment) ---
-  "git.cat_svn": "Subversion",
-  "git.svn_saved_n": "{n} 件保存済み",
+  // --- Subversion credentials (GitCards, docs/log/41 amendment) ---
   "git.svn_no_user": "アカウントなし（証明書の信頼のみ）",
   "git.svn_trusted_cert": "証明書を信頼",
   "git.svn_prefix_ph": "リポジトリ URL",
@@ -1249,7 +1240,7 @@ export const tools = {
   "git.github_app_not_installed": "接続しましたが、GitHub App がアクセスできるどのアカウントにもインストールされていないため、まだどのリポジトリにも届きません。インストールしてリポジトリを選んでください。",
   "git.github_app_connected_hint": "テナントの GitHub App で接続した場合、届くのはアプリをインストールしたリポジトリだけです。追加・変更するには:",
   "git.github_token_expires": "接続しましたが、この GitHub App のトークンは約 8 時間で失効し、このワークスペースの Agent は古くて更新できません。ワークスペースを再起動して Agent を更新してから、GitHub に接続し直してください。",
-  "git.github_reconnect_needed": "GitHub の接続を更新できませんでした。認可が期限切れになったか、取り消されています。切断してから、もう一度 GitHub に接続してください。",
+  "git.github_reconnect_needed": "GitHub の接続を更新できませんでした。認可が期限切れになったか、取り消されています。下の「つなぎ方」から、もう一度接続してください。",
   // OAuth の導線そのものを出さないときの説明（docs/log/71）。押せないボタンを置いても、
   // 押した本人には直せない（設定はテナント管理者のもの）。
   "git.oauth_unregistered": "このテナントには OAuth アプリが登録されていないため、OAuth での接続は出していません。テナント管理者に「テナント設定 › 連携 › 連携アプリの OAuth」での登録を依頼してください。",
@@ -1294,8 +1285,14 @@ export const tools = {
   "git.forge_url_ph": "サーバーの URL",
   "git.forge_token_ph": "個人アクセストークン",
   "git.forge_checking": "確認中…",
-  "git.forge_gitlab_scopes": "必要なスコープ:",
+  "git.forge_gitlab_link_api": "トークン発行ページを開く（コメントとマージあり）",
+  "git.forge_gitlab_link_narrow": "トークン発行ページを開く（コメントとマージなし）",
+  "git.forge_gitlab_scopes_note": "作業の報告のコメントとマージには api スコープが必要です。api のないトークンでも接続できますが、コメントとマージのボタンは表示されません。",
+  "git.forge_gitlab_scopes_api": "コメントとマージも使う場合のスコープ:",
+  "git.forge_gitlab_scopes_narrow": "使わない場合のスコープ:",
   "git.forge_gitea_scopes": "必要な権限:",
+  "git.forge_gitea_comment_scope": "作業の報告もコメントする場合は追加:",
+  "git.forge_gitea_issue_scope": "Issue・プルリクエストの一覧や Issue のリンクだけ使う場合は代わりに追加:",
   "git.forge_selfhosted_hint": "gitlab.com 以外のサーバーは、ワークスペースから届く必要があります。確認が接続エラーで失敗したら、管理者にそのホストを egress の許可リストへ追加してもらってください。URL には https://example.com/git のようにパスを含められます。",
   "git.forge_probe_failed": "サーバーに接続できませんでした: {msg}",
   "git.forge_err_unauthorized": "サーバーがトークンを受け付けませんでした。有効期限と必要なスコープを確認してください。",
@@ -1319,10 +1316,10 @@ export const tools = {
   "tracker.jira_software_missing": "ボード・スプリント・エピック: 利用できません。この接続には Jira Software のスコープがありません。テナント管理者に、Atlassian アプリへスコープを追加し、テナントの Jira カードで「Jira Software」にチェックを入れてもらってから、Jira をつなぎ直してください。",
   "tracker.confluence_missing": "Confluence: 利用できません。この接続には Confluence のスコープがないため、confluence CLI は使えません。テナント管理者に、Atlassian アプリへスコープを追加し、テナントの Jira カードで「Confluence」にチェックを入れてもらってから、Jira をつなぎ直してください。",
   "tracker.confluence_outdated": "Confluence: 検索は使えますが、ページの操作にはこの接続より新しい Confluence のスコープが必要です。テナント管理者に Atlassian アプリへ追加してもらってから、Jira をつなぎ直してください。",
-  "tracker.intro": "左ペインの「課題管理」に課題を出すための接続です。GitHub の Issue / PR は設定 > Git の接続をそのまま使うので、ここに出るのは Jira だけです。認証情報はワークスペース内に暗号化保存され、Control Plane には渡りません。",
+  "tracker.intro": "左ペインの「課題管理」に課題を出すための接続です。GitHub などの Issue / PR は、そのサービスの接続をそのまま使います。認証情報はワークスペース内に暗号化保存され、Control Plane には渡りません。",
 
-  // === プロジェクト設定モーダル（docs/log/56 P0 + docs/log/57、features/repos/ProjectModal.tsx）===
-  "pmcp.title": "プロジェクト設定 — {repo}",
+  // === リポジトリ設定モーダル（docs/log/56 P0 + docs/log/57、features/repos/ProjectModal.tsx）===
+  "pmcp.title": "リポジトリ設定 — {repo}",
   "pmcp.ws_required_title": "ワークスペースが停止しています",
   "pmcp.ws_required_hint": "作業ディレクトリの中のファイルを読むには、ワークスペースの起動が必要です。",
   "pmcp.worktree_note": "これはワークツリーです。コミットするまで他のワークツリーには反映されません。",
@@ -1337,11 +1334,11 @@ export const tools = {
   "pmcp.tracked_unknown": "判定不可",
   "pmcp.matrix_title": "サーバー",
   "pmcp.server_col": "サーバー",
-  "pmcp.empty": "プロジェクトスコープの MCP サーバーは見つかりませんでした。",
+  "pmcp.empty": "このリポジトリには MCP サーバーの定義がありません。",
   "pmcp.diverged_hint": "ファイル間で内容が異なります",
   "pmcp.warnings_title": "警告（{n} 件）",
   "pmcp.kinds_title": "エージェント別の状態",
-  "pmcp.kind_no_scope": "プロジェクトスコープはありません（グローバル設定のみ）",
+  "pmcp.kind_no_scope": "リポジトリからは読み込みません（グローバル設定のみ）",
   "pmcp.kind_unverified": "未検証（要ログインのため実測できていません）",
   "pmcp.dialect_none": "展開なし",
   "pmcp.gate_approval": "承認が必要（未承認の間は起動しません）",

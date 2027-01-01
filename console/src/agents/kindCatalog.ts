@@ -23,6 +23,11 @@ export interface KindFacts {
   /** The model routes the harness accepts an explicit selection of (ADR 0128), from the live
    *  answer only. Absent = none: the launch dialog shows no route picker and sends no route. */
   routes?: string[];
+  /** The execution methods under which the kind can be a project's coordinator (ADR 0158), from the
+   *  live answer only: an Agent that names none cannot start one. */
+  coordinatorDrivers?: string[];
+  /** The Agent writes a coordinator's first prompt itself, so the launch asks for none. */
+  coordinatorOpens?: boolean;
 }
 
 // Derived from the kind table (agents/kindTable.ts); the order of a Record is not significant.
@@ -55,12 +60,16 @@ export function parseKindCatalog(body: unknown): Map<string, KindFacts> | null {
     if (!e || typeof e !== "object" || typeof e.kind !== "string" || !e.kind) continue;
     if (typeof e.managedOnly !== "boolean" || typeof e.managedDefault !== "boolean") continue;
     if (e.mcpClient !== "yes" && e.mcpClient !== "no" && e.mcpClient !== "unverified") continue;
-    const routes = Array.isArray(e.routes) ? e.routes.filter((r: unknown): r is string => typeof r === "string" && !!r) : [];
+    const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((r: unknown): r is string => typeof r === "string" && !!r) : []);
+    const routes = strings(e.routes);
+    const coordinatorDrivers = strings(e.coordinatorDrivers);
     out.set(e.kind, {
       managedOnly: e.managedOnly,
       managedDefault: e.managedOnly || e.managedDefault,
       mcpClient: e.mcpClient,
       ...(routes.length ? { routes } : {}),
+      ...(coordinatorDrivers.length ? { coordinatorDrivers } : {}),
+      ...(e.coordinatorOpens === true ? { coordinatorOpens: true } : {}),
     });
   }
   return out.size ? out : null;
@@ -77,6 +86,18 @@ export function kindFacts(kind: string): KindFacts | undefined {
  *  and before the first answer (never guessed from the build, so an older Agent shows no picker). */
 export function kindRoutes(kind: string): string[] {
   return live?.get(kind)?.routes ?? [];
+}
+
+/** What to launch a coordinator of this kind with, in the launch's own terms ("managed", "" for
+ *  Terminal (CLI)); null for a kind that cannot be one, and before the first answer. */
+export function coordinatorDriver(kind: string): "managed" | "" | null {
+  const drivers = live?.get(kind)?.coordinatorDrivers ?? [];
+  return drivers.includes("managed") ? "managed" : drivers.includes("tui") ? "" : null;
+}
+
+/** False for an Agent from before it wrote a coordinator's first prompt: that one wants a task. */
+export function coordinatorOpens(kind: string): boolean {
+  return live?.get(kind)?.coordinatorOpens === true;
 }
 
 /** True when the loaded catalog names this kind. False before the first answer. */

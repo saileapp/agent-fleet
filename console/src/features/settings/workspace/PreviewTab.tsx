@@ -40,6 +40,7 @@ import {
   type WsSettingsPatch,
 } from "../api.ts";
 import { previewInfoFrom, previewScopeUnchanged, previewToken, usePreviewStore } from "../../preview/previewState.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // Whether this deployment has preview subdomains at all. null = not known yet; the rail
 // stays empty until it resolves, so the entry never flashes in and disappears again.
@@ -47,8 +48,8 @@ import { previewInfoFrom, previewScopeUnchanged, previewToken, usePreviewStore }
 // instead of being refetched every time settings open.
 let availCache: boolean | null = null;
 
-export function usePreviewAvailable(): boolean | null {
-  const [ok, setOk] = useState<boolean | null>(availCache);
+export function usePreviewAvailable(): boolean | null | "unread" {
+  const [ok, setOk] = useState<boolean | null | "unread">(availCache);
   useEffect(() => {
     if (availCache !== null) return;
     let cancelled = false;
@@ -59,13 +60,13 @@ export function usePreviewAvailable(): boolean | null {
         const failed = !isOk(res);
         const v = isOk(res) && !!res.previewDomain;
         if (!failed) availCache = v;
-        if (!cancelled) setOk(v);
+        if (!cancelled) setOk(failed ? "unread" : v);
       },
       // A failed fetch (CP unreachable, …) is not the same as "not available", so it is
       // not cached — but it is still hidden for this render: better to hide the entry than
-      // to offer a setting that may not exist.
+      // to offer a setting that may not exist. The rail shows it on `true` alone.
       () => {
-        if (!cancelled) setOk(false);
+        if (!cancelled) setOk("unread");
       },
     );
     return () => {
@@ -273,7 +274,7 @@ function PreviewSection({
     <section className="ds-group">
       <h4 className="ds-title">{tr("env.preview_title")}</h4>
       {showAdd && (
-        <div className="pv-add-strip" role="alert">
+        <div className="pv-add-strip" role="alert" data-settings-item="preview.ports">
           <span>
             {atCap
               ? tr("env.preview_add_cap", { port: addPort!, n: maxPorts })
@@ -310,7 +311,7 @@ function PreviewSection({
             the premise of every setting here and does not depend on a URL being issued. */}
         {tr("env.preview_current_note", { domain: au.previewDomain || "" })}
       </p>
-      <Row label={tr("env.preview_ports_label")}>
+      <Row data-settings-item="preview.ports" label={tr("env.preview_ports_label")}>
         <input {...NO_AUTOFILL}
           className="ds-select"
           value={ports}
@@ -323,26 +324,26 @@ function PreviewSection({
         />
       </Row>
       <p className="muted ds-note">{tr("env.preview_ports_note", { n: au.previewMaxPorts || 8 })}</p>
-      <Row label={tr("env.preview_fixed_label")}>
+      <Row data-settings-item="preview.fixed-url" label={tr("env.preview_fixed_label")}>
         <OnOff value={!!au.previewFixedSlug} onChange={(on) => save({ previewFixedSlug: on })} />
       </Row>
       <p className="muted ds-note">{tr("env.preview_fixed_note")}</p>
       {/* Sharing within the same tenant (docs/log/81 §14). Placed before the public
           toggle so that someone who only wants to show colleagues does not reach for
           public mode to do it. */}
-      <Row label={tr("env.preview_share_label")}>
+      <Row data-settings-item="preview.tenant" label={tr("env.preview_share_label")}>
         <OnOff value={!!au.previewTenantShare} onChange={(on) => save({ previewTenantShare: on })} />
       </Row>
       <p className="muted ds-note">{tr("env.preview_share_note")}</p>
-      <Row label={tr("env.preview_public_label")}>
+      <Row data-settings-item="preview.public" label={tr("env.preview_public_label")}>
         <OnOff value={!!au.previewPublic} onChange={(on) => save({ previewPublic: on })} />
       </Row>
       <p className="muted ds-note">{tr("env.preview_public_note")}</p>
-      <Row label={tr("env.preview_cross_origin_label")}>
+      <Row data-settings-item="preview.cross-origin" label={tr("env.preview_cross_origin_label")}>
         <OnOff value={!!au.previewCrossOrigin} onChange={(on) => save({ previewCrossOrigin: on })} />
       </Row>
       <p className="muted ds-note">{tr("env.preview_cross_origin_note")}</p>
-      <Row label={tr("env.preview_reissue_label")}>
+      <Row data-settings-item="preview.reissue" label={tr("env.preview_reissue_label")}>
         <button className="ghost" onClick={reissue}>
           {tr("env.preview_reissue")}
         </button>
@@ -370,6 +371,7 @@ function PersonaEditor() {
   const [handle, setHandle] = useState("");
   const [name, setName] = useState("");
   const [domain, setDomain] = useState("example.test");
+  useReportDirty(handle !== "" || name !== "");
   const [busy, setBusy] = useState(false);
   // Every request takes a number when it starts and only the newest may write the list: a slow
   // first load answering after an add must not wipe what the add just showed.
@@ -433,14 +435,14 @@ function PersonaEditor() {
       <h4 className="ds-title">{tr("env.persona_title")}</h4>
       <p className="muted ds-note">{tr("env.persona_note", { domain })}</p>
       {(list || []).map((p) => (
-        <Row key={p.id} label={p.name || p.handle}>
+        <Row data-settings-item="preview.personas" key={p.id} label={p.name || p.handle}>
           <code className="ds-note">{p.email}</code> <code className="ds-note">{p.sub}</code>{" "}
           <button className="ghost" disabled={busy} onClick={() => void remove(p.id)} aria-label={`${tr("env.persona_remove")}: ${p.handle}`}>
             {tr("env.persona_remove")}
           </button>
         </Row>
       ))}
-      <Row label={tr("env.persona_add_label")}>
+      <Row data-settings-item="preview.personas" label={tr("env.persona_add_label")}>
         <input {...NO_AUTOFILL}
           className="ds-select"
           value={handle}

@@ -16,7 +16,7 @@ import {
 } from "./cloudRunsModel.ts";
 import "./cloudRuns.css";
 
-export { parseCloudRuns, placeRuns, toolKey, type CloudRun } from "./cloudRunsModel.ts";
+export { codexLaunches, foldedRuns, parseCloudRuns, placeRuns, toolKey, type CloudRun } from "./cloudRunsModel.ts";
 
 /** The provider's brand icon, the same one the WS bar's badge uses, named for screen readers. */
 function ProviderIcon({ provider }: { provider: string }) {
@@ -94,6 +94,21 @@ export function CloudRunGroup({ runs, placement }: { runs: CloudRun[]; placement
   );
 }
 
+/** CloudRunBadge is what a closed fold's summary line says about the runs inside it: the
+ *  providers, the count, and the failures apart in the error colour, as a group's head does. */
+export function CloudRunBadge({ runs }: { runs: CloudRun[] }) {
+  const { failed, providers } = cloudRunSummary(runs);
+  return (
+    <span className="cloud-run-badge">
+      {providers.map((p) => (
+        <ProviderIcon key={p} provider={p} />
+      ))}
+      <span className="cloud-run-count">{tCount("cloudruns.runs_count", runs.length)}</span>
+      {failed > 0 && <span className="cloud-run-failed">{tCount("cloudruns.failed_count", failed)}</span>}
+    </span>
+  );
+}
+
 /** cloudRunCards places runs outside the work trace by start time among the mirror's turns,
  *  with one collapsed group per slot. A conversation whose turns carry no timestamp at all
  *  (some kinds record none) cannot place a run in time; its runs go after the last turn. A finite
@@ -135,7 +150,7 @@ export function RecentCloudRuns({ provider }: { provider?: string } = {}) {
   }, [provider]);
   useEffect(load, [load]);
   return (
-    <section className="cloud-runs-recent">
+    <section className="cloud-runs-recent" data-settings-item={provider === "gcp" ? "gcp.runs" : "ssm.runs"}>
       <h3>
         {tr("cloudruns.recent")}
         <button type="button" className="ghost" title={tr("cloudruns.reload")} onClick={load}>

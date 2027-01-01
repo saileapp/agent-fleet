@@ -5,6 +5,8 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { ProviderCard, StatusPill, DisconnectButton, IssueLink, Hint } from "../parts/providerCard.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
+import { ConnectBox, ConnectSection } from "./ConnectFrame.tsx";
+import { forgeConns } from "./connLists.ts";
 import { IdentityFields } from "./IdentityFields.tsx";
 import { connectionsProgress, connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
 import type { ProviderConn } from "../../../types/session.ts";
@@ -16,6 +18,7 @@ import {
   type ForgeConn,
   type ForgeKind,
 } from "./connectApi.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // GitLab and Gitea / Forgejo connections (#5793). Unlike GitHub and Bitbucket these are
 // identified by a base URL the member types, so there is one card per connected server and
@@ -32,13 +35,6 @@ export const forgeKindLabel = (k: string): string => (k === "gitlab" ? "GitLab" 
 /** The card title: "GitLab" for gitlab.com, otherwise the kind and the server it names. */
 export const forgeName = (f: Pick<ForgeConn, "kind" | "host">): string =>
   f.kind === "gitlab" && f.host === "gitlab.com" ? "GitLab" : `${forgeKindLabel(f.kind)} (${f.host})`;
-
-/** `forges` rides on GET /connections as a LIST, which ConnectionsStatus's index signature (one
- *  ProviderConn per key) cannot express; an Agent from before #5793 sends none. */
-export function forgeConns(c: unknown): ForgeConn[] {
-  const list = (c as { forges?: ForgeConn[] } | null)?.forges;
-  return Array.isArray(list) ? list : [];
-}
 
 // Forge writes out now, and all started so far, across every card.
 let writesOut = 0;
@@ -77,7 +73,12 @@ function useForgeWrite() {
 
 // The token page of the server the member typed, with GitLab's form prefilled. Only for an
 // https URL that parses: a half-typed one would link somewhere meaningless.
-function tokenPage(kind: ForgeKind, base: string): string | null {
+//
+// GitLab gets two links because a prefilled form reads as "everything the connection needs", and
+// a token without `api` connects without a warning and then cannot comment or merge. `api` alone
+// also covers git over HTTPS, so the first link needs no other scope; `narrow` is the choice to
+// do without comment and merge. Gitea / Forgejo cannot prefill.
+function tokenPage(kind: ForgeKind, base: string): { url: string; narrow?: string } | null {
   let u: URL;
   try {
     u = new URL(base.trim());
@@ -86,19 +87,23 @@ function tokenPage(kind: ForgeKind, base: string): string | null {
   }
   if (u.protocol !== "https:" || !u.hostname.includes(".")) return null;
   const root = u.origin + u.pathname.replace(/\/+$/, "");
-  return kind === "gitlab"
-    ? `${root}/-/user_settings/personal_access_tokens?name=Agent+Fleet&scopes=read_api,read_repository,write_repository`
-    : `${root}/user/settings/applications`;
+  if (kind !== "gitlab") return { url: `${root}/user/settings/applications` };
+  const page = `${root}/-/user_settings/personal_access_tokens?name=Agent+Fleet&scopes=`;
+  return { url: `${page}api`, narrow: `${page}read_api,read_repository,write_repository` };
 }
 
 export function ForgeSection({ conns, reload }: { conns: unknown; reload: () => void }) {
+  const tr = useT();
   const forges = forgeConns(conns);
   return (
     <>
+      {forges.length === 0 && <p className="muted ds-note">{tr("connpage.no_entries")}</p>}
       {forges.map((f) => (
         <ForgeCard key={f.host} f={f} reload={reload} />
       ))}
-      <ForgeAddCard reload={reload} />
+      <ConnectSection title="git.forge_add_status">
+        <ForgeAddCard reload={reload} />
+      </ConnectSection>
     </>
   );
 }
@@ -132,6 +137,9 @@ function ForgeCard({ f, reload }: { f: ForgeConn; reload: () => void }) {
 
 type Stage = { at: "idle" } | { at: "form" } | { at: "trust"; probe: ForgeCertProbe } | { at: "refused"; probe: ForgeCertProbe; msg: string };
 
+/** The URL the form opens with. */
+const blankBase = (kind: ForgeKind): string => (kind === "gitlab" ? GITLAB_COM : "");
+
 function ForgeAddCard({ reload }: { reload: () => void }) {
   const tr = useT();
   const toast = useToast();
@@ -140,11 +148,12 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
   const [kind, setKind] = useState<ForgeKind>("gitlab");
   const [base, setBase] = useState(GITLAB_COM);
   const [token, setToken] = useState("");
+  useReportDirty(stage.at !== "idle" && (token !== "" || base !== blankBase(kind)));
   const [busy, setBusy] = useState(false);
 
   const open = (k: ForgeKind) => {
     setKind(k);
-    setBase(k === "gitlab" ? GITLAB_COM : "");
+    setBase(blankBase(k));
     setToken("");
     setStage({ at: "form" });
   };
@@ -208,29 +217,26 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
 
   const link = tokenPage(kind, base);
   return (
-    <ProviderCard id={stage.at === "idle" ? "forge" : kind} name={tr("git.forge_add_title")} status={<StatusPill>{tr("git.forge_add_status")}</StatusPill>}>
+    <ConnectBox>
       {stage.at === "idle" ? (
-        <>
-          <div className="p-desc">{tr("git.forge_desc")}</div>
-          <div className="p-body">
-            <div className="p-opts">
-              <button type="button" className="p-opt" onClick={() => open("gitlab")}>
-                <span className="p-opt-t">
-                  <Icon name="brand:gitlab" />
-                  GitLab
-                </span>
-                <span className="p-opt-s">{tr("git.forge_gitlab_sub")}</span>
-              </button>
-              <button type="button" className="p-opt" onClick={() => open("gitea")}>
-                <span className="p-opt-t">
-                  <Icon name="brand:gitea" />
-                  Gitea / Forgejo
-                </span>
-                <span className="p-opt-s">{tr("git.forge_gitea_sub")}</span>
-              </button>
-            </div>
+        <div className="p-body">
+          <div className="p-opts">
+            <button type="button" className="p-opt" onClick={() => open("gitlab")}>
+              <span className="p-opt-t">
+                <Icon name="brand:gitlab" />
+                GitLab
+              </span>
+              <span className="p-opt-s">{tr("git.forge_gitlab_sub")}</span>
+            </button>
+            <button type="button" className="p-opt" onClick={() => open("gitea")}>
+              <span className="p-opt-t">
+                <Icon name="brand:gitea" />
+                Gitea / Forgejo
+              </span>
+              <span className="p-opt-s">{tr("git.forge_gitea_sub")}</span>
+            </button>
           </div>
-        </>
+        </div>
       ) : stage.at === "form" ? (
         <div className="p-body">
           <div className="flow">
@@ -258,16 +264,32 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
               {tr("common.back")}
             </button>
           </div>
-          {link && <IssueLink url={link} />}
+          {link &&
+            (link.narrow ? (
+              <div className="forge-token-links">
+                <IssueLink url={link.url} label={tr("git.forge_gitlab_link_api")} />
+                <IssueLink url={link.narrow} label={tr("git.forge_gitlab_link_narrow")} />
+              </div>
+            ) : (
+              <IssueLink url={link.url} />
+            ))}
           <Hint>
             {kind === "gitlab" ? (
               <>
-                {tr("git.forge_gitlab_scopes")} <code>read_api</code> <code>read_repository</code>{" "}
+                {tr("git.forge_gitlab_scopes_note")}
+                <br />
+                {tr("git.forge_gitlab_scopes_api")} <code>api</code>
+                <br />
+                {tr("git.forge_gitlab_scopes_narrow")} <code>read_api</code> <code>read_repository</code>{" "}
                 <code>write_repository</code>
               </>
             ) : (
               <>
                 {tr("git.forge_gitea_scopes")} <code>read:user</code> <code>write:repository</code>
+                <br />
+                {tr("git.forge_gitea_comment_scope")} <code>write:issue</code>
+                <br />
+                {tr("git.forge_gitea_issue_scope")} <code>read:issue</code>
               </>
             )}
           </Hint>
@@ -304,6 +326,6 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
           </div>
         </div>
       )}
-    </ProviderCard>
+    </ConnectBox>
   );
 }

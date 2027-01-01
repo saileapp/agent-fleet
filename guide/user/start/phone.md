@@ -26,6 +26,15 @@ Swipe right to switch to the next running session down in the left-pane list, or
 - A right swipe starting at the left edge opens the left pane instead; start away from the edge to switch sessions.
 - Swiping over horizontally scrollable areas (input boxes, the browser pane, or code blocks) does not switch sessions.
 
+### On a tablet
+
+The same swipes work on a tablet.
+
+- Swipe right or left in the main area to switch sessions. With several panes open, the pane you swipe on changes, and sessions already open in another pane are skipped.
+- To close the left pane with a swipe, start the left swipe on the left pane itself, or on the dimmed area when the pane floats over the main area.
+- Slide a finger up or down the activity bar to switch views while the left pane is open.
+- To turn these swipes on or off for a device, use [Switch by swiping](../settings/display.md#switch-by-swiping).
+
 ## Operate the terminal
 
 In a Terminal (CLI) session or a shell, an auxiliary key row sits below the terminal.
@@ -55,6 +64,7 @@ For detailed settings, supported notification types, and removing a device, see 
 
 - On narrow screens, **"Split down"** and **"Close all"** move from the workspace action bar into its **⋯** menu.
 - **Home**, **Sessions overview**, and **Images** appear on the activity bar that slides out with the left pane.
+- Slide a finger up or down the activity bar to switch views. The selection follows the finger (down selects the next icon) and keeps moving until you lift it. When the icons do not all fit on screen, the bar scrolls instead.
 - Notifications appear directly below the top bar without covering the input box. Tap outside to dismiss them; notifications with action buttons such as **"Update"** close only with **×**.
 - **At a glance** on Home starts collapsed by default.
 

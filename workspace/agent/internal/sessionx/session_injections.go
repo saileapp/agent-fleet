@@ -12,8 +12,12 @@ package sessionx
 // matching user turn with that origin (transcript.Turn.Source → a Console badge).
 
 import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
@@ -138,6 +142,11 @@ type injectedPrompt struct {
 	// Notice is what an Agent notice says, as data (transcript.Notice). A record an older Agent
 	// wrote has none, and the mirror shows the turn's text.
 	Notice *transcript.Notice `json:"notice,omitempty"`
+	// Block is the part of Text that a project put in front of the task (session_project.go).
+	Block string `json:"block,omitempty"`
+	// Files are the attachments a Managed input took beside Text: the log of some kinds has them
+	// in the turn (agents.AttachmentEcho).
+	Files []string `json:"files,omitempty"`
 }
 
 // injectionStore holds, per session, the distinct prompt texts injected into it and their
@@ -147,14 +156,92 @@ type injectedPrompt struct {
 // shape and is treated as empty, which only drops badges on in-flight sessions at upgrade.)
 var injectionStore = fstore.JSON[[]injectedPrompt](paths.AgentStateDir, "session-injections", ".json")
 
-// injectionMu serializes recordInjection's read-modify-write — concurrent injections
-// (operator + scheduler) would otherwise drop each other's record (= a missing badge).
-var injectionMu sync.Mutex
+// SessionInjectionsPath is the file of a session's injected prompts, which the trash carries: a
+// restored session has its badges and folds from it.
+func SessionInjectionsPath(name string) string { return injectionStore.Path(name) }
+
+// RemoveSessionInjections drops a deleted session's injected prompts. Call it once the meta is
+// gone: from then on storeInjection writes nothing for the name.
+func RemoveSessionInjections(name string) error { return injectionStore.Delete(name) }
+
+// OrphanInjections names the sessions that have a record of injected prompts and no meta. A meta
+// that was set aside as broken counts as one: a person can repair it and rename it back
+// (SetAsideBrokenMetas). A session directory that cannot be listed, or is not there, is an error:
+// every record would look orphaned.
+func OrphanInjections() ([]string, error) {
+	// The records first: a session created in between has its meta before its record.
+	records, err := os.ReadDir(injectionStore.Dir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	metas, err := os.ReadDir(session.MetaDir())
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(metas))
+	for _, e := range metas {
+		if name, rest, ok := strings.Cut(e.Name(), ".json"); ok && (rest == "" || strings.HasPrefix(rest, brokenMetaSuffix)) {
+			known[name] = true
+		}
+	}
+	var orphans []string
+	for _, e := range records {
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if ok && !e.IsDir() && session.ValidName(name) && !known[name] {
+			orphans = append(orphans, name)
+		}
+	}
+	return orphans, nil
+}
+
+// RemoveOrphanInjections drops the record of name unless the session has a meta by now, and
+// reports whether it did.
+func RemoveOrphanInjections(name string) (removed bool, err error) {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	if _, st := session.ReadMetaState(name); st != session.MetaAbsent {
+		return false, nil
+	}
+	if err := injectionStore.Delete(name); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ClearStagedInjections removes the unfinished copies a killed Agent left in the store: a record
+// being written, and one a restore from the trash had staged. They hold the same text, and
+// nothing reads or replaces them. Call it at Agent start, before a request can start a restore.
+func ClearStagedInjections() error {
+	sessionLockMu.Lock() // held by every write of a record
+	defer sessionLockMu.Unlock()
+	var errs []error
+	for dir, prefix := range map[string]string{
+		filepath.Join(injectionStore.Dir(), fstore.StagingSubdir): "",
+		injectionStore.Dir(): ".restore-",
+	} {
+		staged, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		for _, e := range staged {
+			if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // recordInjection remembers a prompt injected into a session, tagged with its origin, so the
-// transcript can attribute the matching user turn. Deduped by text (a resend needn't
+// transcript can attribute the matching user turn. Deduped by text and files (a resend needn't
 // duplicate; a re-injection from a different source updates the origin) and capped (newest
-// kept).
+// kept). files are the attachments that go beside the text, none when the text names them.
 //
 // Always call this BEFORE the injection itself. Tagging re-reads this file on every request,
 // so if the record lands after the transcript's user line, a poll arriving in that gap returns
@@ -163,15 +250,15 @@ var injectionMu sync.Mutex
 // the screen is reopened. A peer send always waits for delivery confirmation (i.e. for the
 // user line to appear in the transcript), so recording afterwards opens that gap structurally
 // — measured: 524ms.
-func recordInjection(name, text, source string) {
+func recordInjection(name, text, source string, files ...string) {
 	text = strings.TrimSpace(text)
 	var n *transcript.Notice
-	if scheduleInjectionSource(source) != "" && strings.HasPrefix(text, rateLimitResumeNotice) && isRateLimitResumePrompt(text) {
+	if scheduleInjectionSource(source) != "" && isLimitResumeNotice(text) {
 		// The usage-limit resume arrives through /input as a schedule's prompt, so this is the
 		// one notice recognised by its text: the fixed wording behind the Agent's own prefix.
 		n = &transcript.Notice{Kind: transcript.NoticeLimitResume}
 	}
-	storeInjection(name, injectedPrompt{Text: text, Source: source, Notice: n})
+	storeInjection(name, injectedPrompt{Text: text, Source: source, Notice: n, Files: files})
 }
 
 // recordNotice is recordInjection for an Agent notice, with what it says as data for the mirror.
@@ -179,25 +266,38 @@ func recordNotice(name, text string, n *transcript.Notice) {
 	storeInjection(name, injectedPrompt{Text: strings.TrimSpace(text), Source: TurnSourceNotice, Notice: n})
 }
 
+// storeInjection adds one record under the meta lock. The lock serializes the read-modify-write
+// (concurrent injections would drop each other's record), and a delete takes it to remove the
+// meta: a record stored after that would leave the prompt's text behind for good.
 func storeInjection(name string, in injectedPrompt) {
 	if !session.ValidName(name) || in.Text == "" {
 		return
 	}
-	injectionMu.Lock()
-	defer injectionMu.Unlock()
-	list, _ := injectionStore.Read(name)
-	for i, e := range list {
-		if e.Text == in.Text {
-			list[i] = in // latest origin wins for the same text
-			_ = injectionStore.Write(name, list)
-			return
-		}
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	if _, st := session.ReadMetaState(name); st == session.MetaAbsent {
+		return
 	}
+	list, _ := injectionStore.Read(name)
+	// The same input again moves to the end: the latest origin wins, also over a record of the
+	// same text with other files.
+	list = slices.DeleteFunc(list, func(e injectedPrompt) bool { return e.Text == in.Text && slices.Equal(e.Files, in.Files) })
 	list = append(list, in)
 	if len(list) > maxOperatorInjections {
 		list = list[len(list)-maxOperatorInjections:]
 	}
 	_ = injectionStore.Write(name, list)
+}
+
+// copyProjectInjection gives a fork the record of the project's text in the conversation it copied,
+// so that the text is folded there too (tagInjectedTurns).
+func copyProjectInjection(from, to string) {
+	list, _ := injectionStore.Read(from)
+	for _, e := range withFirstPrompt(from, list) {
+		if e.Block != "" {
+			storeInjection(to, e)
+		}
+	}
 }
 
 // recordOperatorInjection is the operator-origin convenience wrapper (docs/log/30 ②), kept so
@@ -235,7 +335,7 @@ func fleetGraphActorFor(source, reportTo, spawnParent string) string {
 
 // recordFleetGraphInstruct appends the graph's instruct line for a prompt about to be
 // delivered (ADR 0096 write site ⑦). Peer sends are recorded separately by
-// RecordPeer (session_io.go, where peer_intent is still in scope) — this only ever
+// RecordPeer (session_input.go, where peer_intent is still in scope) — this only ever
 // fires for source != "peer".
 func recordFleetGraphInstruct(to, source, reportTo, spawnParent, excerpt string) {
 	from := fleetGraphActorFor(source, reportTo, spawnParent)
@@ -270,23 +370,28 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 	if len(turns) == 0 {
 		return
 	}
-	list, ok := injectionStore.Read(name)
-	if !ok || len(list) == 0 {
+	list, _ := injectionStore.Read(name)
+	if list = withFirstPrompt(name, list); len(list) == 0 {
 		return
+	}
+	var echo agents.AttachmentEcho
+	if m, ok := session.ReadMeta(name); ok {
+		echo, _ = registeredCap[agents.AttachmentEcho](m.Kind)
 	}
 	byText := make(map[string]injectedPrompt, len(list))
 	for _, e := range list {
+		// Such a turn also names the files (findWithFiles). Without them the text can be the
+		// project's block alone, which is what a member who quotes it writes.
+		if echo != nil && e.Block != "" && len(e.Files) > 0 {
+			continue
+		}
 		byText[e.Text] = e
 		// claude is typed the shaped form (claude.ShapePrompt), so that is what its turn records.
 		if q := claude.ShapePrompt(e.Text); q != e.Text {
 			byText[q] = e
 		}
 	}
-	for i := range turns {
-		if turns[i].Role != "user" {
-			continue
-		}
-		text := strings.TrimSpace(turns[i].Text)
+	find := func(text string) (injectedPrompt, bool) {
 		rec, hit := byText[text]
 		if !hit {
 			if slash := claude.CommandSlashForm(text); slash != "" {
@@ -300,10 +405,62 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 				rec, hit = byText[strings.TrimSpace(orig)]
 			}
 		}
+		return rec, hit
+	}
+	// A Managed input's attachments travel beside its text, so the turn some kinds log is not the
+	// recorded text. Only what a record's own files add is taken off: the member may write the
+	// same words.
+	findWithFiles := func(text string) (injectedPrompt, bool) {
+		if echo == nil {
+			return injectedPrompt{}, false
+		}
+		for i := len(list) - 1; i >= 0; i-- {
+			prompt, ok := echo.PromptOfTurn(text, list[i].Files)
+			if !ok {
+				continue
+			}
+			// As logged first: the recorded text may itself end in a held mark.
+			orig, held := agents.StripHeldMark(prompt)
+			if prompt == list[i].Text || held && strings.TrimSpace(orig) == list[i].Text {
+				return list[i], true
+			}
+		}
+		return injectedPrompt{}, false
+	}
+	for i := range turns {
+		if turns[i].Role != "user" {
+			continue
+		}
+		text := strings.TrimSpace(turns[i].Text)
+		rec, hit := find(text)
+		if !hit {
+			rec, hit = findWithFiles(text)
+		}
 		if hit {
-			turns[i].Source, turns[i].Notice = rec.Source, rec.Notice
+			turns[i].Source, turns[i].Notice, turns[i].Project = rec.Source, rec.Notice, rec.Block != ""
 		}
 	}
+}
+
+// withFirstPrompt adds a project's first prompt to the records of name when it is not among them:
+// later input can have pushed it out, or it could not be written.
+func withFirstPrompt(name string, list []injectedPrompt) []injectedPrompt {
+	m, found := session.ReadMeta(name)
+	if !found {
+		return list
+	}
+	p, ok := readFirstPrompt(m)
+	if !ok || p.Block == "" || p.Attempts == 0 {
+		return list
+	}
+	// In both forms: the execution method can have changed since it was sent.
+	for _, managed := range []bool{false, true} {
+		in := p.injection(p.prompt(m.Kind, managed), managed)
+		if !slices.ContainsFunc(list, func(e injectedPrompt) bool { return e.Text == in.Text && slices.Equal(e.Files, in.Files) }) {
+			list = append([]injectedPrompt{in}, list...)
+		}
+	}
+	return list
 }
 
 // turnOrigin is the TurnInput origin for an injection whose badge is badge (badgeOriginOf's

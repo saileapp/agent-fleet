@@ -121,4 +121,20 @@ describe("DangerTab", () => {
     expect(document.body.textContent).toContain("~/spaces");
     expect(document.body.textContent).toContain("完全に削除されます");
   });
+
+  // The runtime keeps every sign-in made in the Console through both (its keep list,
+  // home_keep.go), so neither dialog may warn of a lost one.
+  it("says that logins are kept by Recreate and by Clean home", async () => {
+    whoami = { home_wipe: true };
+    await mount();
+    await act(async () => buttonWith("作り直す")!.click());
+    expect(document.body.textContent).toContain("ログイン・接続は保持されます");
+    await act(async () => {
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((b) => (b.textContent || "").trim() === "キャンセル")?.click();
+    });
+    expect(document.body.textContent).not.toContain("ログイン・接続は保持されます");
+    await act(async () => buttonWith("クリーンアップ")!.click());
+    expect(document.body.textContent).toContain("ログイン・接続は保持されます");
+    expect(document.body.textContent).not.toContain("サインインは削除され");
+  });
 });

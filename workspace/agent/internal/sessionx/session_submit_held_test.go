@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -130,7 +131,9 @@ func TestHeldSubmitIsEnteredAgain(t *testing.T) {
 
 func TestHeldSubmitIsErasedAndRefused(t *testing.T) {
 	p := newHeldPane(t, "held-refused", heldUntil(t, 0))
-	submitCheckWindow = 400 * time.Millisecond
+	roomForASlowHost()
+	// Further Enters stay on: a prompt still held after them is erased too.
+	heldEnterEvery = 100 * time.Millisecond
 	w := p.input(heldPrompt)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "session_starting") {
 		t.Errorf("/input = %d %s, want 409 session_starting", w.Code, w.Body.String())
@@ -210,7 +213,7 @@ func TestHeldSubmitIsNotEnteredAfterAStop(t *testing.T) {
 
 func TestHeldNoticeIsReportedAsNotSubmitted(t *testing.T) {
 	p := newHeldPane(t, "held-notice", heldUntil(t, 0))
-	submitCheckWindow = 200 * time.Millisecond
+	roomForASlowHost()
 	err := injectSessionPrompt(p.name, heldPrompt, agents.Origin{Kind: agents.OriginNotice})
 	if !errors.Is(err, errStillBooting) {
 		t.Errorf("inject = %v, want the still-starting refusal", err)
@@ -364,15 +367,29 @@ func initialState(t *testing.T, name string) (string, string) {
 	return m.InitialPromptState, m.InitialPromptReason
 }
 
-// roomForASlowHost widens the watch and the erase for a test whose first attempt has to see the
-// prompt held and erase it: behind a window of 100-200 ms and the 600 ms erase budget, a stall of a
-// few hundred milliseconds after the Enter leaves no erase, so no further attempt. The watch presses
-// no further Enter: each would be one more tmux command that, failing, ends the attempt with nothing
-// erased. Call it after newHeldPane.
+// roomForASlowHost widens the watch and the erase for a test that needs a held prompt seen and
+// erased: behind a window of a few hundred milliseconds and the 600 ms erase budget, a stall of a
+// few hundred milliseconds after the Enter leaves no erase, so prompt_left_in_box and no further
+// attempt. The watch presses no further Enter: each would be one more tmux command that, failing,
+// ends the attempt with nothing erased. Call it after newHeldPane.
 func roomForASlowHost() {
 	submitCheckWindow, submitSettle = time.Second, time.Second
 	eraseBudget, keyTimeout = 10*time.Second, 10*time.Second
 	heldEnterEvery = time.Hour
+}
+
+// endWatchOnAFurtherEnter lets a watch run until it has entered the held prompt again, however long
+// its reads take, and ends it on a later screen: behind a window of a few hundred milliseconds one
+// slow read left no time for that Enter. An empty composer, which the pane shows until it has read
+// the first Enter, is never taken for a submit. Call it after newHeldPane or retried.
+func endWatchOnAFurtherEnter() {
+	submitCheckWindow, submitSettle, heldEnterEvery = time.Minute, time.Minute, 100*time.Millisecond
+	eraseBudget, keyTimeout = 10*time.Second, 10*time.Second
+	press := pressKeys
+	pressKeys = func(pane string, d time.Duration, keys ...string) error {
+		submitCheckWindow = 0
+		return press(pane, d, keys...)
+	}
 }
 
 // entersSinceErase counts the Enters after the last erase. With no erase there was no second attempt
@@ -411,7 +428,8 @@ func TestHeldInitialPromptIsTypedAgain(t *testing.T) {
 
 func TestHeldInitialPromptGivesUpWithAReason(t *testing.T) {
 	p := newHeldPane(t, "held-initial-out", heldUntil(t, 0))
-	submitCheckWindow, initialHeldPause, initialHeldBudget = 100*time.Millisecond, 10*time.Millisecond, 300*time.Millisecond
+	roomForASlowHost()
+	initialHeldPause, initialHeldBudget = 10*time.Millisecond, 2*time.Second
 	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state != session.InitialPromptFailed || reason != "session_starting" {
 		t.Errorf("initial prompt = %q / %q, want failed / session_starting", state, reason)
@@ -751,50 +769,122 @@ func TestHeldInitialPromptRechecksAfterTheLastLook(t *testing.T) {
 	}
 }
 
-// takenLate shows the accepted prompt only lag after the Enter numbered enters.
-func takenLate(t *testing.T, enters int, lag time.Duration) func(string) string {
-	screen, running := heldUntil(t, 0), startupFrame(t, "taken-after-refusal")
-	var at time.Time
-	return func(keys string) string {
-		if strings.Count(keys, keyEnter) >= enters {
-			if at.IsZero() {
-				at = time.Now()
-			}
-			if time.Since(at) >= lag {
-				return running
-			}
-		}
-		return screen(keys)
-	}
-}
-
 // A further Enter that is slow to go out, or a stop right after it, does not cut short the time
-// the pane is given to show what it did: an accepted prompt gets no erase keys.
+// the pane is given to show what it did: an accepted prompt gets no erase keys. The watch runs on
+// synctest's clock over a pane held in memory: against a real pane and the wall clock a busy host
+// used up the 200 ms in which the further Enter may go.
 func TestHeldSubmitWaitsOutALateDrawAfterEnteringAgain(t *testing.T) {
+	held, running := startupFrame(t, "held"), startupFrame(t, "taken-after-refusal")
+	gate, ok := submitGate(session.KindCopilot)
+	if !ok {
+		t.Fatal("no gate")
+	}
 	for _, c := range []struct {
 		name    string
 		slow    time.Duration
 		stopped bool
 	}{{"slow-key", 400 * time.Millisecond, false}, {"stop", 0, true}} {
 		t.Run(c.name, func(t *testing.T) {
-			p := newHeldPane(t, "held-late-draw-"+c.name, takenLate(t, 2, 150*time.Millisecond))
-			submitCheckWindow, enterObserve = 500*time.Millisecond, 300*time.Millisecond
-			heldEnterEvery = 100 * time.Millisecond
-			press := pressKeys
-			pressKeys = func(pane string, d time.Duration, keys ...string) error {
-				time.Sleep(c.slow)
-				err := press(pane, d, keys...)
-				if c.stopped {
-					noteStopAsked(p.name)
+			synctest.Test(t, func(t *testing.T) {
+				restoreSubmitSeams(t)
+				submitCheckWindow, submitCheckEvery = 500*time.Millisecond, 20*time.Millisecond
+				enterObserve, heldEnterEvery = 300*time.Millisecond, 100*time.Millisecond
+				name := "held-late-draw-" + c.name
+				// The pane holds the prompt until lag after the further Enter, then shows the turn.
+				const lag = 150 * time.Millisecond
+				var drawn time.Time
+				var pressed []string
+				captureBootPane = func(context.Context, string) (string, error) {
+					if !drawn.IsZero() && !time.Now().Before(drawn) {
+						return running, nil
+					}
+					return held, nil
 				}
-				return err
-			}
-			if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); err != nil {
-				t.Errorf("err = %v, want the prompt taken", err)
-			}
-			if got, want := p.keys(), heldPrompt+keyEnter+keyEnter; got != want {
-				t.Errorf("keys = %q, want %q", got, want)
-			}
+				pressKeys = func(_ string, _ time.Duration, keys ...string) error {
+					time.Sleep(c.slow)
+					pressed = append(pressed, keys...)
+					drawn = time.Now().Add(lag)
+					if c.stopped {
+						noteStopAsked(name)
+					}
+					return nil
+				}
+				look := submitLook{emptyBox: true, refused: true}
+				result, _ := watchSubmit(gate, name, "%1", heldPrompt, look, stopMark(name))
+				if result != submitWent {
+					t.Errorf("result = %d, want the prompt taken", result)
+				}
+				if got := strings.Join(pressed, ","); got != "Enter" {
+					t.Errorf("further keys = %q, want one Enter", got)
+				}
+			})
+		})
+	}
+}
+
+// Until the Enter can have been drawn, a composer that holds more or less than this send's text
+// under a standing refusal may still be the screen from before it: no verdict yet. Unless a turn
+// or an empty composer shows later, it is reported as left, and gets no further key either way.
+func TestHeldSubmitDoesNotJudgeADraftBeforeTheEnterIsDrawn(t *testing.T) {
+	gate, ok := submitGate(session.KindCopilot)
+	if !ok {
+		t.Fatal("no submit gate")
+	}
+	held, running := startupFrame(t, "held"), startupFrame(t, "taken-after-refusal")
+	partial := strings.Replace(held, heldPrompt, heldPrompt[:len("reply with")], 1)
+	if partial == held || !gate.SubmitHeld(held) || !gate.SubmitHeld(partial) {
+		t.Fatal("control: both frames read as held")
+	}
+	if draft, read := gate.ComposerDraft(partial); !read || gate.OwnDraft(heldPrompt, draft) || !gate.TurnRunning(running) {
+		t.Fatalf("control: half-drawn draft %q read=%v, running turn=%v", draft, read, gate.TurnRunning(running))
+	}
+	noticeGone := strings.Replace(held, "! Managed account policy is still loading.", "● Ready.", 1)
+	if draft, read := gate.ComposerDraft(noticeGone); !read || draft == "" || gate.Refused(noticeGone) {
+		t.Fatalf("control: without the notice, draft %q read=%v", draft, read)
+	}
+	const unreadable = "" // later reads fail
+	there, half := submitLook{refused: true}, submitLook{emptyBox: true, refused: true}
+	for _, c := range []struct {
+		name, screen, later string
+		look                submitLook
+		want                submitResult
+	}{
+		{"a draft that was there, taken", held, running, there, submitWent},
+		{"a draft that was there, kept", held, held, there, submitLeft},
+		{"the text half drawn, taken", partial, running, half, submitWent},
+		{"the text half drawn, kept", partial, partial, half, submitLeft},
+		{"the pane unreadable afterwards", held, unreadable, there, submitLeft},
+		{"the notice gone, the draft still there", held, noticeGone, there, submitLeft},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				restoreSubmitSeams(t)
+				submitCheckWindow, submitCheckEvery = 500*time.Millisecond, 20*time.Millisecond
+				enterObserve, heldEnterEvery = 300*time.Millisecond, 100*time.Millisecond
+				const lag = 150 * time.Millisecond
+				start := time.Now()
+				captureBootPane = func(context.Context, string) (string, error) {
+					switch {
+					case time.Since(start) < lag:
+						return c.screen, nil
+					case c.later == unreadable:
+						return "", errors.New("no pane")
+					}
+					return c.later, nil
+				}
+				pressKeys = func(_ string, _ time.Duration, keys ...string) error {
+					t.Errorf("further keys %q to a composer not known to hold this send alone", keys)
+					return nil
+				}
+				name := "held-undrawn"
+				result, _ := watchSubmit(gate, name, "%1", heldPrompt, c.look, stopMark(name))
+				if result != c.want {
+					t.Errorf("result = %d, want %d", result, c.want)
+				}
+				if took := time.Since(start); c.want == submitLeft && took < enterObserve {
+					t.Errorf("given up after %v, before the Enter can have been drawn", took)
+				}
+			})
 		})
 	}
 }
@@ -819,30 +909,44 @@ func TestHeldSubmitRemembersARefusalSeenWithoutItsText(t *testing.T) {
 }
 
 // The looks before the erase share its budget: a slow one does not keep the pane past it.
+// Which read gets which answer goes by order: a clock cannot tell the watch's last read from the
+// erase's look ahead on a slow host.
 func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
-	screen := heldUntil(t, 0)
-	p := newHeldPane(t, "held-slow-look", nil)
-	answer := paneScreen(p, screen)
-	submitCheckWindow, heldEnterEvery = 200*time.Millisecond, time.Hour
-	slow := false
-	var reached time.Time
+	held := startupFrame(t, "held")
+	p := newHeldPane(t, "held-slow-look", heldUntil(t, 0))
+	answer := captureBootPane
+	// A pause as long as the window: the watch's first read is its last.
+	submitCheckWindow, submitCheckEvery = 100*time.Millisecond, 100*time.Millisecond
+	// Room on both sides: about a second for a late watch read before no look is started at all,
+	// and about a second under sendLockWait.
+	eraseBudget = 1500 * time.Millisecond
+	prevPause := submitPause
+	t.Cleanup(func() { submitPause = prevPause })
+	entered := false // submitPause comes right before the Enter
+	submitPause = func(d time.Duration) {
+		prevPause(d)
+		entered = true
+	}
+	looks := 0 // reads after the Enter
+	var watched, by time.Time
 	captureBootPane = func(ctx context.Context, pane string) (string, error) {
-		s, err := answer(ctx, pane)
-		// The read after the watch's last one is the erase's look ahead.
-		if slow {
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(10 * time.Second):
-			}
+		if !entered {
+			return answer(ctx, pane)
 		}
-		if b, _ := os.ReadFile(p.got); strings.Contains(string(b), keyEnter) {
-			if reached.IsZero() {
-				reached = time.Now()
-			}
-			slow = time.Since(reached) >= submitCheckWindow-submitCheckEvery
+		if looks++; looks == 1 {
+			// Late on purpose: an erase given a whole budget from its own start would end
+			// past the bound below.
+			watched = time.Now()
+			time.Sleep(100 * time.Millisecond)
+			return held, nil
 		}
-		return s, err
+		by, _ = ctx.Deadline()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(10 * time.Second):
+			return held, nil
+		}
 	}
 	start := time.Now()
 	if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
@@ -850,6 +954,20 @@ func TestHeldEraseGivesUpOnASlowLook(t *testing.T) {
 	}
 	if took := time.Since(start); took > sendLockWait {
 		t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
+	}
+	if looks != 2 {
+		t.Fatalf("%d reads after the Enter, want the watch's one and the erase's look ahead", looks)
+	}
+	// The erase ends eraseBudget after the watch's window at the latest, and the watch's read
+	// comes after that window: a bound no slow host can break.
+	if by.IsZero() {
+		t.Fatal("the look ahead has no deadline")
+	}
+	if latest := watched.Add(eraseBudget); by.After(latest) {
+		t.Errorf("the look's deadline is %v past the budget", by.Sub(latest))
+	}
+	if got, want := p.keys(), heldPrompt+keyEnter; got != want {
+		t.Errorf("keys = %q, want %q", got, want)
 	}
 }
 
@@ -891,12 +1009,24 @@ func atDefaultTiming(t *testing.T, name string, screen func(keys string) string)
 
 // A further Enter that is slow to go out leaves no room to erase within the time the next send
 // waits for the pane, with a stop asked for meanwhile as without: no erase starts, and the text
-// is reported as left.
+// is reported as left. The default timings are part of what is checked, so the send runs on
+// synctest's clock: waiting for tmux does not move it, so a slow host does not use up the window
+// before the further Enter can go. The screen turns on the send's own pause before its Enter, not
+// on what the pane has read, which that clock does not wait for.
 func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
+	before, held := startupFrame(t, "erased-after-refusal"), startupFrame(t, "held")
 	for name, stopped := range map[string]bool{"window": false, "stop": true} {
 		t.Run(name, func(t *testing.T) {
-			p := atDefaultTiming(t, "held-slow-enter-"+name, heldUntil(t, 0))
-			press := pressKeys
+			p := atDefaultTiming(t, "held-slow-enter-"+name, nil)
+			entered, pause, press := false, submitPause, pressKeys
+			t.Cleanup(func() { submitPause = pause })
+			submitPause = func(d time.Duration) { pause(d); entered = true }
+			captureBootPane = func(context.Context, string) (string, error) {
+				if entered {
+					return held, nil
+				}
+				return before, nil
+			}
 			pressKeys = func(pane string, d time.Duration, keys ...string) error {
 				time.Sleep(950 * time.Millisecond)
 				if stopped {
@@ -904,15 +1034,17 @@ func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
 				}
 				return press(pane, d, keys...)
 			}
-			start := time.Now()
-			if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
-				t.Errorf("err = %v, want the text reported as left", err)
-			}
-			if took := time.Since(start); took >= sendLockWait {
-				t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
-			}
-			if got := p.keys(); strings.Contains(got, keyErase) {
-				t.Errorf("keys = %q: an erase started with no room for it", got)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
+					t.Errorf("err = %v, want the text reported as left", err)
+				}
+				if took := time.Since(start); took >= sendLockWait {
+					t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
+				}
+			})
+			if got, want := p.keys(), heldPrompt+keyEnter+keyEnter; got != want {
+				t.Errorf("keys = %q, want %q: the further Enter and no erase started with no room for it", got, want)
 			}
 		})
 	}
@@ -968,7 +1100,7 @@ func TestHeldSubmitDoesNotEraseSeveralLines(t *testing.T) {
 				}
 				return before
 			})
-			submitCheckWindow = 300 * time.Millisecond
+			endWatchOnAFurtherEnter()
 			if err := typeLineAndSubmit(p.name, p.pane, c.prompt); !errors.Is(err, errSubmitLeft) {
 				t.Errorf("err = %v, want the text reported as left", err)
 			}
@@ -1036,19 +1168,43 @@ func failedAfterHold(t *testing.T) string {
 	return failed
 }
 
+// newModelLoadFailsPane is a held pane whose model load fails once the watch has entered the prompt
+// again, and whose watch ends on that frame. Neither waits for the pane or a short window: behind a
+// 600 ms window a stall of about that length left one Enter, and the failure was never shown.
+func newModelLoadFailsPane(t *testing.T, name string) *heldPane {
+	t.Helper()
+	failed := failedAfterHold(t)
+	p := newHeldPane(t, name, heldUntil(t, 0))
+	// Neither is waited out: the failed frame ends the window, and an empty composer, which the
+	// pane shows until it has read the first Enter, is never taken for a submit.
+	submitCheckWindow, submitSettle = time.Minute, time.Minute
+	keyTimeout = 10 * time.Second
+	enteredAgain, shown := false, 0
+	press := pressKeys
+	pressKeys = func(pane string, d time.Duration, keys ...string) error {
+		enteredAgain = true
+		return press(pane, d, keys...)
+	}
+	held := captureBootPane
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		if !enteredAgain {
+			return held(ctx, pane)
+		}
+		// The window stays open over the first of these reads, ten of submitCheckEvery and so past
+		// heldEnterEvery: a key the watch wrongly pressed on the failed frame still reaches the pane.
+		if shown++; shown >= 10 {
+			submitCheckWindow = 0
+		}
+		return failed, nil
+	}
+	return p
+}
+
 // A model load that fails after a startup hold leaves the held text where it is, and says why: no
 // key goes to a composer that a member may have added to since it was read, and a sender is still
 // told not to send the text again.
 func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
-	failed := failedAfterHold(t)
-	screen := heldUntil(t, 0)
-	p := newHeldPane(t, "held-then-failed", func(keys string) string {
-		if strings.Count(keys, keyEnter) >= 2 {
-			return failed
-		}
-		return screen(keys)
-	})
-	submitCheckWindow = 600 * time.Millisecond
+	p := newModelLoadFailsPane(t, "held-then-failed")
 	w := p.input(heldPrompt)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "prompt_left_in_box") ||
 		!strings.Contains(w.Body.String(), "models") {
@@ -1063,15 +1219,7 @@ func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
 // prompt_left_in_box (a Console from before the detail existed must still tell a member to look in
 // the terminal, not to send it again), and a detail names the model load for the Console that knows it.
 func TestHeldInitialPromptThenModelLoadFailureNamesItInTheDetail(t *testing.T) {
-	failed := failedAfterHold(t)
-	screen := heldUntil(t, 0)
-	p := newHeldPane(t, "held-launch-then-failed", func(keys string) string {
-		if strings.Count(keys, keyEnter) >= 2 {
-			return failed
-		}
-		return screen(keys)
-	})
-	submitCheckWindow = 600 * time.Millisecond
+	p := newModelLoadFailsPane(t, "held-launch-then-failed")
 	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	state, reason := initialState(t, p.name)
 	if state != session.InitialPromptFailed || reason != "prompt_left_in_box" {

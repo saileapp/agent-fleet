@@ -13,15 +13,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/guidestage"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/usagehistory"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // workspaceAPI is the handler set for the Workspace lifecycle and Session management. The
@@ -33,103 +35,6 @@ type workspaceAPI struct {
 	memberAuth
 	proxy     agentProxyAPI
 	autostart bool
-}
-
-const (
-	workspaceLifecycleLease     = 30 * time.Second
-	workspaceLifecycleHeartbeat = 10 * time.Second
-)
-
-type workspaceLifecycleLeaseGuard struct {
-	store     store.Store
-	owner     string
-	token     string
-	ttl       time.Duration
-	ctx       context.Context
-	cancel    context.CancelFunc
-	stop      chan struct{}
-	done      chan struct{}
-	closeOnce sync.Once
-	lost      atomic.Bool
-}
-
-func leaseTS(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00") }
-
-func acquireWorkspaceLifecycleLease(ctx context.Context, st store.Store, owner string) (*workspaceLifecycleLeaseGuard, error) {
-	return acquireWorkspaceLifecycleLeaseWithTiming(ctx, st, owner, workspaceLifecycleLease, workspaceLifecycleHeartbeat)
-}
-
-func acquireWorkspaceLifecycleLeaseWithTiming(ctx context.Context, st store.Store, owner string, ttl, heartbeat time.Duration) (*workspaceLifecycleLeaseGuard, error) {
-	now := time.Now().UTC()
-	token := store.NewID()
-	ok, err := st.AcquireSessionShareOwnerLease(ctx, owner, token, leaseTS(now), leaseTS(now.Add(ttl)))
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, store.ErrSessionShareOwnerBusy
-	}
-	opCtx, cancel := context.WithCancel(ctx)
-	guard := &workspaceLifecycleLeaseGuard{store: st, owner: owner, token: token, ttl: ttl,
-		ctx: opCtx, cancel: cancel, stop: make(chan struct{}), done: make(chan struct{})}
-	go guard.heartbeat(heartbeat)
-	return guard, nil
-}
-
-func (l *workspaceLifecycleLeaseGuard) heartbeat(interval time.Duration) {
-	defer close(l.done)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			err := l.checkpoint(ctx)
-			cancel()
-			if err != nil {
-				l.markLost()
-				return
-			}
-		case <-l.stop:
-			return
-		case <-l.ctx.Done():
-			return
-		}
-	}
-}
-
-func (l *workspaceLifecycleLeaseGuard) markLost() {
-	l.lost.Store(true)
-	l.cancel()
-}
-
-func (l *workspaceLifecycleLeaseGuard) checkpoint(ctx context.Context) error {
-	if l.lost.Load() {
-		return store.ErrSessionShareOwnerBusy
-	}
-	now := time.Now().UTC()
-	ok, err := l.store.RenewSessionShareOwnerLease(ctx, l.owner, l.token, leaseTS(now), leaseTS(now.Add(l.ttl)))
-	if err != nil || !ok {
-		l.markLost()
-		if err != nil {
-			return err
-		}
-		return store.ErrSessionShareOwnerBusy
-	}
-	return nil
-}
-
-func (l *workspaceLifecycleLeaseGuard) Context() context.Context { return l.ctx }
-
-func (l *workspaceLifecycleLeaseGuard) Close() {
-	l.closeOnce.Do(func() {
-		close(l.stop)
-		<-l.done
-		l.cancel()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = l.store.ReleaseSessionShareOwnerLease(ctx, l.owner, l.token)
-	})
 }
 
 func workspaceLifecycleLeaseError(err error) *apiError {
@@ -194,7 +99,7 @@ func (a workspaceAPI) whoami(w http.ResponseWriter, r *http.Request) {
 		// Deployment capability flag: whether the CP scheduler goroutine is running
 		// (AF_SCHEDULER_INTERVAL > 0). The Console hides the schedules rail section when
 		// it is off, since no schedule can ever fire on this deployment (docs/log/38).
-		"scheduler_enabled": schedulerRunning,
+		"scheduler_enabled": schedsrv.Running,
 		// Deployment capability flags for the operations that remove part of a home
 		// (internal/runtime/home_wipe.go). The Console offers a member's Recreate and
 		// Clean home, an administrator's Clean home, and the backup deletion only where
@@ -226,13 +131,13 @@ func (a workspaceAPI) workspacePayload(ctx context.Context, res *resolved, state
 		}
 	}
 	// Backend drift: the container is running older code than a fresh start would
-	// use (workspace_stale.go). The Console turns this into the WS-bar "restart required"
+	// use (internal/runtime/stale.go). The Console turns this into the WS-bar "restart required"
 	// badge and into the extra line of the update toast. Bridge tokens rotated since the
 	// container started (bridge_epoch.go) count as drift too: the running container holds dead
 	// tokens until it is restarted. Only meaningful while running —
 	// a stopped workspace picks up the new image on its next start anyway — and only
 	// emitted when true, so the payload keeps its usual shape.
-	if m["state"] == "running" && (workspaceStale(ctx, rt) || a.mgr.bridgeTokensStale(ctx, res.ws.MembershipID)) {
+	if m["state"] == "running" && (runtime.Stale(ctx, rt) || a.mgr.bridgeTokensStale(ctx, res.ws.MembershipID)) {
 		m["stale"] = true
 	}
 	// The runtime says running but the Agent has not answered for minutes and a probe
@@ -370,7 +275,7 @@ func (a workspaceAPI) memberHomeWipe(w http.ResponseWriter, r *http.Request, res
 	}
 	lock := a.mgr.startLockFor(res.ws.ID)
 	lock.Lock()
-	lease, err := acquireWorkspaceLifecycleLease(leaseCtx, a.mgr.store, res.mv.MembershipID)
+	lease, err := wslease.Acquire(leaseCtx, a.mgr.store, res.mv.MembershipID)
 	if err != nil {
 		lock.Unlock()
 		cancel()
@@ -437,8 +342,8 @@ func (a workspaceAPI) memberHomeWipe(w http.ResponseWriter, r *http.Request, res
 // memberHomeWipeStop is everything that can still refuse: the lease, the runtime's gate,
 // and the stop. In the background the workspace is marked as clearing BEFORE the stop, so
 // the Console never reads `stopped` in between and offers Start.
-func (a workspaceAPI) memberHomeWipeStop(r *http.Request, res *resolved, lease *workspaceLifecycleLeaseGuard, op string, background bool, unqueue *func()) *apiError {
-	if err := lease.checkpoint(r.Context()); err != nil {
+func (a workspaceAPI) memberHomeWipeStop(r *http.Request, res *resolved, lease *wslease.Guard, op string, background bool, unqueue *func()) *apiError {
+	if err := lease.Checkpoint(r.Context()); err != nil {
 		return workspaceLifecycleLeaseError(err)
 	}
 	if aerr := homeWipeBlockedErr(lease.Context(), res.rt); aerr != nil {
@@ -462,7 +367,7 @@ func (a workspaceAPI) memberHomeWipeStop(r *http.Request, res *resolved, lease *
 			*unqueue = runtime.QueueHomeWipe(res.rt)
 		}
 	}
-	if err := lease.checkpoint(r.Context()); err != nil {
+	if err := lease.Checkpoint(r.Context()); err != nil {
 		return workspaceLifecycleLeaseError(err)
 	}
 	return nil
@@ -475,7 +380,7 @@ func (a workspaceAPI) memberHomeWipeStop(r *http.Request, res *resolved, lease *
 // reconciler would apply it (finishMemberWipe): the failure, or the start, is written
 // through it, and an outcome still unknown is left to the reconciler. Nothing is returned
 // for the caller to record.
-func (a workspaceAPI) memberHomeWipeFinish(ctx context.Context, res *resolved, lease *workspaceLifecycleLeaseGuard, what runtime.HomeWipe, unqueue func(), record *store.HomeOperation, lock ...*sync.Mutex) *apiError {
+func (a workspaceAPI) memberHomeWipeFinish(ctx context.Context, res *resolved, lease *wslease.Guard, what runtime.HomeWipe, unqueue func(), record *store.HomeOperation, lock ...*sync.Mutex) *apiError {
 	err := a.mgr.wipeHome(lease.Context(), res.ws, res.rt, what)
 	if record != nil {
 		// The clearing mark reads as `starting`, which Start would take for a launch
@@ -485,7 +390,7 @@ func (a workspaceAPI) memberHomeWipeFinish(ctx context.Context, res *resolved, l
 		return nil
 	}
 	if err != nil {
-		if leaseErr := lease.checkpoint(ctx); leaseErr != nil {
+		if leaseErr := lease.Checkpoint(ctx); leaseErr != nil {
 			return workspaceLifecycleLeaseError(leaseErr)
 		}
 		if errors.Is(err, runtime.ErrHomeTaskInFlight) {
@@ -493,7 +398,7 @@ func (a workspaceAPI) memberHomeWipeFinish(ctx context.Context, res *resolved, l
 		}
 		return internalErr(err)
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return workspaceLifecycleLeaseError(err)
 	}
 	// The clearing mark reads as `starting`, which Start takes for a launch already under
@@ -559,13 +464,21 @@ func (a workspaceAPI) ensureWorkspaceStartedUnattended(ctx context.Context, res 
 	return a.ensureWorkspaceStartedUnattendedIf(ctx, res, nil)
 }
 
-func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, res *resolved, allowed func(context.Context) *apiError) *apiError {
+func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, res *resolved, allowed func(context.Context) *apiError, env ...string) *apiError {
 	rt, err := a.mgr.runtimeForUnattended(ctx, res)
 	if err != nil {
 		log.Printf("unattended runtime for ws %s: %v (falling back to normal start)", res.ws.ID, err)
-		return a.ensureWorkspaceStartedRTIf(ctx, res, res.rt, allowed)
+		return a.ensureWorkspaceStartedRTIf(ctx, res, res.rt, allowed, env...)
 	}
-	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, runtime.UnattendedStartEnv)
+	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, append([]string{runtime.UnattendedStartEnv}, env...)...)
+}
+
+type startDecisionKey struct{}
+
+// withStartDecision has the start ask decide immediately before Runtime.Start, and start nothing when it
+// refuses: the preparation before that can take long enough for what allowed the start to be withdrawn.
+func withStartDecision(ctx context.Context, decide func(context.Context) *apiError) context.Context {
+	return context.WithValue(ctx, startDecisionKey{}, decide)
 }
 
 // ensureWorkspaceStartedRT is the shared body, parameterized by the runtime that drives
@@ -578,7 +491,7 @@ func (a workspaceAPI) ensureWorkspaceStartedRT(ctx context.Context, res *resolve
 }
 
 func (a workspaceAPI) ensureWorkspaceStartedRTIf(ctx context.Context, res *resolved, rt runtime.Runtime, allowed func(context.Context) *apiError, extraEnv ...string) *apiError {
-	return a.withWorkspaceLifecycle(ctx, res, rt, func(ctx context.Context, lease *workspaceLifecycleLeaseGuard) *apiError {
+	return a.withWorkspaceLifecycle(ctx, res, rt, func(ctx context.Context, lease *wslease.Guard) *apiError {
 		if allowed != nil {
 			if aerr := allowed(ctx); aerr != nil {
 				return aerr
@@ -588,11 +501,11 @@ func (a workspaceAPI) ensureWorkspaceStartedRTIf(ctx context.Context, res *resol
 	})
 }
 
-func (a workspaceAPI) withWorkspaceLifecycle(ctx context.Context, res *resolved, rt runtime.Runtime, op func(context.Context, *workspaceLifecycleLeaseGuard) *apiError) *apiError {
+func (a workspaceAPI) withWorkspaceLifecycle(ctx context.Context, res *resolved, rt runtime.Runtime, op func(context.Context, *wslease.Guard) *apiError) *apiError {
 	lock := a.mgr.startLockFor(res.ws.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, a.mgr.store, res.mv.MembershipID)
+	lease, err := wslease.Acquire(ctx, a.mgr.store, res.mv.MembershipID)
 	if err != nil {
 		return workspaceLifecycleLeaseError(err)
 	}
@@ -605,8 +518,8 @@ func (a workspaceAPI) withWorkspaceLifecycle(ctx context.Context, res *resolved,
 	return op(lease.Context(), lease)
 }
 
-func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *resolved, rt runtime.Runtime, lease *workspaceLifecycleLeaseGuard, extraEnv ...string) *apiError {
-	if err := lease.checkpoint(ctx); err != nil {
+func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *resolved, rt runtime.Runtime, lease *wslease.Guard, extraEnv ...string) *apiError {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return workspaceLifecycleLeaseError(err)
 	}
 	// A reaper may have crashed after committing its stop intent but before
@@ -660,11 +573,11 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	// just copy megabytes onto the CP's disk for nobody; that container pulls the same
 	// tree over /internal/docs instead (docs_bridge.go).
 	if _, mounts := rt.(runtime.DocsMounter); mounts {
-		if err := stageWorkspaceDocs(a.mgr.rootedDataDir(res.ws)); err != nil {
+		if err := guidestage.Stage(a.mgr.rootedDataDir(res.ws)); err != nil {
 			log.Printf("stage workspace docs (ws=%s): %v", res.ws.ID, err)
 		}
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return workspaceLifecycleLeaseError(err)
 	}
 	// docs/log/81 §4: fix this container run's preview slug BEFORE the container is
@@ -711,11 +624,11 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	// Not when the runtime is up or coming up already: Start is then a no-op and the container
 	// keeps the incarnation it was started with, which a new record would stop matching.
 	var incarnation string
-	if !a.mgr.sshRelayServed() {
+	if !a.mgr.ssh().Served() {
 		// nothing is asked of the runtime for SSH where SSH is not served
 	} else if st := rt.State(ctx); st != "running" && st != "starting" {
 		var env string
-		if env, incarnation = a.mgr.openSSHIncarnation(ctx, res.ws); env != "" {
+		if env, incarnation = a.mgr.ssh().OpenIncarnation(ctx, res.ws); env != "" {
 			extraEnv = append(append([]string(nil), extraEnv...), env)
 		}
 	}
@@ -737,18 +650,26 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	if err := a.mgr.store.ClearWorkspaceAutoStop(ctx, res.ws.ID); err != nil {
 		log.Printf("clear auto-stop (ws=%s): %v", res.ws.ID, err)
 	}
+	// The caller's last word on this start (withStartDecision), as late as it can be asked.
+	if decide, ok := ctx.Value(startDecisionKey{}).(func(context.Context) *apiError); ok {
+		if aerr := decide(ctx); aerr != nil {
+			a.mgr.ssh().CloseIncarnationIf(ctx, res.ws, incarnation)
+			a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
+			return aerr
+		}
+	}
 	if err := rt.Start(ctx); err != nil {
-		a.mgr.closeSSHIncarnationIf(ctx, res.ws, incarnation) // no container came of this incarnation
+		a.mgr.ssh().CloseIncarnationIf(ctx, res.ws, incarnation) // no container came of this incarnation
 		a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
 		if errors.Is(err, runtime.ErrHomeTaskInFlight) {
 			return &apiError{http.StatusConflict, errCodeHomeOperationInProgress, err.Error()}
 		}
 		return internalErr(err)
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		// Before the start is aborted: the context here may be cancelled already, which the close
 		// does not depend on.
-		a.mgr.closeSSHIncarnationIf(ctx, res.ws, incarnation)
+		a.mgr.ssh().CloseIncarnationIf(ctx, res.ws, incarnation)
 		if f, ok := rt.(runtime.StartFencer); ok {
 			abortCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = f.AbortUncommittedStart(abortCtx)
@@ -763,7 +684,7 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	// The MCP call counters are on home too, on every runtime.
 	go a.mgr.pullMCPCallsAfterStart(res.ws, rt)
 	if incarnation != "" {
-		go a.mgr.recordSSHHostKeyAfterStart(res.ws, rt, incarnation)
+		go a.mgr.ssh().RecordHostKeyAfterStart(res.ws, rt, incarnation)
 	}
 	if launchID != "" {
 		// The previous launches' minutes are still on home: fetch them once this container's
@@ -806,7 +727,7 @@ func (a workspaceAPI) stop(w http.ResponseWriter, r *http.Request, res *resolved
 	lock := a.mgr.startLockFor(res.ws.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(r.Context(), a.mgr.store, res.mv.MembershipID)
+	lease, err := wslease.Acquire(r.Context(), a.mgr.store, res.mv.MembershipID)
 	if err != nil {
 		writeAPIErr(w, workspaceLifecycleLeaseError(err))
 		return
@@ -818,7 +739,7 @@ func (a workspaceAPI) stop(w http.ResponseWriter, r *http.Request, res *resolved
 		return
 	}
 	defer releaseFence()
-	if err := lease.checkpoint(r.Context()); err != nil {
+	if err := lease.Checkpoint(r.Context()); err != nil {
 		writeAPIErr(w, workspaceLifecycleLeaseError(err))
 		return
 	}
@@ -826,7 +747,7 @@ func (a workspaceAPI) stop(w http.ResponseWriter, r *http.Request, res *resolved
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := lease.checkpoint(r.Context()); err != nil {
+	if err := lease.Checkpoint(r.Context()); err != nil {
 		writeAPIErr(w, workspaceLifecycleLeaseError(err))
 		return
 	}
@@ -1221,13 +1142,22 @@ func checkCreateRoute(kind string, p routeSelectionPeek) *apiError {
 // sessionLimit is the member's concurrent-session cap: the member's own, else the tenant's
 // max sessions, 0 for none. A queue fire reads it too (internal/memosrv/delivery_routes.go).
 func (m *manager) sessionLimit(ctx context.Context, res *resolved) int {
-	if ul, ok, _ := m.store.GetUserLimit(ctx, res.mv.MembershipID); ok && ul.MaxSessions > 0 {
-		return ul.MaxSessions
+	n, _ := m.memberSessionLimit(ctx, res.mv.MembershipID, res.ws.TenantID)
+	return n
+}
+
+// memberSessionLimit is sessionLimit with the store's failure: the Agent's pull must not read one
+// as "no limit". The number still holds what could be read.
+func (m *manager) memberSessionLimit(ctx context.Context, membershipID, tenantID string) (int, error) {
+	ul, ok, userErr := m.store.GetUserLimit(ctx, membershipID)
+	if ok && ul.MaxSessions > 0 {
+		return ul.MaxSessions, nil
 	}
-	if t, err := m.store.GetTenant(ctx, res.ws.TenantID); err == nil {
-		return parseLimits(t.Limits).MaxSessions
+	t, err := m.store.GetTenant(ctx, tenantID)
+	if err != nil {
+		return 0, err
 	}
-	return 0
+	return parseLimits(t.Limits).MaxSessions, userErr
 }
 
 func (a workspaceAPI) sessionQuotaExceeded(ctx context.Context, res *resolved, createKind string) *apiError {

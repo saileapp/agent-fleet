@@ -43,6 +43,7 @@ The Required parameters column lists the arguments each call must include. The t
 | Tool | Description | Session | Assistant | Outside | Required parameters |
 |---|---|---|---|---|---|
 | `list_my_sessions` | List workspace sessions with their kind, state and working directory. | — | ✓ AF read | ✓ `read` | — |
+| `list_archived_sessions` | List archived sessions newest first (`limit` defaults to 20, maximum 50). Filter by name, display title, repository or branch with `query`. Pass `nextCursor` as `cursor` until it is absent. Use the returned `name` to restore a session. | — | — | ✓ `read` | — |
 | `get_session_status` | Return the session state (working, idle, awaiting an answer or awaiting plan approval) and any pending question. | ✓ | ✓ AF read | ✓ `read` | Session: —; Assistant, Outside: `name` |
 | `get_session_output` | Read recent output. In a session or assistant chat, resume from the previous read. On outside connections, pass the returned cursor as `since` to resume, or omit it for the latest output. Sessions can read only their own children. | ✓ "Starting sessions from sessions" | ✓ AF read | ✓ `read` | `name` |
 | `get_session_usage` | Show each session's context use and cumulative token use. | ✓ | ✓ AF read | ✓ `read` | — |
@@ -56,6 +57,7 @@ The Required parameters column lists the arguments each call must include. The t
 | `create_session` | Start a session and provide its initial task. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `write` | — |
 | `list_child_sessions` | List child sessions started by the current session, their states, and the remaining slots. | ✓ "Starting sessions from sessions" | — | — | — |
 | `rename_child_session` | Change the title of a child session started by the current session. | ✓ "Starting sessions from sessions" | — | — | `name`, `title` |
+| `archive_child_session` | Archive a finished child session that the current session started, which frees its slot. | ✓ "Starting sessions from sessions" | — | — | `name` |
 | `list_repos` | List Git checkouts (clones and worktrees) under `~/repos`. | ✓ "Starting sessions from sessions" | ✓ AF read | ✓ `read` | — |
 | `list_models` | List the models currently available to each agent type. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `read` | `kind` |
 | `send_to_session` | Send a prompt for a session to execute. If the session is stopped, resume it first. | — | ✓ AF write | ✓ `write` | `name`, `prompt` |
@@ -106,6 +108,7 @@ The Required parameters column lists the arguments each call must include. The t
 | `list_cleanup_candidates` | Inspect sessions and worktrees and list eligible cleanup items. | — | ✓ AF read | ✓ `read` | — |
 | `list_cleanup_archives` | List archives retained during cleanup. | — | ✓ AF read | ✓ `read` | — |
 | `archive_session` | Archive a finished session to remove it from the session list. The session remains restorable. | — | ✓ AF write | ✓ `write` | `name` |
+| `restore_session` | Return an archived session to the session list without starting it. Use `resume_session` to continue working. | — | — | ✓ `write` | `name` |
 | `delete_worktree` | Delete an unused worktree. Uncommitted or unpushed changes block deletion. | — | ✓ AF write | ✓ `write` | `name` |
 | `delete_session` | Save a restorable archive, then delete the session to reclaim disk space. | — | ✓ AF write | ✓ `write` | `name` |
 | `delete_branch` | Delete a merged local branch. | — | ✓ AF write | ✓ `write` | `repo`, `branch` |
@@ -117,13 +120,13 @@ The Required parameters column lists the arguments each call must include. The t
 | Tool | Description | Session | Assistant | Outside | Required parameters |
 |---|---|---|---|---|---|
 | `memory_index` | List memories shared by all agent types, omitting their bodies. | ✓ "Agent memory" | — | ✓ `read`, memory | — |
-| `memory_search` | Search shared memories by full text. | ✓ "Agent memory" | — | ✓ `read`, memory | `query` |
-| `memory_read` | Read one memory with its body. | ✓ "Agent memory" | — | ✓ `read`, memory | `name` |
+| `memory_search` | Search shared memories by full text. In a session of a project, this also covers the repositories the project lists, except those whose clone is missing, replaced or not confirmed. | ✓ "Agent memory" | — | ✓ `read`, memory | `query` |
+| `memory_read` | Read one memory with its body. In a session of a project, `repository` picks another repository by the ID a search shows. | ✓ "Agent memory" | — | ✓ `read`, memory | `name` |
 | `memory_save` | Create or update a shared memory and publish it immediately. Content containing secrets is rejected. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `description`, `body`; Outside: `name`, `description`, `type`, `body`, `scope` |
 | `memory_patch` | Update part of a memory without resending the full body. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `revision`; Outside: `name`, `revision`, `scope` |
 | `memory_feedback` | Report a relied-on memory as incorrect or outdated. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `revision`, `verdict`; Outside: `name`, `revision`, `verdict`, `scope` |
 | `memory_forget` | Remove a memory from the published set and retain its history. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `revision`; Outside: `name`, `revision`, `scope` |
-| `memory_projects` | List memory projects with their ID, repository and memory count. | — | — | ✓ `read`, memory | — |
+| `memory_projects` | List the memory scopes with their ID and memory count: each repository with a working copy under ~/repos or already holding memory, with its address when it has one, and the scope all spaces share once it holds memory. | — | — | ✓ `read`, memory | — |
 
 ## Memory snapshots
 

@@ -292,6 +292,26 @@ type Session struct {
 	// started the session, set only under origin=queue. The Auto-run view groups a run whose
 	// delivery has left its history window under that category by it.
 	QueueCategoryID string `json:"queueCategoryId,omitempty"`
+	// ProjectID mirrors Meta.ProjectID. ProjectPrompt is the session's first prompt while it has not
+	// arrived as far as the Agent knows (ADR 0158 decision 6). The Control Plane's sessionWire has
+	// to carry them too.
+	ProjectID     string         `json:"projectId,omitempty"`
+	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
+	// Coordinator: this session is the current coordinator of its project.
+	Coordinator bool `json:"coordinator,omitempty"`
+	// RepositorySession: the coordinator started it into its project, and it still belongs to it. The
+	// Console tells it from a worker by this.
+	RepositorySession bool `json:"repositorySession,omitempty"`
+	// WorkerOf names the repository session a project's worker runs under.
+	WorkerOf string `json:"workerOf,omitempty"`
+	// MayMerge: a repository session whose project lets it merge now. list_child_sessions answers it.
+	MayMerge bool `json:"mayMerge,omitempty"`
+	// HeldByPause has the projects whose last pause, now over, still holds back messages or watches
+	// of this session, until the member takes them up (ADR 0158 decision 15). Only a list sets it.
+	HeldByPause []string `json:"heldByPause,omitempty"`
+	// UnderProject: the session, or one above it, belongs to a project, so that no scheduled run
+	// starts another session in its place. Only the archived list sets it.
+	UnderProject bool `json:"underProject,omitempty"`
 	// Studio / InitialPromptState mirror Meta's (ADR 0100 decision 2): which image studio this
 	// session is bound to, and how far its initial prompt got. The studio pane reads both off
 	// the list; the Control Plane's sessionWire has to carry them too or they vanish there.
@@ -504,6 +524,10 @@ type Session struct {
 	// expiry counts its seven days from it, so without it nothing outside the Agent can check
 	// that rule. Omitted when the meta carries no stamp.
 	ArchivedAt string `json:"archivedAt,omitempty"`
+	// ArchivedBy mirrors Meta.ArchivedBy, sent on the shelf rows only.
+	ArchivedBy string `json:"archivedBy,omitempty"`
+	// ChildStarts mirrors Meta.ChildStarts, for list_child_sessions.
+	ChildStarts int `json:"childStarts,omitempty"`
 	// KeepAwakeUntil mirrors Meta.KeepAwakeUntil: while it is in the future the
 	// idle-stop reaper leaves this session AND its workspace alone (docs/log/75). Carried
 	// on stopped rows too — a pin that is set has to be visible before it expires, or it
@@ -786,9 +810,32 @@ func (p *Place) Clone() *Place {
 	return &c
 }
 
+// ProjectPrompt names a stored first prompt that can be sent (POST /projects/deliver).
+type ProjectPrompt struct {
+	ID string `json:"id"`
+	// Waiting: it was never sent, because its attachments were to follow. Otherwise
+	// InitialPromptState says how the last delivery ended.
+	Waiting bool `json:"waiting,omitempty"`
+	// Replaces is set for a prompt that makes its session the project's coordinator: the one the
+	// member agreed to replace, "" for none. With another one there now, a delivery is refused until
+	// the member names that one.
+	Replaces *string `json:"replaces,omitempty"`
+	// MayHaveArrived: an earlier delivery ended with no known outcome, also when the last one
+	// certainly sent nothing.
+	MayHaveArrived bool `json:"mayHaveArrived,omitempty"`
+}
+
+// SpawnStartsPerMember is how many sessions a session may start between two messages of its
+// member: archiving frees a slot without a person, so this is what bounds the total (ADR 0073).
+const SpawnStartsPerMember = 30
+
 type Meta struct {
-	Name string `json:"name"`
-	Dir  string `json:"dir"`
+	// FromMCP: the session was told something an MCP server answered (a first prompt from the
+	// Assistant's draft, or a conversation copied from one). No extract of it goes to a model. Set
+	// before the session is published and before any input reaches it.
+	FromMCP bool   `json:"fromMcp,omitempty"`
+	Name    string `json:"name"`
+	Dir     string `json:"dir"`
 	// Subdir narrows the agent's CWD to a folder BENEATH Dir (slash-relative, e.g.
 	// "console/src"), chosen at launch. Dir stays the working copy root so everything
 	// that reasons about the copy — worktree pruning, the checkout guard, cleanup
@@ -891,6 +938,15 @@ type Meta struct {
 	// a row archived before the field existed. The af-work prune stamps such a row the first
 	// time it sees it, and removes ~/.af-work/<name> once the stamp is a week old.
 	ArchivedAt string `json:"archivedAt,omitempty"`
+	// ArchivedBy names the parent session that archived this one, "" when the member did (or the
+	// idle expiry). ArchiveKept says the member restored it from such an archive.
+	ArchivedBy  string `json:"archivedBy,omitempty"`
+	ArchiveKept bool   `json:"archiveKept,omitempty"`
+	// FinishedStopAt is the StoppedAt of a stop that found the session idle with its last turn
+	// ended: the evidence a stop leaves, since it removes the status record (ADR 0073, #7101).
+	FinishedStopAt string `json:"finishedStopAt,omitempty"`
+	// ChildStarts counts the sessions this one started since its member last wrote to it.
+	ChildStarts int `json:"childStarts,omitempty"`
 	// ShelfRevision identifies one stay on the shelf across an incomplete space restore.
 	ShelfRevision string `json:"shelfRevision,omitempty"`
 	// Locked pins the session against deletion: /stop (forgetting the meta), DELETE
@@ -924,6 +980,13 @@ type Meta struct {
 	// (stopArmMaxAge) instead of folding a session away hours later, in the middle of
 	// unrelated work.
 	StopAfterTurnAt string `json:"stopAfterTurnAt,omitempty"`
+	// StopArmID names this arm (StopArmKey). Every write that sets an arm gives it a new one.
+	StopArmID string `json:"stopArmId,omitempty"`
+	// StopRunArmAt is the StopAfterTurnAt value that a scheduled run's stop wrote, and StopRunAt
+	// (RFC3339Nano) when that run began. The arm is the run's exactly while the first equals
+	// StopAfterTurnAt, and is live only while RunStopStands says so.
+	StopRunArmAt string `json:"stopRunArmAt,omitempty"`
+	StopRunAt    string `json:"stopRunAt,omitempty"`
 	// BackgroundNudge is the last background-done nudge (sessionx/background_wake.go, #4581).
 	// On the meta rather than in memory so an Agent restart cannot nudge the same finished
 	// turn twice, and so the hourly cap that stops a nudge loop survives one.
@@ -1007,6 +1070,22 @@ type Meta struct {
 	// create's queue_delivery.queue), set only under origin=queue and "" otherwise or for a
 	// session created before the field. Never inherited by fork or recreate.
 	QueueCategoryID string `json:"queueCategoryId,omitempty"`
+	// ProjectID is the project this session belongs to (ADR 0158), "" for none. Written when the
+	// member starts it from the project, never derived from the repository. Deleting the project
+	// leaves the id here: ids are not used again, so one that names no project means none.
+	ProjectID string `json:"projectId,omitempty"`
+	// UnderProjects are the other projects this session is paused with: those of the sessions above
+	// it when it was made. It is kept for when they cannot be asked any more: a deleted parent, or a
+	// move, whose target has no parent.
+	UnderProjects []string `json:"underProjects,omitempty"`
+	// CoordinatorKey is set on a session started as its project's coordinator, and dropped when it is
+	// archived. It is the coordinator only while the project's reference holds the same key (sessionx
+	// session_coordinator.go). Never inherited by fork, recreate or move.
+	CoordinatorKey string `json:"coordinatorKey,omitempty"`
+	// RepositorySessionOf is the project this session may start workers in although a session
+	// started it (ADR 0073 decision 5, #7626). Written only at a create by that project's
+	// coordinator; recreate carries it, fork and move do not.
+	RepositorySessionOf string `json:"repositorySessionOf,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
 	// studio's own `session`, and the two cannot be written atomically, so every studio tool

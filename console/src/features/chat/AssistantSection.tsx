@@ -7,11 +7,14 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { MouseEvent as RMouseEvent } from "react";
 import { Section } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { WorkSpinner } from "../../ui/WorkSpinner.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { useRetryLoad } from "../../lib/retryLoad.ts";
-import { getTenant, isTransientErr, type ApiError } from "../../core/api/client.ts";
+import { isTransientErr, type ApiError } from "../../core/api/client.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
@@ -20,8 +23,10 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { activeChatId, chatPanes, ordClass, paneCount } from "../../layout/badges.ts";
 import { convsOf, useChatStore } from "./store.ts";
 import { openChat, openAssistantDraft, convTarget, draftTarget } from "./open.ts";
+import { AssistantRow } from "../assistant/AssistantRow.tsx";
 import { AssistantModal } from "./AssistantModal.tsx";
 import { ConversationMenu, refreshConversations } from "./ConversationMenu.tsx";
+import { askUntilLeft, UntilLeft } from "./useLeft.ts";
 import { assistantName, assistantDesc, assistantSaveError } from "./assistantI18n.ts";
 import { useActiveWorkingSet, convInSet } from "../../lib/workingSetsStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -43,6 +48,7 @@ export const AssistantSection = memo(function AssistantSection() {
   const chatBusy = useChatStore((s) => s.busy);
   const running = useWorkspaceStore((s) => s.state) === "running";
   const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
   const multiPane = paneCount(layout) > 1;
   // Which chats are on screen, and which one the focused pane is showing. Ordinal badges
   // stay a split-only affordance, but the open/current marks apply with a single pane too
@@ -67,15 +73,15 @@ export const AssistantSection = memo(function AssistantSection() {
   // Right-click / ⋯ menu for a conversation row. The menu itself is the shared
   // ConversationMenu (also opened from a chat tab); `open` is cleared on close rather than
   // dropping the state so the rename dialog it owns stays mounted.
-  const [convMenu, setConvMenu] = useState<{ x: number; y: number; c: ConversationMeta; anchor?: DOMRect; open: boolean } | null>(null);
+  const [convMenu, setConvMenu] = useState<{ x: number; y: number; c: ConversationMeta; row: HTMLElement | null; anchor?: DOMRect; open: boolean } | null>(null);
 
   const refresh = useCallback(() => {
-    // An answer asked under the previous tenant must not repopulate what the switch emptied.
-    const started = getTenant();
+    // An answer asked under the previous user or tenant must not repopulate what the change emptied.
+    const started = getFoldScopeRev();
     refreshConversations();
     assistantList()
       .then((r) => {
-        if (getTenant() === started) setAssistants(r.assistants || []);
+        if (getFoldScopeRev() === started) setAssistants(r.assistants || []);
       })
       .catch(() => {});
   }, []);
@@ -87,8 +93,10 @@ export const AssistantSection = memo(function AssistantSection() {
   // empty result is final. The chatListTick dep re-fetches when a draft becomes a real thread.
   useRetryLoad(
     async (signal) => {
+      const started = getFoldScopeRev();
       const [c, a] = await Promise.all([chatList().catch(() => null), assistantList().catch(() => null)]);
-      if (signal.aborted) return true;
+      // The scope changes before the effect that aborts this load has run.
+      if (signal.aborted || getFoldScopeRev() !== started) return true;
       const stalled = (r: unknown) => r === null || isTransientErr(r); // a throw (network drop) is transient too
       if (running && (stalled(c) || stalled(a))) return false; // agent still booting — retry
       // An answer that is not a good list (an error body, an empty 200) is not "no conversations".
@@ -101,14 +109,15 @@ export const AssistantSection = memo(function AssistantSection() {
       return true;
     },
     // tenant: the chat list and the assistants are the workspace's, and a switch between two
-    // running workspaces bumps neither of the other deps.
-    [chatListTick, running, tenant],
+    // running workspaces bumps neither of the first two. identityRev: the same for another user.
+    [chatListTick, running, tenant, identityRev],
   );
-  // The assistants are local state: drop the previous tenant's until the load above answers.
-  // (The conversation list is the store's, which App resets.)
-  useEffect(() => setAssistants([]), [tenant]);
+  // The assistants are local state: drop the previous owner's until the load above answers.
+  // (The conversation list is the store's, which empties itself.)
+  useEffect(() => setAssistants([]), [tenant, identityRev]);
 
   useDismiss([pickerRef, pickerMenuRef], pickerOpen, () => setPickerOpen(false));
+  useCloseOnAnchorScroll(pickerRef, pickerOpen, () => setPickerOpen(false));
   // Anchor the popover below the new-chat button, viewport-clamped.
   useLayoutEffect(() => {
     const el = pickerMenuRef.current;
@@ -128,6 +137,11 @@ export const AssistantSection = memo(function AssistantSection() {
   };
   useDismiss(menuRef, !!menu, () => setMenu(null));
   useMenuRoving(menuRef, !!menu);
+  // Opened from a picker row, which is gone by then: the menu belongs to the new-chat button.
+  useCloseOnAnchorScroll(pickerRef, !!menu, () => setMenu(null));
+  const convRowRef = useRef<HTMLElement | null>(null);
+  convRowRef.current = convMenu?.row ?? null;
+  useCloseOnAnchorScroll(convRowRef, !!convMenu?.open, () => setConvMenu((m) => (m ? { ...m, open: false } : m)));
   // Clamped every render (no deps): the JSX re-applies the raw cursor coords as
   // inline style on re-renders, which would undo a one-shot clamp near the
   // viewport edge.
@@ -142,7 +156,7 @@ export const AssistantSection = memo(function AssistantSection() {
   const openConvMenu = (e: RMouseEvent, c: ConversationMeta) => {
     e.preventDefault();
     e.stopPropagation();
-    setConvMenu({ x: e.clientX, y: e.clientY, c, open: true });
+    setConvMenu({ x: e.clientX, y: e.clientY, c, row: e.currentTarget.closest("li"), open: true });
   };
   // ⋯ kebab: anchor the menu under the button (right-aligned) rather than at a
   // cursor point, so touch users get a two-step delete instead of a mis-tappable
@@ -151,7 +165,7 @@ export const AssistantSection = memo(function AssistantSection() {
     e.preventDefault();
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
-    setConvMenu({ x: r.left, y: r.bottom + 2, c, anchor: r, open: true });
+    setConvMenu({ x: r.left, y: r.bottom + 2, c, row: e.currentTarget.closest("li"), anchor: r, open: true });
   };
 
   // Only started threads are listed — a draft is never persisted (docs/log/19).
@@ -185,7 +199,7 @@ export const AssistantSection = memo(function AssistantSection() {
   };
 
   const deleteAssistant = async (a: Assistant) => {
-    const ok = await askConfirm({
+    const ok = await askUntilLeft(askConfirm, {
       title: tr("asst.delete_assistant"),
       body: tr("asst.delete_confirm", { name: a.name }),
       confirmLabel: tr("asst.delete"),
@@ -293,6 +307,7 @@ export const AssistantSection = memo(function AssistantSection() {
   return (
     <>
       <Section id="assistant" icon="comment-discussion" title={tr("asst.section_title")} count={startedConvs.length} actions={actions}>
+        <AssistantRow />
         {startedConvs.length === 0 ? (
           <div className="section-empty">{tr("asst.empty")}</div>
         ) : (
@@ -327,7 +342,7 @@ export const AssistantSection = memo(function AssistantSection() {
                     {c.locked && <Icon name="lock" className="sess-lock" title={tr("asst.locked_hint")} />}
                     {chatBusy[c.id] ? (
                       <span className="session-state session-state--working mini" title={tr("asst.in_progress")}>
-                        <Icon name="loading" spin />
+                        <WorkSpinner seed={c.id} />
                       </span>
                     ) : (
                       <span className="session-state session-state--on mini" title={tr("asst.waiting")}>
@@ -363,60 +378,72 @@ export const AssistantSection = memo(function AssistantSection() {
             })}
           </ul>
         )}
-        {menu &&
-          createPortal(
-            <ul className="ui-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }} role="menu" onMouseDown={(e) => e.stopPropagation()}>
-              <li>
-                <button type="button" className="ui-menu-item" onClick={() => runMenu(() => startChat(menu.a))}>
-                  <Icon name="comment" /> {tr("asst.new_chat")}
-                </button>
-              </li>
-              <li>
-                <button type="button" className="ui-menu-item" onClick={() => runMenu(() => openTargetInNew(draftTarget(menu.a.id), true))}>
-                  <Icon name="split-horizontal" /> {tr("asst.open_new_pane")}
-                </button>
-              </li>
-              {!menu.a.builtin && (
-                <>
-                  <li className="ui-menu-sep" aria-hidden="true" />
-                  <li>
-                    <button type="button" className="ui-menu-item" onClick={() => runMenu(() => setEditing(menu.a))}>
-                      <Icon name="edit" /> {tr("asst.edit")}
-                    </button>
-                  </li>
-                  <li>
-                    <button type="button" className="ui-menu-item danger" onClick={() => runMenu(() => void deleteAssistant(menu.a))}>
-                      <Icon name="trash" /> {tr("asst.delete")}
-                    </button>
-                  </li>
-                </>
-              )}
-            </ul>,
-            document.body,
-          )}
+        {menu && (
+          <UntilLeft onLeft={() => setMenu(null)}>
+            {createPortal(
+              <ul className="ui-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }} role="menu" onMouseDown={(e) => e.stopPropagation()}>
+                <li>
+                  <button type="button" className="ui-menu-item" onClick={() => runMenu(() => startChat(menu.a))}>
+                    <Icon name="comment" /> {tr("asst.new_chat")}
+                  </button>
+                </li>
+                <li>
+                  <button type="button" className="ui-menu-item" onClick={() => runMenu(() => openTargetInNew(draftTarget(menu.a.id), true))}>
+                    <Icon name="split-horizontal" /> {tr("asst.open_new_pane")}
+                  </button>
+                </li>
+                {!menu.a.builtin && (
+                  <>
+                    <li className="ui-menu-sep" aria-hidden="true" />
+                    <li>
+                      <button type="button" className="ui-menu-item" onClick={() => runMenu(() => setEditing(menu.a))}>
+                        <Icon name="edit" /> {tr("asst.edit")}
+                      </button>
+                    </li>
+                    <li>
+                      <button type="button" className="ui-menu-item danger" onClick={() => runMenu(() => void deleteAssistant(menu.a))}>
+                        <Icon name="trash" /> {tr("asst.delete")}
+                      </button>
+                    </li>
+                  </>
+                )}
+              </ul>,
+              document.body,
+            )}
+          </UntilLeft>
+        )}
       </Section>
 
       {(creating || editing) && (
-        <AssistantModal
-          initial={editing}
-          onClose={() => {
+        <UntilLeft
+          onLeft={() => {
             setCreating(false);
             setEditing(null);
           }}
-          onSave={saveAssistant}
-        />
+        >
+          <AssistantModal
+            initial={editing}
+            onClose={() => {
+              setCreating(false);
+              setEditing(null);
+            }}
+            onSave={saveAssistant}
+          />
+        </UntilLeft>
       )}
       {convMenu && (
-        <ConversationMenu
-          c={convMenu.c}
-          open={convMenu.open}
-          place={(el) => {
-            const bounds = el.closest<HTMLElement>(".app-rail");
-            if (convMenu.anchor) placeFixed(el, convMenu.anchor.right - el.offsetWidth, convMenu.anchor.bottom + 2, bounds);
-            else placeFixed(el, convMenu.x, convMenu.y, bounds);
-          }}
-          onClose={() => setConvMenu((m) => (m ? { ...m, open: false } : m))}
-        />
+        <UntilLeft onLeft={() => setConvMenu(null)}>
+          <ConversationMenu
+            c={convMenu.c}
+            open={convMenu.open}
+            place={(el) => {
+              const bounds = el.closest<HTMLElement>(".app-rail");
+              if (convMenu.anchor) placeFixed(el, convMenu.anchor.right - el.offsetWidth, convMenu.anchor.bottom + 2, bounds);
+              else placeFixed(el, convMenu.x, convMenu.y, bounds);
+            }}
+            onClose={() => setConvMenu((m) => (m ? { ...m, open: false } : m))}
+          />
+        </UntilLeft>
       )}
     </>
   );

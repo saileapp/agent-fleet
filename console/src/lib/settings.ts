@@ -1,6 +1,6 @@
 // Display settings (theme / fonts / file-viewer options / icon set). Persisted in
 // localStorage for instant load + offline, AND mirrored to the server per-user
-// (GET/PUT /api/env/ui-prefs) so they follow the user across browsers/devices.
+// (/api/env/ui-prefs) so they follow the user across browsers/devices.
 // Shared across React (useSettings) and non-React code (term.js via getSettings +
 // subscribe). Terminal and viewer fonts are independent — they default to different
 // families so they're visibly distinct out of the box.
@@ -13,12 +13,13 @@
 //   appearance.ts     what settings do to the page (theme, fonts, locale)
 //   store.ts          the in-memory state and its localStorage copy
 //   sync.ts           the ui-prefs server sync and owner switching
+//   edits.ts          what a save sends, and how two tabs' changes come together
 // Import from here, not from those files.
 import { useSyncExternalStore } from "react";
 import { pinSyncedFallbacks } from "../features/notifications/prefs.ts";
 import { applyTheme } from "./settings/appearance.ts";
 import { sameValue, type Settings } from "./settings/prefs.ts";
-import { APPEARANCE_SHUFFLE_MODES, REGION_THEMES, SURFACE_COLORS, TEXT_CONTRASTS, THEMES } from "./settings/options.ts";
+import { APPEARANCE_SHUFFLE_MODES, REGION_THEMES, SURFACE_COLORS, SWIPE_SWITCH_MODES, TEXT_CONTRASTS, THEMES } from "./settings/options.ts";
 import {
   KEY as SETTINGS_KEY,
   applyToPage,
@@ -32,7 +33,6 @@ import {
 import {
   currentPrefsOwner,
   markUnsaved,
-  recordOwnerAfterLocalWrite,
   scheduleServerSave,
   setNotifyFallbackPinner,
 } from "./settings/sync.ts";
@@ -57,6 +57,7 @@ export {
   MIRROR_SEND_MODES,
   OUTPUT_LANGUAGES,
   PANE_LAYOUTS,
+  SWIPE_SWITCH_MODES,
   READER_FONTS,
   REGION_FORMATS,
   REGION_THEMES,
@@ -135,11 +136,13 @@ export {
   hydrateUIPrefs,
   isEmptyPref,
   prefsSyncState,
+  readForKnownOwner,
   refreshUIPrefs,
   resyncAccumulatedForIdentitySwitch,
   retryPrefsSync,
   serverPrefsFit,
   setPrefsOwnerSource,
+  subscribePrefsConflict,
   subscribePrefsSync,
   uiPrefsLoaded,
   useUIPrefsLoading,
@@ -223,12 +226,12 @@ export function appearanceScope(): string | null {
 // load, so without this a change made in one tab stays invisible in the others until they reload,
 // and the next write from a stale tab puts its old values back.
 //
-// Only the appearance keys (and textContrast, which applies instantly and harmlessly) cross
+// Only the appearance keys (and textContrast and swipeSwitch, which apply instantly and harmlessly) cross
 // between tabs; otherwise a stale tab's next write would put the old contrast back. paneLayout is device-local too but switching it
 // re-lays the main area (with an unsaved-edits confirm), which a tab must not do behind the member's
 // back; synced keys already converge through the server copy.
-// textContrast is deliberately not in APPEARANCE_KEYS: it follows the screen, not the tenant.
-const CROSS_TAB_KEYS = [...APPEARANCE_KEYS, "appearancePerTenant", "appearanceShuffle", "textContrast"] as const;
+// textContrast and swipeSwitch are deliberately not in APPEARANCE_KEYS: they follow the device, not the tenant.
+const CROSS_TAB_KEYS = [...APPEARANCE_KEYS, "appearancePerTenant", "appearanceShuffle", "textContrast", "swipeSwitch"] as const;
 
 // The values each cross-tab key may take in this build. Another tab may run another Console
 // version; a value this one does not know is left out rather than stored and saved again.
@@ -237,6 +240,7 @@ const REGION_THEME_IDS = REGION_THEMES.map((t) => t.id);
 const CROSS_TAB_ALLOWED: Record<(typeof CROSS_TAB_KEYS)[number], readonly unknown[]> = {
   theme: THEMES.map((t) => t.id),
   textContrast: TEXT_CONTRASTS.map((c) => c.id),
+  swipeSwitch: SWIPE_SWITCH_MODES.map((m) => m.id),
   mirrorTheme: REGION_THEME_IDS,
   sharedTheme: REGION_THEME_IDS,
   assistantTheme: REGION_THEME_IDS,
@@ -403,16 +407,16 @@ export function setSettings(patch: Partial<Settings>): void {
   } else {
     syncAppearanceOwner(owner);
   }
-  const state = { ...getSettings(), ...patch };
+  const was = getSettings();
+  const state = { ...was, ...patch };
   setState(state);
   if (state.appearancePerTenant && owner && (
     "appearancePerTenant" in patch || APPEARANCE_KEYS.some((k) => k in patch)
   )) {
     writeAppearanceSnapshot(owner);
   }
-  markUnsaved(Object.keys(patch) as (keyof Settings)[]);
+  markUnsaved(Object.keys(patch) as (keyof Settings)[], was);
   persist();
-  recordOwnerAfterLocalWrite();
   applyToPage(getSettings());
   scheduleServerSave();
   notify();

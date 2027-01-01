@@ -1,12 +1,11 @@
-// llama.cpp's card on the Agents page (ADR 0138 D16): the on/off switch and the behaviour
-// disclosure, whose default-model row reads lcpp's live catalog.
+// The behaviour settings of llama.cpp, whose default-model row reads lcpp's live catalog.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const apiJSON = vi.fn();
 const raw = vi.fn();
-// The Behavior disclosure's launch-defaults row (AgentCardParts.tsx's LaunchDefaults) is the
+// The launch-defaults row (AgentCardParts.tsx's LaunchDefaults) is the
 // only thing here that calls the plain GET `api` — for lcpp's live model catalog. Overridden
 // completely (nothing else in this component touches it) so opening that section never makes a
 // real network call.
@@ -49,36 +48,45 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// The Behavior disclosure's "Default model" row (docs/log/109): lcpp has no CLI-picked own
-// default, so a stored default of "" is not a valid choice the way it is for codex/opencode —
-// this row uses Choice/Select directly rather than ModelPicker, so it needs its own
-// useAutoConcreteModel call (AgentCardParts.tsx), separate from the launch dialogs'.
-describe("LcppBehavior — Behavior disclosure's default-model row auto-picks (docs/log/109)", () => {
-  it("auto-picks the sole catalog entry as the stored default once it resolves", async () => {
-    lcppModels = [{ id: "m1", label: "m1" }];
+// lcpp's CLI has no default model of its own, so "" is not one of the catalogue's entries. The row
+// must say that nothing is chosen, and must not choose by being shown: a link opens this page, and
+// opening a link writes nothing (ADR 0160 decision 6).
+describe("LcppBehavior — default-model row with nothing chosen", () => {
+  const openRow = async () => {
     const { getSettings, setSettings } = await import("../../../lib/settings.ts");
     setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, lcpp: { model: "", effort: "", startMode: "normal", skipPermissions: true } } });
-
     await mount(undefined);
-    const disclosure = [...(host?.querySelectorAll("button") ?? [])].find((b) => /behavior/i.test(b.textContent || ""));
-    expect(disclosure).toBeTruthy();
-    await act(async () => {
-      disclosure!.click();
-    });
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
+    return { row: host!.querySelector<HTMLElement>('[data-settings-item="agents.lcpp.model"]')!, saved: () => getSettings().agentLaunchDefaults.lcpp?.model };
+  };
 
-    expect(getSettings().agentLaunchDefaults.lcpp?.model).toBe("m1");
+  it("says so and saves nothing, until the member picks one", async () => {
+    lcppModels = [{ id: "m1", label: "m1" }];
+    const { t } = await import("../../../lib/i18n/index.ts");
+    const { row, saved } = await openRow();
+    expect(row.querySelector(".seg-btn--active")?.textContent).toBe(t("agents.default_model_unset"));
+    expect(saved()).toBe("");
+    await act(async () => [...row.querySelectorAll("button")].find((b) => b.textContent === "m1")!.click());
+    expect(saved()).toBe("m1");
+    // Once one is chosen there is no way back to a value that is not a choice.
+    expect(row.textContent).not.toContain(t("agents.default_model_unset"));
   });
-});
 
-describe("LcppBehavior — layout", () => {
-  it("keeps the enable switch inside .p-body", async () => {
-    await mount();
-    expect(host!.querySelector(".p-body .ps-row")).not.toBeNull();
+  it("lets a list pick its first model", async () => {
+    lcppModels = Array.from({ length: 12 }, (_, i) => ({ id: `long-model-name-${i}`, label: `long-model-name-${i}` }));
+    const { row, saved } = await openRow();
+    const select = row.querySelector("select")!;
+    expect(select.value).toBe("");
+    expect(saved()).toBe("");
+    await act(async () => {
+      select.value = "long-model-name-0";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(saved()).toBe("long-model-name-0");
   });
 });
 
@@ -89,15 +97,11 @@ describe("LcppBehavior — default-model row with an empty catalog", () => {
     lcppModels = [];
     const { t } = await import("../../../lib/i18n/index.ts");
     await mount(undefined);
-    const disclosure = [...(host?.querySelectorAll("button") ?? [])].find((b) => /behavior/i.test(b.textContent || ""));
-    await act(async () => {
-      disclosure!.click();
-    });
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const row = [...host!.querySelectorAll(".p-settings .ps-row")].find((r) =>
+    const row = [...host!.querySelectorAll(".ps-row")].find((r) =>
       r.querySelector(".ps-label")?.textContent?.startsWith(t("agents.default_model")),
     )!;
     expect(row.textContent).toContain(t("agents.default_model_none"));

@@ -10,7 +10,7 @@ package engine
 //   - ⚠️ `kind` IS NOT ON THE WIRE. LoRAs ride a separate `loras` array beside `model_rows`, so
 //     which array a row arrived in is the only thing that says it is one. Get it wrong and every
 //     borrowed LoRA becomes a model: it enters the launch menu, and a LoRA-only catalogue makes
-//     hasModels answer true, which is a GPU started to run nothing.
+//     HasModels answer true, which is a GPU started to run nothing.
 //   - ⚠️ `enabled` is not on the wire either, because only enabled rows are published. Every
 //     mirrored row is enabled by construction.
 //
@@ -80,7 +80,7 @@ type remoteCatalogModel struct {
 	Default         bool                `json:"default"`
 	Warm            bool                `json:"warm"`
 	Files           []remoteCatalogFile `json:"files"`
-	// What ADR 0081 decision 5 added to engineCatalogModelRow. Read here as well because this
+	// What ADR 0081 decision 5 added to enginecatalog.AgentRow. Read here as well because this
 	// wire is the SAME answer one deployment further out: a borrowed adapter whose trigger words
 	// stop at this struct loads and changes nothing visible, and the licence of a borrowed model
 	// is the one thing a member has no other way to look up.
@@ -115,7 +115,7 @@ func (r *Remotes) fetchCatalog(ctx context.Context) ([]remoteCatalogRow, error) 
 //
 // 🔴 Absence is the far side's way of saying "off". A role its administrator switches off, or
 // whose last enabled model it removes, is skipped by the far catalogue handler rather than
-// reported empty (engine_gateway.go:224, and engineCatalogRowFor answers nil for a role with no
+// reported empty (internal/enginegw/gateway.go, and enginegw.CatalogRowFor answers nil for a role with no
 // models). A mirror refreshed only from the rows that ARE present would therefore keep offering
 // the models of a role that stopped being offered — and every request to them would be relayed
 // to a far gateway that now refuses.
@@ -275,7 +275,7 @@ func lifecycleLabel(d Def) string {
 
 // setMirror replaces this role's mirrored catalogue with what the far side just declared.
 //
-// 🔴 Always a list, never nil: engineCatalog.hasModels answers TRUE for a catalogue it cannot read
+// 🔴 Always a list, never nil: enginecatalog.Catalog.HasModels answers TRUE for a catalogue it cannot read
 // at all, so an absent mirror would pass serve's no-models gate and then 404 every named model.
 // An empty list is the honest "this role has nothing enabled", which serve already refuses with
 // `engine_unavailable` and a sentence saying so.
@@ -370,7 +370,7 @@ func (e *Remote) mirrorRow(m remoteCatalogModel, kind string) store.EngineModel 
 		// 🔴 `source_url` is the one of ADR 0081's four fields that stops here. Source holds the
 		// token the URL is composed FROM (`civitai:<version>`), a borrowed row has none, and a
 		// composed URL put in Source would be re-composed to nothing on the way out —
-		// engineSourceURL refuses to link a bare URL on purpose. A borrowed model therefore
+		// modelsource.SourceURL refuses to link a bare URL on purpose. A borrowed model therefore
 		// names its licence but not the page it came from, which is the honest state: the far
 		// deployment holds that row, not this one.
 	}

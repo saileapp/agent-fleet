@@ -23,7 +23,8 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { useLaunchSeed } from "../repos/store.ts";
 import { chatCreate, assistantList } from "../chat/api.ts";
 import { assistantName } from "../chat/assistantI18n.ts";
-import { openChat } from "../chat/open.ts";
+import { openNewChat } from "../chat/openNew.ts";
+import { useLeft, watchLeft } from "../chat/useLeft.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { displayName, stateInfo } from "../../lib/sessionview.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -123,6 +124,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
   const setSeed = useLaunchSeed((s) => s.set);
   const toast = useToast();
   const tr = useT();
+  const left = useLeft(onClose);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [assistants, setAssistants] = useState<Assistant[]>([]);
   // Memos taken in from the inbox are sent on their own (ADR 0111 decision 3). With other
@@ -212,6 +214,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
   const send = async () => {
     if (!target || busy) return;
     setBusy(true);
+    const gone = watchLeft();
     // Attach the images' absolute paths (kept out of the editable text) so the target
     // agent opens them; a no-op when the selection has no image attachments.
     const outText = appendImagePaths(text, memos);
@@ -270,6 +273,9 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
             batches[i] = cur;
           }
           const r = await flushBatch(run.target, cur, keep);
+          // The rest would be requested as whoever is here now, with the text of the one who left,
+          // and a toast would name their session: stop without a word, useLeft closes the dialog.
+          if (gone()) return;
           if ("sent" in r) {
             went.set(b.key, r.sent);
             unsure.delete(b.key);
@@ -320,13 +326,9 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
         toast(t("memo.new_session_started"), { kind: "success" });
         onClose();
       } else {
-        const c = await chatCreate(target.id, t("memo.assistant_title"));
-        if (c && c.id) {
-          openChat(c.id, outText);
-          onClose();
-        } else {
-          toast(t("send.chat_create_failed"));
-        }
+        const r = await openNewChat(() => chatCreate(target.id, t("memo.assistant_title")), () => outText);
+        if (r === "opened") onClose();
+        else if (r === "failed") toast(t("send.chat_create_failed"));
       }
     } catch {
       toast(t("common.send_failed"));
@@ -334,6 +336,8 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
       setBusy(false);
     }
   };
+
+  if (left) return null;
 
   const on = (tg: Target) =>
     target?.type === tg.type &&

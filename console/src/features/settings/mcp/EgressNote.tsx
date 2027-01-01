@@ -6,9 +6,10 @@ import { checkEgress, proposeEgress } from "./mcpApi.ts";
 import { isOk } from "../api.ts";
 import { checkQuery, egressLevel, hostOf } from "./egressCheck.ts";
 import type { EgressCheck } from "./egressCheck.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // The egress warning + request flow shared by the member registry (McpTab) and the tenant
-// distribution admin (AdminTab) — docs/log/48 §9. Both screens register a remote MCP server,
+// distribution page (McpAdminView) — docs/log/48 §9. Both screens register a remote MCP server,
 // and both need the same answer: can a workspace actually reach this host, and if not,
 // what can this person do about it.
 //
@@ -72,6 +73,7 @@ export function EgressNote({
   const level = egressLevel(check, host);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
+  useReportDirty(open && reason !== "");
   const [err, setErr] = useState("");
   const { saving: busy, save: propose } = useApiSave(proposeEgress);
 

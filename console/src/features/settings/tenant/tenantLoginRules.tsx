@@ -6,6 +6,7 @@ import { getDeploymentProviders, putTenantLogin } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 import type { TenantLoginFields } from "./tenantLoginTypes.ts";
 
 // The sign-in methods this deployment enables through env (GET /api/admin/providers).
@@ -185,6 +186,7 @@ export function TenantLoginRules({
     setAutoJoin(tenant?.auto_join_domains || "");
     setDomains(tenant?.allowed_domains || "");
   }, [slug, tenant]);
+  const markSaved = useReportEdited([autoJoin.trim(), domains.trim()], [tenant?.auto_join_domains || "", tenant?.allowed_domains || ""]);
 
   const save = async () => {
     const res = await putTenantLogin(slug, {
@@ -200,6 +202,7 @@ export function TenantLoginRules({
       toast(errText(res.error));
       return;
     }
+    markSaved();
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
     onChanged();
@@ -215,12 +218,12 @@ export function TenantLoginRules({
       <div className="admin-fgroup">
         <h4>{tr("admin.login_rules")}<span className="af-note">{tr("admin.login_rules_note")}</span></h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.rules.auto-join">
             <span className="af-cap">{tr("admin.auto_join_domains")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder="@sales.acme.co.jp" value={autoJoin} onChange={(e) => setAutoJoin(e.target.value)} />
             <span className="af-unit">{tr("admin.auto_join_domains_unit")}</span>
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.rules.invite">
             <span className="af-cap">{tr("admin.invite_domains")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder="@acme.co.jp" value={domains} onChange={(e) => setDomains(e.target.value)} />
             <span className="af-unit">{tr("admin.invite_domains_unit")}</span>
@@ -244,8 +247,8 @@ export function TenantLoginRules({
   );
 }
 
-// TenantLoginRulesView — read-only version of the same three columns, for the tenant settings
-// modal.
+// TenantLoginRulesView — read-only version of the same three columns, for the settings
+// screen.
 //
 // Withholding the edit form is not the implementation of the permission, only a reflection of
 // it: the PUT is fixed to withSuperAdmin (decision 19), and two of the three reach outside this
@@ -262,8 +265,8 @@ export function TenantLoginRulesView({
 }) {
   const tr = useT();
   const loginURL = new URL("login/" + encodeURIComponent(slug), document.baseURI).toString();
-  const row = (cap: string, value: string, note: string) => (
-    <div className="admin-fld">
+  const row = (name: "auto-join" | "invite", cap: string, value: string, note: string) => (
+    <div className="admin-fld" data-settings-item={`tenant.rules.${name}`}>
       <span className="af-cap">{cap}</span>
       <span className={"af-val" + (value ? "" : " unset")}>{value || tr("tenant.rules_unset")}</span>
       <span className="af-unit">{note}</span>
@@ -277,14 +280,14 @@ export function TenantLoginRulesView({
           <span className="af-note">{tr("tenant.rules_readonly_note")}</span>
         </h4>
         <div className="admin-fgrid">
-          {row(tr("admin.auto_join_domains"), (tenant?.auto_join_domains || "").trim(), tr("tenant.rules_autojoin_note"))}
-          {row(tr("admin.invite_domains"), (tenant?.allowed_domains || "").trim(), tr("tenant.rules_invite_note"))}
+          {row("auto-join", tr("admin.auto_join_domains"), (tenant?.auto_join_domains || "").trim(), tr("tenant.rules_autojoin_note"))}
+          {row("invite", tr("admin.invite_domains"), (tenant?.allowed_domains || "").trim(), tr("tenant.rules_invite_note"))}
         </div>
         {/* The two method columns are not here (§61.17.5). A read-only CSV would not answer
             "how do we sign in", so point at the sign-in methods surface, which lists them as
             rows and is readable by tenant_admin too (§61.17.9 (1)). */}
         <p className="admin-hint">{tr("admin.login_rules_methods_moved")}</p>
-        {/* The admin modal's hint of the same name (admin.login_rules_hint) does not fit here:
+        {/* The deployment administrator's hint (admin.login_rules_hint) does not fit here:
             it tells the reader to remove someone from the member detail below, an action this
             screen does not have. */}
         <p className="admin-hint">{tr("tenant.rules_hint")}</p>

@@ -411,7 +411,7 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
   hook, is settled by the pane heal (`claude.HealIdle`) from the `[Request interrupted by user…]`
   record in the transcript, only when that record is not older than the turn's start. Kinds whose
   Terminal turn has no such evidence leave the field absent, or with no outcome, and the
-  one-minute rule of the breaker covers them.
+  one-minute rule of the breaker covers them, unless the run's last answer says `Done:`.
   A create that fails to start its session (the tmux launch or the Managed runtime) removes the
   ledger it armed. A ledger that is still left (a meta that could not be written after the start,
   or an Agent that died in between) is removed at Agent start by `sessionx.SweepFirstTurnOrphans`:
@@ -852,24 +852,157 @@ The same approach as cmux.
 
 `GET /assistant/facts` (`internal/assistfacts`, [ADR 0159](../decisions/0159-assistant-renewal.md)
 decision 3) answers what waits for the member: sessions, working copies with unsaved work,
-pull requests and ended sign-ins. No model runs, and nothing calls the route yet.
+pull requests and ended sign-ins. No model runs. The main conversation (below) reads the same
+collection; nothing calls the route itself.
 
 - **What could not be read is said, never left out.** Each of the six `sources` tells
   whether it was read and names its gaps (`unreadable`, `never_measured`, `stale`, `busy`). An empty list
   alone does not mean "nothing to do".
 - **A fact has a `key` (the subject) and a `version` (this occurrence).** The ledger
-  `assistant-facts/ledger.json` under `AgentStateDir` gives a state that went away and
+  `assistant-facts/versions.json` under `AgentStateDir` gives a state that went away and
   came back another version. A gap, a failed read or a condition that could not be
   judged ends no occurrence.
-- **Extracts come only with `?extracts=1`**: the pending question or plan. The final answer
-  of a turn is not among them yet (#7155). The whole text is scanned first and cut
-  afterwards, and a finding drops all of it. The
+- **Extracts come only with `?extracts=1`**: the pending question or plan, then the final answers
+  of the sessions at rest whose answer is less than a day old, newest first; at most 20 in all,
+  and `extractsLeft` counts the rest. At most 40 logs are read for answers, those of turns the
+  Agent saw first; a session beyond that is counted without knowing whether it has an answer. The
+  whole text is scanned first and cut afterwards, and a finding drops all of it. The
   strings of a fact (title, folder, branch, display name, URL) are not scanned: pass each
   through `assistfacts.Clean` before it reaches a model or a notification.
+- **A final answer is quoted only from the agent's own record that the turn completed**
+  (`agents.FinalAnswerReader`), read together with the text:
+
+  | Kind | Record of the newest turn | Text |
+  |---|---|---|
+  | claude | an `end_turn`, closed by a Stop summary that no hook blocked | that record |
+  | codex, managed only | a `task_complete` without an error | its `last_agent_message` |
+  | opencode, managed only | an `idle` that `succeeded` | the assistant message before it, finish `stop` |
+  | muse | the `completed` terminal that the Agent stores | the turn's last message, unless shortened |
+
+  What a CLI writes beside its turns is passed over: a compaction by hand, a local command, a
+  model switch. Only the conversation recorded for the session is read, never another one of the
+  same directory. agy, copilot, cursor, grok, kiro, lcpp and pi have no answer extract: nothing
+  reads such a record for them. Nor have codex and opencode in a terminal, where the pane can show
+  another conversation than the recorded one (#7401). An interrupted, failed, running or overtaken turn gives none
+  either, nor does one that claude wrapped up at the usage limit.
+- **The Agent's own turn records only take an answer away**, when they know of a later turn than
+  the log; a fork needs a turn of its own. `missing` says why there is no text (`unproven`,
+  `unreadable` or `withheld`), for a session whose turn the Agent saw start or end within the
+  day. A session without such a record is left out when it has nothing to quote.
 - **It is also a poll of the session list**, with the effects of `GET /sessions`: stopped
   sessions are stamped, a turn end seen first here is told, and pull requests are
   refreshed in the background. When tmux or the session records cannot be listed it stops
   before any of that.
+
+### The main conversation
+
+`internal/assistmain` keeps what the renewed Assistant said
+([ADR 0159](../decisions/0159-assistant-renewal.md) decision 2). `POST /assistant/main` takes the
+Control Plane's facts, joins them with the Agent's own, and answers the messages, everything that
+waits in one fixed order, and the sources of both sides. `POST /assistant/read` records how far
+the member has read; it never goes back.
+
+- **One summary a day, by the member's local date, from 08:00 on.** It names at most three facts and
+  counts the rest. `RunDay` writes it in the hour after that without an open view, once the member was shown the first
+  message of version `dayTerms`, and unless they paused it. For that the Agent asks for the Control Plane's facts itself
+  (`GET /internal/assistant-facts`); while it cannot get them it writes none, because a summary of one half would
+  take the day's place. In every other case the first opening of the view after 08:00 writes it. An earlier one shows
+  the last summary. The day is the one the
+  request came in on, so a collection that runs past midnight does not take the new day's place.
+  The run is notified, after the quiet hours if it falls into them, unless nothing waits. The events that a summary was
+  written with are not told again during the day, also those it left to "To do". They are stored with the summary, as is
+  the time zone of its day, which a change of the zone leaves as it is until that day ends.
+- **A model writes it only where the member was told it would.** The Console shows a fixed first
+  message that names the destination (agent kind and model route), and reports it as shown through the
+  signed `POST /assistant/voice`. Until then, for any other destination, while the member has it
+  paused, and when a call fails, the summary has the fixed wording. `chatx.OneShotDenyAllTo` compares
+  the destination again with the route it resolved for the call itself, and asks for the member's choices
+  once more after its probe, right before the text goes out. The request has to carry the Control
+  Plane's member-origin mark: without it (an older Control Plane, a session of the workspace) the view is
+  answered, and no model writes.
+- **A call is claimed before it is made.** Its message is stored in fixed wording (`said.state` `writing`)
+  before the call, which runs beside the answer; `GET /assistant/messages/{id}` follows it without a
+  collection. A call that failed, or whose Agent ended, reads `failed` and is never made again.
+  `assistant-main/claims.json` keeps the claims, of a press in fixed wording too, apart from the conversation, because a damaged one starts over and an
+  older Agent saves it without the fields it does not know. While that file cannot be read, no model writes.
+  "New summary" sends the id of its press as `refresh`, which writes one summary however often it
+  arrives, also while the daily one is paused.
+- **The call has no tools and gets data, and its reply is data.** It gets the facts under ids made for
+  this call, never their keys, with the session extracts unless the member turned them off, and which facts an
+  earlier message named. The reply is an opening and up to three proposals. One that names no fact of the
+  input is dropped, each field is scanned before it is stored, and links and actions come from
+  the fact alone. A first prompt is kept only for a fact that has an offer, and the Console shows it whole
+  under the fixed one. Pausing, turning the extracts off or a new destination during the call discards
+  its text.
+- **During the day `RunDay` looks every two minutes and writes at most one message** about what is
+  new: failed checks, a conflict, a pull request that is ready, a sign-in that ended, a failed turn (after three
+  minutes, so that what happens together is one message), or a session that has waited 15 minutes. It collects
+  nothing unless the member was shown the first message of version `dayTerms`; the one before it said that only
+  summaries call a model. A model writes only for the destination which that message named; otherwise, and where no
+  model can be used at all, the message has fixed wording. `assistant-main/day.json` claims the events (key and version) and a place in the
+  day's limit before the call; the message is stored only after it, once its facts were collected again, so an Agent
+  that ends in between costs a message and never repeats one. When one of the facts the model was given has
+  changed, its text goes and the rest has fixed wording. They are also collected again after the probe, right
+  before the text goes out. A collection or a notification that failed, or a source that could not be read again, is
+  tried again at the next look, without a second call. What stood at the first look after the member turned these
+  messages on is no news. Events beyond the limit stand in "To do" alone, on later days too. The
+  date, zone and limit of a day are fixed as it begins. Nothing is written in quiet hours, nor about a session on screen, which the Console reports to
+  `POST /assistant/screen` while somebody uses it (kept in memory for 90 seconds), nor about what a line of a thread tells of.
+- **A message during the day is notified (`assistant-message`) only when one of its events has no
+  notification of its own**: a blocked session, a sign-in other than AWS and Google Cloud, and failed checks and
+  conflicts while the pull request feedback is off. The notification holds no text of it, and the Console marks it
+  read once the message was on screen. An open view learns of the other messages by `latest` of
+  `GET /assistant/voice`, and reads again with the `refresh` `look`, for which no summary is written.
+- **What the member was told and chose is `assistant-main/voice.json`**, and for the messages during the day
+  `day-voice.json` beside it, because an older Agent saves the former without the fields it does not know. A damaged file reads as
+  paused, one that cannot be read sends nothing.
+- **What the member hid is in `assistant-main/hidden.json`**: single occurrences (`POST /assistant/hide`, signed, by key
+  and version, "Later" until the member's next midnight and "Not needed" until the version changes) and the sources
+  that are off (`source` of `POST /assistant/voice`). None of it is in a new message or goes to a model. It is looked at again right before the text goes out, and
+  before a reply is stored: text of a call that was given something hidden since is thrown away, and so is that of a call with an extract once anything more was hidden, but its place in the day's
+  limit stays taken. An extract stays back when a hidden fact is about its session. The answer still holds these facts, with `hidden` and `voice.sources`
+  beside them, because the Control Plane refuses an answer that lost one of its own; the Console draws them apart.
+  A damaged file reads as everything off; while it cannot be read, the view is not answered.
+- **Text keeps the names of the sources it was made from** (`from` of a summary and of a thread). Once one of them is off,
+  what a model added to a first prompt is no longer shown, a press that still holds it is refused as stale, and the
+  extracts of a session started with it go to no model. `from` also holds a short
+  hash of each fact, up to 200, beyond which any hidden fact counts: the extracts of a session whose first prompt can tell of a fact hidden since stay back too. "Start" itself
+  does not ask this, because the member reads the prompt there. Text of an earlier Agent, without `from`, counts as made from all.
+- **Apart from what a model wrote, a message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
+  in the display language, and compares each with the present one by `key` and `version`.
+- **A source that did not tell everything is named in the summary too**, with the reasons of its
+  gaps, so that a quiet day is not claimed for it.
+- **A message is read once its end has been on screen.** One the member jumped over stays unread,
+  with those after it, until they go back. The Console tells the Agent by itself, so that call is no
+  activity that keeps the workspace running, and creates none (`passive` in the relay table).
+- **"Start" runs once and only what was shown.** An offer (`offers`) stands for a pull request whose
+  checks failed, that conflicts or that was asked for changes, when one working copy has its branch
+  checked out and no session there is busy. It takes the settings of the newest session of that pull
+  request (`sessionx.LaunchLikeOf`). `POST /assistant/start` is a member-origin signed route. It
+  collects again and starts nothing when anything of the offer differs. The claim is written before
+  the launch: only a refusal gives it back, and an outcome that is not known is never repeated.
+- **An answer button gives one answer to one asking.** A question (`questions`) can be answered in the
+  conversation when it is the only one, takes one choice, and its text can be shown whole
+  (`sessionx.AskOfferOf`). The session has to be managed and running: in a terminal the answer
+  would be keys, which go to whatever is on the screen when they arrive. A question that asks whether
+  a tool may run, one with previews and a form are answered in the session.
+  `POST /assistant/answer` is a member-origin signed route. The Agent compares the session's identity,
+  the id of the asking and every word where it delivers the answer, and never resumes a session
+  (`sessionx.AnswerAsk`). The runtime's driver takes one reply for an asking. The press is written to
+  `assistant-main/answers.json` before it is sent: one that was refused is taken back, and one whose
+  outcome is not known is never sent again (`given`). A question that still waits a minute after
+  its answer was sent is not told as answered.
+- **A thread is an ordinary session.** The conversation gets a line when it starts, waits and ends,
+  written when the view is opened. The end is that of the first instruction's turn
+  (`status.ReadFirstTurn`). A moved session is followed to the one that took its place.
+- **The record is `assistant-main/conversation.json` under `AgentStateDir`**, limited to the newest 200
+  messages. A damaged message is left out, and a file that is no JSON starts over; a file that cannot be read is an error, not an empty record.
+- **The threads are in `threads.json` beside it**, kept for 90 days and as long as the occurrence they
+  were started from stands. When this file or one thread in it cannot be read, the conversation is
+  still shown and nothing can be started.
+- **Two Agents can share the directory while a deployment rolls.** A file lock holds both files and
+  each collection of facts against the other one (`fstore.Lock`). An Agent from before the lock keeps
+  writing `main.json` and `ledger.json`; those are only read while the new files do not exist.
 
 ### Which language a prompt is written in
 
@@ -1107,6 +1240,10 @@ the split ([09](09-deploy.md)).
   - opencode's `permission=allow`;
   - cursor's update channel;
   - kiro's auto-update switch.
+- **Where a keep volume outlives the home** (`AF_WS_KEEP`: ecs-ec2, kubernetes), the entrypoint
+  first links the top-level credentials into it, then runs `workspace-agent keep-sign-ins`
+  (`internal/keepsignins`) for the sign-ins that cannot be a link. Add a new one there and to
+  `homeKeepSignIns` in the CP; a test compares the two.
 - **The workspace guide is distributed by the agent, not the entrypoint**
   ([decisions/0042](../decisions/0042-user-instructions.md)).
   - claude reads the image's managed policy, `/etc/claude-code/CLAUDE.md`.
@@ -1127,9 +1264,9 @@ the split ([09](09-deploy.md)).
 - **The user guide is mounted, or fetched**
   ([decisions/0064](../decisions/0064-docs-three-audiences.md)).
   - Every member gets the same tree: the `guide/` shelves and the root READMEs
-    (`guideRoots` in `control-plane/workspace_docs.go`). The developer documentation
+    (`roots` in `control-plane/internal/guidestage`). The developer documentation
     never ships.
-  - On docker and native the CP stages that tree (`stageWorkspaceDocs`) and mounts it
+  - On docker and native the CP stages that tree (`guidestage.Stage`) and mounts it
     read-only at `/usr/local/share/agent-fleet/docs`.
   - The ECS tasks have no host path the CP can write, so the agent fetches the same
     tree at start instead. It calls `GET /internal/docs` (`control-plane/docs_bridge.go`)

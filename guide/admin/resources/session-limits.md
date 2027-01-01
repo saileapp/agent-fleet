@@ -27,24 +27,38 @@ There are two kinds of limit: "**tenant-wide**" and **per member**.
 ## Set a member's limit
 
 1. Pick a member under "**Tenant settings → Members**" to open the member detail.
-2. On the "**Size and limits**" card (just below the resource meters), press "**Change**".
+2. On the "**Size and limits**" card (just below the resource meters), press "**Change**". Where the card has a "**Session limit**" row of its own, press the one on that row.
 3. Enter a number in "**Max sessions**" under "**Session limit**", and press "**Save**".
 
 The whole form is shown in [Set the workspace size](workspace-size.md#change-the-size).
 
 - A member with a limit shows it on their roster card, like `s≤4`.
-- What counts is running agent sessions. Terminal (shell) and SSM sessions are not counted and still open when the limit is reached.
+- What counts is running agent sessions, including those that a session or the assistant started. Terminal (shell) and SSM sessions are not counted and still open when the limit is reached.
 - A member's own limit replaces the tenant-wide max sessions for them. It may be higher than the tenant's.
 - Saving `0` removes the member's own limit, and the tenant-wide max sessions applies. If that is `0` too, there is no limit.
 - On a deployment where Agent Fleet is installed on one machine, session limits are not enforced at all.
 
 What a member sees at the limit is in [See how resources are used](overview.md#what-members-see-when-a-limit-is-hit).
 
+## What the limit stops
+
+The limit covers sessions that sessions start, not only what a member opens in the browser. It guards the Workspace's resources against what Agent Fleet's own tools and automatic features start; it is not a security boundary, and it does not stop a program that a session runs on its own.
+
+| At the limit | Result |
+|---|---|
+| A member creates or forks a session, or hands one off. | Refused. |
+| A session or the assistant starts a new session, or resumes a stopped one (a message to a stopped session included). | Refused. The session that asked is told why, and to wait, stop a child session or tell the member. |
+| A watch, a pull request notice, an automatic plan review or a scheduled send wakes a stopped session. | Not started. A watch or a notice waits and tries again. A scheduled run into an existing session is retried for a while and then recorded as failed. |
+| A member presses Start, or sends a message to a stopped session. | **Allowed**, even over the limit. |
+| A schedule opens a new session. | Allowed, as before. |
+
+A changed limit reaches a running workspace within about a minute. A workspace that cannot reach Agent Fleet's server keeps the last value it received; one that has never received a value applies no limit to what sessions start. A workspace that was started before this feature applies it after its next restart.
+
 ## Set the auto-run limit
 
 One member's open memo auto-runs share a limit across all categories. A deployment administrator can set the tenant default from 1 to 10 under "**Admin → Tenants → Limits & idle**", in "**Default open auto-runs per member**" (its own "**Auto-run**" group of the form). The default is 4.
 
-To set a member's override, open "**Tenant settings → Members**", pick the member, then choose "**Size and limits → Change**". Enter 0 to 10 in "**Max open auto-runs**"; 0 uses the tenant default, as for the session limit. An override shows as a `runs≤N` chip on the member's card; an inherited value shows nothing. Changes appear in the audit log.
+To set a member's override, open "**Tenant settings → Members**", pick the member, then press "**Change**" on "**Size and limits**" as above. Enter 0 to 10 in "**Max open auto-runs**"; 0 uses the tenant default, as for the session limit. An override shows as a `runs≤N` chip on the member's card; an inherited value shows nothing. Changes appear in the audit log.
 
 If you lower the limit, existing runs continue. Automatic starts and both "**Run now**" actions wait for the open count to drop below the new limit. The category limit still tops out at 6, and the session limit also applies where the deployment enforces it.
 

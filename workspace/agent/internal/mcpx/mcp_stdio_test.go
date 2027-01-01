@@ -11,7 +11,9 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestAgentDoReturnsHTTPError(t *testing.T) {
@@ -66,8 +68,9 @@ func TestMCPSendToSessionResumesStoppedSessionAndConfirmsSend(t *testing.T) {
 		t.Fatalf("Agent calls = %q, want %q", got, want)
 	}
 	// A message to a stopped session is deliberate (#4249): its start says nothing about its origin.
-	if startQuery != "" {
-		t.Fatalf("start carried %q, want no origin parameter", startQuery)
+	// It does say a tool asks, so the member's session limit applies.
+	if startQuery != "by_tool=1" {
+		t.Fatalf("start carried %q, want by_tool=1 only", startQuery)
 	}
 	if !strings.Contains(string(resp), `\"sent\":true`) || !strings.Contains(string(resp), `\"resumed\":true`) {
 		t.Fatalf("MCP response = %s, want sent/resumed confirmation", resp)
@@ -78,9 +81,13 @@ func TestMCPSendToSessionResumesStoppedSessionAndConfirmsSend(t *testing.T) {
 // the input answers session_retired, and the sender's own message resumes it like not_running.
 func TestMCPSendToSessionResumesAfterRetiredAnswer(t *testing.T) {
 	var paths []string
+	var startQuery string
 	inputs := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			startQuery = r.URL.RawQuery
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/status"):
 			_, _ = w.Write([]byte(`{"alive":true,"ready":true}`))
@@ -105,6 +112,10 @@ func TestMCPSendToSessionResumesAfterRetiredAnswer(t *testing.T) {
 	}
 	if got := strings.Join(paths, ","); !strings.Contains(got, "POST /sessions/slot01/start") {
 		t.Fatalf("calls = %s, want a start between the two inputs", got)
+	}
+	// A message to a stopped session starts it for a tool, so the member's session limit applies.
+	if startQuery != "by_tool=1" {
+		t.Fatalf("start query = %q, want by_tool=1", startQuery)
 	}
 }
 
@@ -377,6 +388,112 @@ func TestMCPGetAgentUsageMergesEndpoints(t *testing.T) {
 	}
 }
 
+// usageCall runs get_agent_usage against a fake Agent and returns the tool's verdict and text.
+func usageCall(t *testing.T, h http.HandlerFunc) (bool, string) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_ADDR", u.Host)
+	withWriteEnabled(t, false)
+
+	params, _ := json.Marshal(map[string]any{"name": "get_agent_usage", "arguments": map[string]any{}})
+	resp := mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params})
+	var parsed struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(resp, &parsed); err != nil || len(parsed.Result.Content) == 0 {
+		t.Fatalf("resp = %s err = %v", resp, err)
+	}
+	return parsed.Result.IsError, parsed.Result.Content[0].Text
+}
+
+// One CLI's usage read failing costs that entry only: the others still answer, and the failed
+// one says it is unreadable without claiming to be signed out.
+func TestMCPGetAgentUsageKeepsTheReadableOnes(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"error status": func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "scrape timed out", http.StatusInternalServerError)
+		},
+		// A connection dropped mid-body reaches agentGET as a success with half an answer.
+		"cut answer": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"ok":true,"groups":[`))
+		},
+		"dropped connection": func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		},
+	}
+	for name, broken := range cases {
+		t.Run(name, func(t *testing.T) {
+			isError, text := usageCall(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/connections/agy/usage" {
+					broken(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"authed":true}`))
+			})
+			if isError {
+				t.Fatalf("tool error: %s", text)
+			}
+			var got map[string]map[string]any
+			if err := json.Unmarshal([]byte(text), &got); err != nil {
+				t.Fatalf("%v: %s", err, text)
+			}
+			for _, kind := range []string{"claude", "codex", "muse"} {
+				if got[kind]["ok"] != true {
+					t.Errorf("%s = %v, want its own reading", kind, got[kind])
+				}
+			}
+			agy := got["agy"]
+			if msg, _ := agy["error"].(string); agy["ok"] != false || msg == "" {
+				t.Errorf("agy = %v, want ok=false with an error", agy)
+			}
+			if _, ok := agy["authed"]; ok {
+				t.Errorf("agy = %v, a failed read must not speak about sign-in", agy)
+			}
+		})
+	}
+}
+
+// With nothing readable there is no usage to report: the Agent is unreachable.
+func TestMCPGetAgentUsageFailsWhenNothingReads(t *testing.T) {
+	isError, text := usageCall(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	})
+	if !isError {
+		t.Fatalf("want a tool error, got %s", text)
+	}
+}
+
+// The reads run side by side, so hung ones cost one client timeout and not one each. Every
+// request here is held until all of them have arrived.
+func TestMCPGetAgentUsageReadsSideBySide(t *testing.T) {
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	isError, text := usageCall(t, func(w http.ResponseWriter, _ *http.Request) {
+		if int(arrived.Add(1)) == len(agentUsageSources) {
+			close(all)
+		}
+		select {
+		case <-all:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case <-time.After(2 * time.Second):
+			http.Error(w, "the other reads never started", http.StatusInternalServerError)
+		}
+	})
+	if isError || strings.Contains(text, `"error"`) {
+		t.Fatalf("reads were not concurrent: %s", text)
+	}
+}
+
 func TestMCPCleanupDescriptionNamesWorktreeTool(t *testing.T) {
 	for _, tool := range operatorTools(false) {
 		if tool["name"] != "list_cleanup_candidates" {
@@ -445,7 +562,7 @@ func TestMCPCleanupToolsRelay(t *testing.T) {
 	withWriteEnabled(t, true)
 
 	call("archive_session", "slot01")
-	if h := awaitHit(t, got, "archive_session"); h.method != "POST" || h.path != "/sessions/slot01/archive" {
+	if h := awaitHit(t, got, "archive_session"); h.method != "POST" || h.path != "/sessions/slot01/archive" || h.query != "unless_coordinator=1" {
 		t.Fatalf("archive_session hit %s %s", h.method, h.path)
 	}
 	call("delete_worktree", "app@wip-x")
@@ -534,9 +651,10 @@ func TestMCPStopResumeSessionRelay(t *testing.T) {
 	}
 	if h = awaitHit(t, got, "resume_session"); h.path != "POST /sessions/slot01/start" {
 		t.Fatalf("resume_session hit %q, want POST /sessions/slot01/start", h.path)
-	} else if h.query != "" {
+	} else if h.query != "by_tool=1" {
 		// A session's own resume is deliberate (#4249): it must not say the start is automatic.
-		t.Fatalf("resume_session start carried %q, want no origin parameter", h.query)
+		// It does say a tool asks, so the member's session limit applies.
+		t.Fatalf("resume_session start carried %q, want by_tool=1 only", h.query)
 	}
 
 	// Without --write the tools are refused in-band and the Agent is never called.
@@ -1362,7 +1480,64 @@ func TestSendToPeerSessionStartsAStoppedSessionAsDeliberate(t *testing.T) {
 		t.Fatalf("starts = %q, want one start with no origin parameter", starts)
 	}
 	// The start says who sends the message, so the Agent can refuse an automatic sender's.
-	if !strings.HasPrefix(starts[0], "peer_from=") {
+	if q, err := url.ParseQuery(starts[0]); err != nil || q.Get("peer_from") == "" || q.Get(StartByToolQuery) != "1" {
 		t.Fatalf("start query = %q, want peer_from=<sender>", starts[0])
+	}
+}
+
+// An assistant's tool says that the input or the answer is not the member's own. A session's message
+// has its sender for that.
+func TestMCPNamesTheAssistant(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			got = append(got, r.URL.RequestURI())
+		}
+		_, _ = w.Write([]byte(`{"alive":true,"ready":true}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+	withWriteEnabled(t, true)
+	for _, c := range []struct{ tool, args string }{
+		{"send_to_session", `{"name":"slot01","prompt":"x"}`},
+		{"answer_session_question", `{"name":"slot01","choices":[1]}`},
+		{"respond_session_plan", `{"name":"slot01","decision":"approve"}`},
+	} {
+		params, _ := json.Marshal(map[string]any{"name": c.tool, "arguments": json.RawMessage(c.args)})
+		mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params})
+	}
+	if _, _, err := AgentSendToSession("slot01", []byte(`{"prompt":"x","peer_from":"slot02"}`)); err != nil {
+		t.Fatal(err)
+	}
+	want := "/sessions/slot01/input?by=assistant,/sessions/slot01/answer-question?by=assistant," +
+		"/sessions/slot01/plan-respond?by=assistant,/sessions/slot01/input"
+	if strings.Join(got, ",") != want {
+		t.Errorf("asked %q", got)
+	}
+}
+
+// A message that the Agent wants queued behind older ones does not start the peer.
+func TestMCPQueuesBehindHeldMessages(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"alive":false}`))
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"held_back","message":"x"}}`))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"queued":"slot01","blocked_on":"paused"}`))
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+	out, resumed, err := AgentSendToSession("slot01", []byte(`{"prompt":"x","peer_from":"slot02"}`))
+	if err != nil || resumed || !strings.Contains(out, "paused") || len(paths) != 3 {
+		t.Errorf("%q %v %v after %q", out, resumed, err, paths)
 	}
 }

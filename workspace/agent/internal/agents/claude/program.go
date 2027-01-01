@@ -146,14 +146,17 @@ func ChatAutoMemorySettings() string {
 // bypass=false means the permission prompt is NOT skipped (the user's choice per docs/log/76,
 // or a plan launch).
 func buildProgram(sid, model, effort, mode, label, forkFrom string, bypass bool) string {
-	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false)
+	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false, "", false)
 }
 
 // buildProgramPinned is buildProgram with a route's pin (routeSettingsPin) merged into the one
 // `--settings` object; nil adds nothing, so a launch without a route is byte-for-byte unchanged.
 // pointFork marks the first launch of a fork at a message: its transcript already exists by now
 // (MaterializeForkAt), so it takes the resume branch but is still a fresh start for the mode.
-func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork bool, limitMode ...string) string {
+// coordinator is the session's name when it was started as a project's coordinator, "" otherwise: it
+// adds that role's hooks. repository is a project's repository session, which gets the block back
+// after a compaction too.
+func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork bool, coordinator string, repository bool, limitMode ...string) string {
 	if override := os.Getenv("AGENT_SESSION_CMD"); override != "" {
 		return override
 	}
@@ -174,6 +177,9 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	// Appended after AGENT_CLAUDE_FLAGS so it cannot be overridden: closing the channel is
 	// the point, so no environment variable is left that would disable it.
 	settings := pinnedSettings(launchSettings(), pin)
+	if coordinator != "" || repository {
+		settings = withProjectHooks(settings, coordinator)
+	}
 	if len(limitMode) > 0 {
 		var doc map[string]json.RawMessage
 		if json.Unmarshal([]byte(settings), &doc) == nil {
@@ -573,16 +579,39 @@ func resumableAt(id, cwd string) bool { return resumablePaths(rawJSONLPathsIn(id
 
 func resumablePaths(paths []string) bool {
 	for _, p := range paths {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		s := string(b)
-		if strings.Contains(s, `"type":"user"`) || strings.Contains(s, `"type":"assistant"`) {
+		if fileHasTurn(p) {
 			return true
 		}
 	}
 	return false
+}
+
+// resumableBlock is how much of a log fileHasTurn reads at a time.
+const resumableBlock = 64 << 10
+
+// fileHasTurn stops at the first turn. The session list asks this about every session it can fork
+// from, and the first turn is near the start of a log that can be over 100 MB (#7430).
+func fileHasTurn(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	user, assistant := []byte(`"type":"user"`), []byte(`"type":"assistant"`)
+	overlap := len(assistant) - 1 // a marker can lie across two blocks
+	buf := make([]byte, overlap+resumableBlock)
+	kept := 0
+	for {
+		n, err := f.Read(buf[kept:])
+		b := buf[:kept+n]
+		if bytes.Contains(b, user) || bytes.Contains(b, assistant) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		kept = copy(buf, b[max(0, len(b)-overlap):])
+	}
 }
 
 // valueFlags are the claude options that take exactly one separate value, so the word after one

@@ -43,6 +43,15 @@ type Place struct {
 	Parent string `json:"parent,omitempty"`
 }
 
+// ProjectPrompt mirrors the Agent's session.ProjectPrompt field for field. Replaces is a pointer
+// because "" says something: the prompt makes its session the coordinator, in place of none.
+type ProjectPrompt struct {
+	ID             string  `json:"id"`
+	Waiting        bool    `json:"waiting,omitempty"`
+	Replaces       *string `json:"replaces,omitempty"`
+	MayHaveArrived bool    `json:"mayHaveArrived,omitempty"`
+}
+
 // Session is the session shape exchanged with the Agent and the Console. The
 // CP mirrors it into the DB so it can be re-served while the container is down.
 type Session struct {
@@ -299,6 +308,27 @@ type Session struct {
 	// "queue". Absent here the Auto-run view files a run whose delivery has left its history
 	// window under "Other runs". The DB mirror keeps it, so the stopped list carries it too.
 	QueueCategoryID string `json:"queueCategoryId,omitempty"`
+	// ProjectID: the project the member started the session from (ADR 0158). Absent here the
+	// Console cannot name it. ProjectPrompt: its first prompt while that has not arrived; dropped
+	// here, the Console could neither send a prompt that waits for its files nor offer it again.
+	// No DB-mirror columns: the prompt only means something while the Agent answers.
+	ProjectID     string         `json:"projectId,omitempty"`
+	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
+	// Coordinator: the current coordinator of its project. Absent here the Console would offer a
+	// second one, and the acts the Agent refuses for it.
+	Coordinator bool `json:"coordinator,omitempty"`
+	// RepositorySession: absent here the Console could not name the levels of a project.
+	RepositorySession bool `json:"repositorySession,omitempty"`
+	// MayMerge: a repository session that may merge now.
+	MayMerge bool `json:"mayMerge,omitempty"`
+	// WorkerOf: the repository session a worker runs under, for the same labels.
+	WorkerOf string `json:"workerOf,omitempty"`
+	// HeldByPause: the projects whose ended pause holds something back for the session. Absent here
+	// the Console could not offer to take it up, and it would wait for good.
+	HeldByPause []string `json:"heldByPause,omitempty"`
+	// UnderProject: no scheduled run replaces this archived session. Absent here the Console would
+	// announce a new session in its place.
+	UnderProject bool `json:"underProject,omitempty"`
 	// Origin: who raised the session (ADR 0073) — "session" marks a child another session
 	// spawned, the one thing originSession cannot say (a fork or a launched handoff proposal
 	// carries a lineage too). The Console's "don't notify when a child session is waiting for

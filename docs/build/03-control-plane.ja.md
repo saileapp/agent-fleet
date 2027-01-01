@@ -95,6 +95,8 @@ CRUD・スケジュール・保存済みの作業項目クエリ — は `withMe
 2. **identity 解決** — email → identity（dev は固定の `DEV_USER`）。membership の無い人は、自動参加
    ドメインが合うテナントに入るか、既定テナントへ自動プロビジョン（`AF_PROVISION=auto`）されるか、
    拒否される（`invite`）。
+   サインイン中とは別のユーザーを名指しした書き込み（`X-AF-User`）は、これより前、認証ゲートのすぐ内側で
+   断っている（`writegate.CheckUser`、[05 §5.4](05-api.ja.md#54-横断規約)）。
 3. **membership 検証** — `X-AF-Tenant`、次に query のフォールバック。
 4. **Workspace runtime 解決** — membership → workspace 行（無ければ払い出し、§3.3）→ DEK の unwrap
    （§3.4）→ factory で Runtime を構築（メモリにキャッシュするが DB が正）。
@@ -162,7 +164,7 @@ Workspace を起こさない。
   **Agent は暗号方式に無関心で、鍵の出自を知らない。**
 - **ブリッジトークン**も同時に注入する（`workspaceExtraEnv`）: 用途ごとに membership 単位のトークンが 1 つ —
   `AF_INTERNAL_GIT_TOKEN`・`AF_MEMO_TOKEN`・`AF_SCHEDULE_TOKEN`・`AF_MCP_TOKEN`・`AF_DOCS_TOKEN`・
-  `AF_ENGINE_ISSUE_TOKEN`・`AF_GIT_OAUTH_TOKEN`・`AF_AWS_PROFILES_TOKEN`・`AF_BRANCH_RULES_TOKEN`（`AF_PROVIDED_ROUTES=1` のときは `AF_ROUTE_ISSUE_TOKEN` も）、それに `AF_CP_BASE_URL`。
+  `AF_ENGINE_ISSUE_TOKEN`・`AF_GIT_OAUTH_TOKEN`・`AF_AWS_PROFILES_TOKEN`・`AF_BRANCH_RULES_TOKEN`・`AF_SESSION_LIMIT_TOKEN`・`AF_ASSISTANT_TOKEN`（`AF_PROVIDED_ROUTES=1` のときは `AF_ROUTE_ISSUE_TOKEN` も）、それに `AF_CP_BASE_URL`。
   どれも決定的（master 鍵から導いた鍵、無ければ `WS_DATA` に置いた乱数の鍵による membership id の
   HMAC）なので、起動のたびに注入し直しても何も変わらない。**それぞれ自分のエンドポイントしか開けない**:
   memo のトークンが漏れても、テナントの MCP の秘密は読めない。`PUBLIC_BASE_URL` が無ければどれも
@@ -470,7 +472,7 @@ Workspace を起こさない。
   入らない。メッセージが待つスナップショットが 24 時間変わらなければ 1 回通知する（`memo-queue-pr-stale`）。dispatcher の
   `ListQueuePendingStats` は同じ規則を SQL で書いて（`store.memoEligibleSQL`）`Count` の横に `Eligible` を数える。`Eligible` が
   しきい値を開き claim が取る数で、`Count` は drain を続ける。待っているメッセージは枠を使わず、claim（押した場合も）は飛ばす。
-  毎 tick、前提がもう満たされえない pending のメッセージ（aborted・unknown などの clean でない閉じ方、悪い最初のターン、期限超過の
+  毎 tick、前提がもう満たされえない pending のメッセージ（aborted・unknown などの clean でない閉じ方、悪い最初のターン（結果の記録がない短いものは先に答えを待つ）、期限超過の
   retire、マージされずにクローズされた PR（`pr_closed`）、スナップショット前にセッションが消えた（`session_gone`）、閉じてから
   24 時間たっても最初のターンも PR もない（`no_pr`）、`unconfirmed`、削除、移動、superseded、手動送信）は `held` に戻り、
   `memo.held_reason`（`{"after","reason","at"}`、`held` を出る書き込みで消える）を持つ。pending になってから `max_task_hours` を
@@ -580,7 +582,8 @@ Workspace を起こさない。
   上限に当たった）があるとキューは待つ。5 分から始め、続くたびに倍にして 4 時間まで。キューの新しい
   配信から読む。**サーキットブレーカー**: 最初のターンが
   記録されていて、最後の再開（`breaker_after`）より後に作られた直近 2 つの配信が、どちらも失敗・
-  中断・クリーンな終わりなしの 1 分以内の終了だったとき、キューを止め（`paused`・`paused_reason`）、
+  中断・クリーンな終わりなしの 1 分以内の終了だったとき（結果の記録がない短いターンは、最後の答えが `Done:` なら
+  悪いと数えない（`store.TurnBad`）。閉じて答えの読み取りを 1 回試すまでは未確定として読み飛ばす（`breakerRun`））、キューを止め（`paused`・`paused_reason`）、
   1 回だけ通知する（`memo-queue-paused`）。`POST /api/memo-queues/{id}/resume` で戻す。一時停止が止める
   のは自動の発火で、「今すぐ送る」は止めない。**`queueReport` を送らない Agent** には自動では
   発火しない: 動いている Workspace は読んで `no_report_at` を立て（キューの DTO に出る）、止まって

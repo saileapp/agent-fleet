@@ -149,20 +149,20 @@ export function IngestPlanDialog({ row, kind, hit, initialSource, initialRef, on
   const plannedFamily = image && !isLora ? baseModel : "";
   // What re-planning is triggered BY, which is not the same as what is sent. `baseModel` also
   // holds the family the CP named itself, and asking again with that changes nothing: the plan
-  // that carried it was already built from it (enginePlanFor falls back to its own guess when the
+  // that carried it was already built from it (EnginePlanFor falls back to its own guess when the
   // body names none), so the second answer is identical. Measured on this screen: a row whose
   // family the CP can name resolved TWICE on open, blanking the plan card in between, and a
   // family it cannot name resolved once. Only an operator's pick belongs here.
   const chosenFamily = image && !isLora ? operatorFamily : "";
   // 🔴 The family is SENT, and a change to it re-plans (ADR 0094 decision 7). The parts a split
-  // family needs are planned from it (engine_family_parts.go), so a card drawn while it is still
+  // family needs are planned from it (internal/engineadmin/family_parts.go), so a card drawn while it is still
   // unknown prices the main file alone — and the press, which does send it, re-plans into three
   // and answers 409 `engine_plan_stale`. The person then accepts the licence again and presses
   // again, which is the "one press" this deployment's ingest is built around, spent twice.
   //
   // Reachable because a family the CP cannot guess is now a real case: the qwen-image-edit
   // families deliberately have no guess rule (a wrong family here silences the row's only mark —
-  // engine_family_guess.go), so the selector is the ONLY place their family ever comes from.
+  // internal/modelsource/family.go), so the selector is the ONLY place their family ever comes from.
   useEffect(() => {
     if (!file) return;
     let live = true;

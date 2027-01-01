@@ -51,7 +51,7 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 		},
 		"initial": func(t *testing.T, name string) { typeInitialPromptInPlace(name, "a follow-up", 0) },
 		"armed notice": func(t *testing.T, name string) {
-			if err := injectArmedNotice(name, "a follow-up", func() {}); err != nil {
+			if err := injectArmedNotice(name, "a follow-up", func() {}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -544,6 +544,9 @@ func TestASlashCommandBehindADraftIsAPrompt(t *testing.T) {
 				}
 				return before
 			})
+			// The held frames read the same until the pane has read the Enter, which a busy host
+			// delays past newHeldPane's short bound. The watch answers as soon as it has.
+			enterObserve = time.Minute
 			m, _ := session.ReadMeta(p.name)
 			sid := session.UUID(m.Dir, m.Name)
 			status.Persist(sid, "idle")

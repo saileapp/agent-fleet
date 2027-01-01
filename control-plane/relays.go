@@ -22,7 +22,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 )
 
@@ -66,7 +68,11 @@ type agentRelay struct {
 	// auditAnswerBudget can extend a detached answer for a longer Agent operation.
 	auditAnswerBudget time.Duration
 	sign              relaySigning // the method and path must be literal: signing looks the request path up
-	wrapped           bool         // registered by hand in routes.go; the row only declares audit and signing
+	// passive: sent by the Console on its own and not by a press, so it is no activity that keeps the
+	// workspace running, like a background GET, and it creates no
+	// workspace and is refused unless one is running.
+	passive bool
+	wrapped bool // registered by hand in routes.go; the row only declares audit and signing
 }
 
 // relayTables is every relay table. A table missing here is neither registered nor consulted.
@@ -79,9 +85,14 @@ var relayTables = [][]agentRelay{
 func registerAgentRelays(mux *http.ServeMux, cfg config) {
 	proxy := newAgentProxyAPI(cfg.mgr)
 	rest := proxy.withResolved(proxy.rest)
+	// restLoginFlow for its check: while a deployment rolls, two Agent processes can answer, and the
+	// later write of the two would take back what the other recorded.
+	passive := proxy.withExisting(proxy.restLoginFlow)
 	for _, table := range relayTables {
 		for _, rl := range table {
-			if !rl.wrapped {
+			if rl.passive {
+				mux.HandleFunc(rl.route, passive)
+			} else if !rl.wrapped {
 				mux.HandleFunc(rl.route, rest)
 			}
 		}
@@ -230,6 +241,8 @@ var (
 	auditHostRe = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$`)
 	// spaceFolderRe is the shape of a space's folder name (spacex.ValidFolder's alphabet and its 48-character limit).
 	spaceFolderRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+	// workProjectIDRe is the shape of a project's id (projectx.newID).
+	workProjectIDRe = regexp.MustCompile(`^prj_[0-9a-f]{16}$`)
 	// auditEnvNameRe is the Agent's own shape for a provider key's environment variable name.
 	auditEnvNameRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
 	// auditOpsConnIDRe is the Agent's own shape for the id of one of several ops connections
@@ -248,10 +261,32 @@ func pathShaped(key string, re *regexp.Regexp) func(*http.Request) string {
 	}
 }
 
+// workProjectWritten reads the id of the project (ADR 0158) from the Agent's answer to a write.
+func workProjectWritten(body []byte) (target, detail string) {
+	var out struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(body, &out) == nil && workProjectIDRe.MatchString(out.ID) {
+		target = out.ID
+	}
+	return target, ""
+}
+
+// projectSessionResumed reads which session of a paused project was started from the Agent's answer.
+func projectSessionResumed(body []byte) (target, detail string) {
+	var out struct {
+		Session string `json:"session"`
+	}
+	if json.Unmarshal(body, &out) == nil && auditSessionNameRe.MatchString(out.Session) {
+		target = out.Session
+	}
+	return target, ""
+}
+
 // auditMCPServer records a change to an MCP server registered under the id in the URL (the
 // body carries env and header values, which are never read).
 func auditMCPServer(verb string) relayAudit {
-	return auditAs("mcp.server."+verb, pathShaped("id", mcpServerIDRe))
+	return auditAs("mcp.server."+verb, pathShaped("id", mcpsignin.ServerIDRe))
 }
 
 var (
@@ -275,7 +310,7 @@ func catalogIssuerConfirmed(body []byte) (target, detail string) {
 	if json.Unmarshal(body, &out) != nil {
 		return "", "unknown"
 	}
-	if mcpServerIDRe.MatchString(out.ID) {
+	if mcpsignin.ServerIDRe.MatchString(out.ID) {
 		target = out.ID
 	}
 	detail = "issuer=unknown"
@@ -288,6 +323,33 @@ func catalogIssuerConfirmed(body []byte) (target, detail string) {
 // catalogIssuerRe is an issuer fit for an audit row: an https URL of bounded length, no spaces or
 // control characters.
 var catalogIssuerRe = regexp.MustCompile(`^https://[!-~]{1,400}$`)
+
+// assistantAnswered names the session a press on an option answered, and says when it is not known
+// whether the answer arrived. The words of the question and the answer stay out of the audit.
+func assistantAnswered(body []byte) (target, detail string) {
+	var out struct {
+		Session string `json:"session"`
+		State   string `json:"state"`
+	}
+	if json.Unmarshal(body, &out) != nil || !assistfacts.SessionName.MatchString(out.Session) {
+		return "", "assistant"
+	}
+	if out.State != "sent" {
+		return out.Session, "assistant (outcome unknown)"
+	}
+	return out.Session, "assistant"
+}
+
+// assistantStarted names the session a press on the Assistant's "Start" made.
+func assistantStarted(body []byte) (target, detail string) {
+	var out struct {
+		Session string `json:"session"`
+	}
+	if json.Unmarshal(body, &out) != nil || !assistfacts.SessionName.MatchString(out.Session) {
+		return "", "assistant"
+	}
+	return out.Session, "assistant"
+}
 
 // elicitationAnswered reads the Agent's answer to a held MCP call's confirmation: the target is
 // "<server id> <tool>", the detail the member's choice ("accept" or "decline") and the session
@@ -311,7 +373,7 @@ func elicitationAnswered(body []byte) (target, detail string) {
 		return "", "unknown"
 	}
 	server, tool := "", ""
-	if mcpServerIDRe.MatchString(out.ServerID) {
+	if mcpsignin.ServerIDRe.MatchString(out.ServerID) {
 		server = out.ServerID
 	}
 	if mcpToolNameRe.MatchString(out.Tool) {

@@ -17,6 +17,7 @@ import { errors } from "./en/errors.ts";
 import { fleetgraph } from "./en/fleetgraph.ts";
 import { gallery } from "./en/gallery.ts";
 import { imggen } from "./en/imggen.ts";
+import { projects } from "./en/projects.ts";
 import { limits } from "./en/limits.ts";
 import { inbox } from "./en/inbox.ts";
 import { memo } from "./en/memo.ts";
@@ -29,6 +30,7 @@ import { schedules } from "./en/schedules.ts";
 import { sandboxes } from "./en/sandboxes.ts";
 import { sessions } from "./en/sessions.ts";
 import { settings } from "./en/settings.ts";
+import { settingsitems } from "./en/settingsitems.ts";
 import { sharing } from "./en/sharing.ts";
 import { tools } from "./en/tools.ts";
 import { usage } from "./en/usage.ts";
@@ -39,6 +41,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...common,
   ...errors,
   ...settings,
+  ...settingsitems,
   ...tools,
   ...memory,
   ...assistant,
@@ -61,6 +64,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...memo,
   ...gallery,
   ...imggen,
+  ...projects,
   ...engines,
   ...fleetgraph,
   ...inbox,

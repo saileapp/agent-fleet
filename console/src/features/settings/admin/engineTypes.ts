@@ -18,7 +18,7 @@ export type EngineBox = {
    *  provider says: the change reaches the next box only (ADR 0074 decision 4). */
   instance_type?: string;
   /** registeredAt: when the EC2 INSTANCE joined the cluster, which is a different fact from
-   *  when the service last changed. See engineBox in control-plane/engine_ecs.go. */
+   *  when the service last changed. See Box in control-plane/internal/enginectl/ecs.go. */
   since?: string;
 };
 
@@ -143,7 +143,7 @@ export type EngineModel = {
    *  is the convention the 探す tab already draws hits with. */
   preview_url?: string;
   thumb_url?: string;
-  /** The page `source` names, composed by the CP (engineSourceURL). Absent when it could not be
+  /** The page `source` names, composed by the CP (modelsource.SourceURL). Absent when it could not be
    *  composed, and the panel branches on THAT rather than parsing the string a second time:
    *  `civitai:<id>` is a model VERSION id and `/models/<id>` opens a different model, and a
    *  `url:` source is the direct download of the weights rather than a page. */
@@ -536,7 +536,7 @@ export type IngestJob = {
    *  none does.
    *
    *  🔴 It is NOT "the file is still in the bucket": the CP has no S3 permission at all (ADR
-   *  0072 review R3) and `deleteModel?purge=1` deletes bytes while leaving the job `done` for
+   *  0072 review R3) and `DeleteModel?purge=1` deletes bytes while leaving the job `done` for
    *  ever. What it answers is who would still be broken by losing the file — which is why a
    *  job with nothing pointing at it is the one that is HARDER to forget: that row is then the
    *  last written record of the key. */
@@ -675,7 +675,7 @@ export type EngineRow = {
   vram_need_model?: string;
   vram_fits?: boolean;
   /** When the controller will stop it by itself. ABSENT is meaningful: pinned on, switched
-   *  off, already stopped, or no demand mark yet — see engineStopETA. Never render a fallback. */
+   *  off, already stopped, or no demand mark yet — see enginectl.StopETA. Never render a fallback. */
   stop_eta?: string;
   idle_secs?: number;
   idle_min_secs?: number;
@@ -714,8 +714,8 @@ export function engineIsExternal(e: EngineRow): boolean {
  *      (decision 7). Every write route answers 400 `engine_not_ours`, so the controls are not
  *      drawn at all — the same reason the reduced tenant_admin panel omits rather than disables.
  *
- * 🔴 DECLARED: `lifecycle` is the row's own field, which the CP emits verbatim (`engine_admin_row.go`
- * `row()`). Never inferred from the URL's shape — a URL that happens to contain `/engine/` must
+ * 🔴 DECLARED: `lifecycle` is the row's own field, which the CP emits verbatim (`internal/engineadmin/row.go`
+ * `Row()`). Never inferred from the URL's shape — a URL that happens to contain `/engine/` must
  * not silently change what a row means (ADR 0053). `managed === false` is required alongside it
  * for the same reason `engineIsExternal` reads the explicit flag: a row that claims to be
  * borrowed while this deployment holds its service is a contradiction, and the half that decides

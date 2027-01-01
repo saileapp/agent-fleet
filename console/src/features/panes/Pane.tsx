@@ -7,7 +7,7 @@ import type { Cell, Pane as PaneT } from "../../layout/types.ts";
 import { ordClass } from "../../layout/badges.ts";
 import { usePaneHover, hoverMatches } from "../../lib/panehover.tsx";
 import { useLayoutStore } from "../../layout/store.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { useSessionUI } from "../sessions/ui.ts";
 import { SessionMenu } from "../sessions/SessionMenu.tsx";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
@@ -31,6 +31,7 @@ import type { DiffEdit } from "../viewer/DiffView.tsx";
 import { ChatView } from "../chat/ChatView.tsx";
 import { ensureConvs, useChatStore, useChatTitles } from "../chat/store.ts";
 import { ConversationMenu } from "../chat/ConversationMenu.tsx";
+import { UntilLeft } from "../chat/useLeft.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { coarsePointer } from "../../lib/device.ts";
 import { findScroller, VIEWER_KINDS } from "../../lib/keyScroll.ts";
@@ -38,6 +39,7 @@ import { useT } from "../../lib/i18n/index.ts";
 import { hintSuffix } from "../keys/keyHint.ts";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { cx } from "../../ui/cx.ts";
 import { isManagedSession } from "../../types/session.ts";
 import type { Session } from "../../types/session.ts";
@@ -54,6 +56,9 @@ import { ImagegenView } from "../imagegen/ImagegenView.tsx";
 import { cachedStudioSummary, ensureStudioList, useStudioCache } from "../imagegen/studioCache.ts";
 import { studioName as studioNameOf } from "../imagegen/studios.ts";
 import { StudioRedirect } from "../imagegen/parts/StudioRedirect.tsx";
+import { ProjectView } from "../projects/ProjectView.tsx";
+import { useProjects, useProjectsStore } from "../projects/store.ts";
+import { AssistantMain } from "../assistant/AssistantMain.tsx";
 import { FleetGraphView } from "../fleetgraph/FleetGraphView.tsx";
 import { MemoryView } from "../memory/MemoryView.tsx";
 import { MemoryEntryView } from "../memory/MemoryEntryView.tsx";
@@ -128,8 +133,8 @@ function EmptyPane({ cell, style, active, tabbed, canSplitRight, canSplitDown, c
         else if (sourceCellId) dir ? onDropSplit(sourceCellId, cell.id, dir) : onSwap(sourceCellId, cell.id);
       }}
     >
-      {tabbed && <div className="pane-tabs" role="tablist" aria-label={tr("display.pane_layout_tabs")} />}
-      {canDrag && <button type="button" className={cx("pane-grip", ordinal ? "pane-ord " + ordClass(ordinal) : "")} draggable onDragStart={(e) => { e.dataTransfer.setData(DND, cell.id); e.dataTransfer.effectAllowed = "move"; }}>{ordinal}</button>}
+      {tabbed && <div className="pane-tabs" data-no-swipe="" role="tablist" aria-label={tr("display.pane_layout_tabs")} />}
+      {canDrag && <button type="button" className={cx("pane-grip", ordinal ? "pane-ord " + ordClass(ordinal) : "")} data-no-swipe="" draggable onDragStart={(e) => { e.dataTransfer.setData(DND, cell.id); e.dataTransfer.effectAllowed = "move"; }}>{ordinal}</button>}
       {/* The sole empty cell is both a brand-new member's first screen (the initial layout is
           an emptyCell, views: [], so no pane exists) and what "close all" leaves. Home there
           gives both a next step. canClose is false exactly for that cell (PaneHost). Other
@@ -301,6 +306,13 @@ function PopulatedPane({
   useEffect(() => {
     if (hasStudioTab && wsRunning) ensureStudioList();
   }, [hasStudioTab, wsRunning]);
+  const { projects, scope: projectsScope } = useProjects();
+  const loadProjects = useProjectsStore((s) => s.load);
+  const hasProjectTab = cell.views.some((v) => v.content.kind === "project");
+  const projectsKnown = projects !== null;
+  useEffect(() => {
+    if (hasProjectTab && wsRunning && !projectsKnown) void loadProjects();
+  }, [hasProjectTab, wsRunning, projectsKnown, projectsScope, loadProjects]);
   const sessionActions = useSessionActions();
   const [tabMenu, setTabMenu] = useState<{ session: string; x: number; y: number; open: boolean } | null>(null);
   const tabMenuSession = tabMenu ? sessionByName.get(tabMenu.session) ?? null : null;
@@ -361,7 +373,9 @@ function PopulatedPane({
   // The session on screen is waiting on the user's answer (#1057). Being on screen already
   // clears its unread dot, but not this: only answering does. A studio pane shows its bound
   // session's mirror, so it counts too.
-  const shownMeta = sessionByName.get(shownSession(pane, sessions));
+  const listCurrent = useSessionListIsCurrent();
+  const shown = useLayoutStore((s) => shownSession(pane, sessions, s.layout));
+  const shownMeta = listCurrent ? sessionByName.get(shown) : undefined;
   const needsYou = !!shownMeta && isWaiting(shownMeta);
   // Sessions with an unseen notification, for the tab dots below. One set for the whole
   // strip: the per-tab hook form would be a hook count that changes with the tab count.
@@ -403,7 +417,9 @@ function PopulatedPane({
         : undefined;
     const studio = studioOf(view);
     const studioName = studio ? studioNameOf(studio, (stamp) => tr("imggen.studio_dated", { when: stamp })) : undefined;
-    return paneTitle(view, session, { shared, chatTitle, gallerySession, studioName });
+    const projectId = view.content.kind === "project" ? view.content.projectId : "";
+    const projectName = projects?.find((p) => p.id === projectId)?.name;
+    return paneTitle(view, session, { shared, chatTitle, gallerySession, studioName, projectName });
   };
   const tabState = (view: PaneView) => {
     if (view.content.kind === "imagegen") {
@@ -473,7 +489,7 @@ function PopulatedPane({
       unread: !!view.session && view.id !== cell.selectedViewId && unreadSessions.has(view.session),
     })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [views, cell.selectedViewId, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache],
+    [views, cell.selectedViewId, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache, projects],
   );
   const onDragStart = (e: RDragEvent) => {
     e.dataTransfer.setData(DND, cell.id);
@@ -549,6 +565,7 @@ function PopulatedPane({
       {tabbed && (
         <div
           className="pane-tabs"
+          data-no-swipe=""
           role="tablist"
           aria-label={tr("display.pane_layout_tabs")}
           onWheel={onTabsWheel}
@@ -653,7 +670,7 @@ function PopulatedPane({
                   )}
                   {state && (
                     <span className={stateClass("pane-tab-state", state.cls)} title={state.text}>
-                      <Icon name={state.icon} spin={state.spin} />
+                      <StateIcon state={state} seed={view.session ?? view.id} />
                     </span>
                   )}
                   {kic && (
@@ -696,12 +713,14 @@ function PopulatedPane({
         />
       )}
       {convTabMenu && (
-        <ConversationMenu
-          c={convList?.find((c) => c.id === convTabMenu.c.id) ?? convTabMenu.c}
-          open={convTabMenu.open}
-          place={(el) => placeFixed(el, convTabMenu.x, convTabMenu.y)}
-          onClose={() => setConvTabMenu((m) => (m ? { ...m, open: false } : m))}
-        />
+        <UntilLeft onLeft={() => setConvTabMenu(null)}>
+          <ConversationMenu
+            c={convList?.find((c) => c.id === convTabMenu.c.id) ?? convTabMenu.c}
+            open={convTabMenu.open}
+            place={(el) => placeFixed(el, convTabMenu.x, convTabMenu.y)}
+            onClose={() => setConvTabMenu((m) => (m ? { ...m, open: false } : m))}
+          />
+        </UntilLeft>
       )}
       {canDrag && (
         // The drag grip doubles as the pane's ordinal chip: a colored number that
@@ -709,6 +728,7 @@ function PopulatedPane({
         <button
           type="button"
           className={cx("pane-grip", ordinal ? "pane-ord " + ordCls : "")}
+          data-no-swipe=""
           title={ordinal ? tr("ui.pane_swap_hint", { ordinal }) : tr("ui.drag_to_swap")}
           draggable
           onDragStart={onDragStart}
@@ -910,6 +930,17 @@ function PopulatedPane({
         <SandboxPane paneId={pane.id} id={pane.content.sandboxId} headerActions={tabHeaderActions} />
       )}
       {pane.content.kind === "home" && <HomeView headerActions={tabHeaderActions} />}
+      {pane.content.kind === "assistant" && <AssistantMain headerActions={tabHeaderActions} />}
+      {pane.content.kind === "project" && (
+        <ProjectView
+          key={pane.content.projectId}
+          paneId={pane.id}
+          projectId={pane.content.projectId}
+          showList={pane.content.showList}
+          active={!!(single || active)}
+          headerActions={tabHeaderActions}
+        />
+      )}
       {pane.content.kind === "memoryEntry" && <MemoryEntryView paneId={pane.id} content={pane.content} headerActions={tabHeaderActions} />}
       {pane.content.kind === "memory" && (
         <MemoryView paneId={pane.id} view={pane.content.memoryView} proposalId={pane.content.proposalId} headerActions={tabHeaderActions} />

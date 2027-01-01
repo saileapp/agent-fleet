@@ -80,7 +80,7 @@ export interface Part {
  *  from a provider: render them as text, and link a URL only through safeWatchUrl. */
 export interface Notice {
   kind: string;
-  sessions?: string[]; // names of the sessions it is about
+  sessions?: string[]; // names of the sessions it is about; kind watch: the child that asked for the watch
   minutes?: number;
   detail?: string;
   events?: NoticeEvent[];
@@ -90,14 +90,21 @@ export interface NoticeEvent {
   source: string;
   type: string; // the watch event type ("pr.checks.failed")
   ref?: string;
+  name?: string; // the provider's name for the subject, instead of ref; absent in a shared view
   url?: string;
   count?: number;
+  result?: string; // how it ended, in the source's own words ("passed", "cancelled")
+  at?: string; // when a timer was due
   items?: NoticeItem[];
+  more?: number; // further items the text left out as well
 }
 
 export interface NoticeItem {
+  role?: string; // what it is to the event ("job", "mention"); absent when it needs no word
   text: string;
   url?: string;
+  state?: string; // the provider's own word for its state ("major_outage")
+  at?: string;
 }
 
 export interface Turn {
@@ -135,6 +142,7 @@ export interface Turn {
   // (docs/log/58 §58.16).
   peerFrom?: string;
   notice?: Notice; // what an Agent notice says; absent from an older Agent or record
+  project?: boolean; // the Agent put a project's text in front of this turn (ADR 0158)
   parts?: Part[];
   sidechain?: boolean;
   compact?: boolean;
@@ -233,6 +241,7 @@ export interface Group {
   source?: string; // user group origin: "operator" = fleet-operator injected (docs/log/30 ②)
   peerFrom?: string; // sender of a source==="peer" group when the Agent named it (Turn.peerFrom)
   notice?: Notice; // Turn.notice; a block with one is never folded with another turn
+  project?: boolean; // Turn.project; never folded with another turn either
 }
 
 // foldParts output: a run of tool traces, or a single passthrough part.

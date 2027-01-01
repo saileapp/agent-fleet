@@ -15,6 +15,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 |---|---|---|---|
 | Start a session — agent, model, effort, start mode | member | workspace action bar → Start | [Start a session](../user/sessions/start.md) |
 | Start in a space — a folder of its own under `~/spaces` for work with no repository, launched straight from Start | member | workspace action bar → Start → Start in a space | [Start work in a space](../user/sessions/spaces.md) |
+| Projects — shared instructions and a list of repositories for the sessions started from them | member | workspace action bar → Start → Start from a project | [Give sessions shared instructions with a project](../user/sessions/projects.md) |
 | Run in a fresh git worktree | member | Start dialog | [Work in parallel with worktrees](../user/sessions/worktrees.md) |
 | Chat mirror — follow and steer a running agent | member | main area | [Reply to a session](../user/sessions/reply.md) |
 | Answer a question, plan, or permission prompt | member | mirror | [Reply to a session](../user/sessions/reply.md); [agents.md](agents.md) for which agents ask |
@@ -57,7 +58,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Use `gh`, `bkt`, `glab` and `tea` in a session, already signed in | member | any session | [Use the GitHub CLI](../user/integrations/github-cli.md), [Use the Bitbucket CLI](../user/integrations/bitbucket-cli.md), [Use the GitLab and Gitea CLIs](../user/integrations/gitlab-gitea-cli.md); the list of signed-in CLIs is in [Commands](cli/README.md#cli-authentication) |
 | Use `jira` in a session, already signed in | member | any session | [Use Jira](../user/integrations/jira.md) |
 | Use `confluence` in a session, already signed in (the Jira connection) | member | any session | [Use Confluence](../user/integrations/confluence.md) |
-| Read Microsoft Teams channels and chats, post, send and reply after a confirmation | member | Settings → Chat, then any session | [Use Microsoft Teams](../user/integrations/teams.md) |
+| Read Microsoft Teams channels and chats, post, send and reply after a confirmation | member | Settings → Connections → Microsoft Teams, then any session | [Use Microsoft Teams](../user/integrations/teams.md) |
 | Have a session watch a Teams channel for mentions of you. Claude Code in Terminal (CLI) can reply without a card once you allow it for the watch | member | ask a session with the Teams tools. Replies without a card require the tenant setting | [Use Microsoft Teams](../user/integrations/teams.md#have-a-session-watch-a-channel) |
 | Let a schedule post to one Teams channel or thread without a confirmation (Claude Code, Terminal (CLI)) | member | Schedules → Details / edit | [Use Microsoft Teams](../user/integrations/teams.md#let-a-schedule-post-by-itself) |
 | Edit and delete Jira comments (`jira issue comment edit` / `delete`) | member | any session | [Use Jira](../user/integrations/jira.md#ask-an-agent) |
@@ -103,13 +104,14 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Not responding badge — the workspace is up but its Agent does not answer | member | beside the workspace power button | [Fix a workspace that will not start or has stopped](../user/troubleshooting/workspace.md#not-responding-appears-beside-the-power-button) |
 | Engine pills — is the chat / image engine up | member | top bar | [Use lcpp](../user/agents/lcpp.md) |
 | Assistant chat | member | Assistants | [Ask an assistant](../user/chat/assistant.md) |
-| Chat bridge — Discord / Slack | member | Settings → Chat | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
+| Assistant's daily summary, messages during the day and To do — what waits for you, with buttons to start or answer | member | Assistants → Assistant | [See what waits for you](../user/chat/assistant.md#see-what-waits-for-you) |
+| Chat bridge — Discord / Slack | member | Settings → Connections → Slack, Discord | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
 | Reply suggestions | member | mirror composer | [Reply to a session](../user/sessions/reply.md#use-reply-suggestions) |
 | Deletion lock | member | session ⋯ menu | [Clear away finished sessions](../user/sessions/cleanup.md#lock-something-against-deletion) |
 | Cleanup and the trash | member | Clean up | [Clear away finished sessions](../user/sessions/cleanup.md#tidy-up-in-bulk-cleanup) |
 | Keyboard system | member | Settings → Keyboard | [Use the keyboard and the command palette](../user/start/shortcuts.md) |
 | Text-to-speech | member | Settings → Read aloud | [Use read-aloud](../user/settings/read-aloud.md) |
-| Skills views — each agent's skills, read-only: personal (Settings) and a repository's (project tree → Skills…) | member | Settings → Skills; repository row menu → Skills… | [Bring your Claude Code setup](../user/agents/bring-claude-setup.md#inspect-skills) |
+| Skills views — each agent's skills, read-only: personal (Settings) and a repository's (left pane → Skills…) | member | Settings → Skills; repository row menu → Skills… | [Bring your Claude Code setup](../user/agents/bring-claude-setup.md#inspect-skills) |
 
 ## Personal settings
 
@@ -117,22 +119,22 @@ Open these options from their tabs in **Settings**. See the [settings reference]
 
 | Feature | Required role | Console location |
 |---|---|---|
-| Agent connections (sign-ins, API keys, endpoints) | member | Model credentials |
-| Agent behaviour (launch defaults, models you don't use, per-agent options) | member | Agents |
+| Agent connections (sign-ins, API keys, endpoints) | member | Agents → the agent's page, or the page under Shared keys and providers |
+| Agent behaviour (launch defaults, models you don't use, per-agent options) | member | Agents → the agent's page |
 | Instructions to agents | member | Agent instructions |
 | Agent Fleet shared memory management | member | Agent memory ([Read and correct agent memory](../user/memory/overview.md)) |
 | Version history of agents' own memory | member | Memory snapshots ([Restore memory from a snapshot](../user/memory/snapshots.md)) |
 | Agent Fleet memory from an agent outside Agent Fleet (off by default) | member | Agent memory → Settings ([Use memory from an external agent](../user/memory/external.md)) |
 | Muse Code contributor mode (off by default) | member | Agents → Muse Code → Behaviour ([Connect Muse Code](../user/agents/muse.md#behavior)) |
-| Git hosting connections | member | Git hosting |
+| Git hosting connections | member | Connections |
 | Internal repositories | member | Internal repos |
-| AWS profiles and SSM | member | AWS profiles/SSM ([Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md)) |
+| AWS profiles and SSM | member | AWS profiles, SSM hosts ([Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md)) |
 | Google Cloud profiles | member | Google Cloud ([Use Google Cloud](../user/integrations/gcloud.md)) |
-| Integration servers and tokens | member | MCP servers (used by sessions) / Outside access → MCP tokens & apps |
-| Search the MCP catalog and add a server (where enabled) | member | MCP servers (used by sessions) → Add from the MCP catalog ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)) |
-| Connect a remote MCP client by signing in (OAuth, when the deployment enables it) — Connected apps, Recent calls | member | Outside access → MCP tokens & apps ([Connect a remote MCP client by signing in](../user/outside/oauth-client.md)) |
+| Integration servers and tokens | member | MCP servers / Access from outside → MCP tokens |
+| Search the MCP catalog and add a server (where enabled) | member | MCP servers → Add from the MCP catalog ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)) |
+| Connect a remote MCP client by signing in (OAuth, when the deployment enables it) — Connected apps, Recent calls | member | Access from outside → Connected apps ([Connect a remote MCP client by signing in](../user/outside/oauth-client.md)) |
 | The "via MCP" badge on input sent through `/mcp` | member | input bubble in the mirror ([Drive your workspace from an external Claude](../user/outside/external-claude.md#how-an-instruction-looks-to-the-session)) |
-| Sign in to a registered MCP server that needs OAuth (Sign in, sign in again, approve extra permission) | member | MCP servers (used by sessions) → Authentication → OAuth ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md#sign-in-to-an-oauth-server)) |
+| Sign in to a registered MCP server that needs OAuth (Sign in, sign in again, approve extra permission) | member | MCP servers → Authentication → OAuth ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md#sign-in-to-an-oauth-server)) |
 | Issue-tracker connections | member | Issue tracker |
 | Usage | member | Agent usage |
 | Limit board (share usage-limit status and view status shared by teammates) | member | Limit board |
@@ -188,7 +190,7 @@ Open these features from **Tenant settings**. See the [tenant administration gui
 | Keys at rest on AWS KMS, and a key of its own for each home | deployment admin | a stack parameter, then a shell | [Put the keys at rest on AWS KMS](../operate/keys/kms.md), [Give each home its own key](../operate/keys/home-keys.md) |
 | The deployment's colour and label (Appearance) | deployment admin (super_admin) | Admin → Appearance | [Tell deployments apart](../operate/run/deployment-label.md) |
 | Pausing an idle deployment | deployment admin | a shell | [Use idle stop and force-stop](../operate/run/idle-stop.md#pause-a-deployment) |
-| Monitoring integrations | deployment admin | Settings → Ops & monitoring | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
+| Monitoring integrations | deployment admin | Settings → Connections → Operations and monitoring | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
 | Slot pool and instance classes | deployment admin | Admin | [deploy-targets.md](deploy-targets.md) |
 | Replacing slots after a launch template change | deployment admin (super_admin) | Admin → Slots | [Replace and stop slots](../operate/aws-ecs/slot-maintenance.md#outdated-slots) |
 | Force-stopping a wedged slot | deployment admin (super_admin) | Admin → Slots → Stop (force) | [Replace and stop slots](../operate/aws-ecs/slot-maintenance.md#stop-a-slot-that-does-not-answer) |

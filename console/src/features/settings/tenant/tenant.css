@@ -1,4 +1,4 @@
-/* The tenant settings modal (tenant/).
+/* Tenant settings (tenant/).
  *
  * One slice of `settings.css` (ADR 0067 / FE-SETTINGS). A class name must appear in exactly
  * one file: every stylesheet in this Console is global, so the same class split across two
@@ -127,8 +127,9 @@
 
 .usage-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 28px;
+  gap: 10px 28px;
   margin-bottom: 14px;
 }
 
@@ -136,6 +137,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  white-space: nowrap;
 }
 
 .us-val {
@@ -596,6 +598,18 @@
   font-size: var(--fs-12);
 }
 
+.add-member > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Wide enough for the longer placeholder (the user_key one); where it is not, the row wraps. */
+.add-member input {
+  flex: 1 1 auto;
+  min-width: min(100%, 18em);
+}
+
 /* member detail */
 .member-head {
   display: flex;
@@ -753,6 +767,41 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+/* Size and limits on a slot pool: machine, home disk and session limits, each with its own editor. */
+.mlim-row + .mlim-row {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.mlim-body:focus {
+  outline: none;
+}
+
+.mlim-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mlim-what {
+  flex: 1;
+  min-width: 0;
+}
+
+.mlim-title {
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+
+.mlim-value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: var(--fs-12);
+  color: var(--dialog-muted);
 }
 
 /* Size and limits: the current values on one line, with the control that changes them at
@@ -913,6 +962,12 @@
 
 .pool-table td {
   white-space: normal;
+}
+
+/* What is said in words keeps a few words to a line: the table scrolls in its box, so it has no need
+   to squeeze them. */
+.pool-table td.pool-td-words {
+  min-width: 11em;
 }
 
 /* IDs, type/AZ and the action buttons never break mid-token. */

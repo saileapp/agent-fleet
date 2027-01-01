@@ -63,6 +63,10 @@ This option appears only when the workspace is connected, the worktree is visibl
 - Progress is shown while archiving, followed by counts of archived, skipped, and failed sessions. Failed sessions and their tabs remain in place.
 - Worktree folders, branches, and files are untouched. Archived sessions can be restored from **"Open archive (restore)"**.
 
+## Archive a schedule's finished sessions
+
+In the **Schedules** view, right-click **Finished N** to archive the finished runs of that schedule, all of them or all but the latest five. See [Scheduled sessions](../fleet/schedules.md#scheduled-sessions).
+
 ## Tidy up in bulk (cleanup)
 
 Press **"Open cleanup (survey & tidy)"** (the trash icon) in the **Repositories** heading to open the **"Clean up"** dialog. Operations are staged so safer actions come before riskier ones.
@@ -88,6 +92,7 @@ Each candidate carries a safety rating and reason:
 - When every pull request of a stopped session is finished and at least one is merged, the reason displays **"PRs merged"** (based on the last fetch).
 - To clear a **Keep** item, stop the session, commit and push changes, or unlock it depending on the reason ([A "Keep" row cannot be cleared](#a-keep-row-cannot-be-cleared)).
 - Archived sessions are excluded from cleanup candidates.
+- A local branch already contained in the checked-out commit of a repository's main working copy is offered as **Safe**. Never offered: `main`, `master`, `develop`, the default branch of `origin`, a branch checked out in any working copy, and a branch with commits its upstream does not have.
 
 > [!WARNING]
 > **Deleting the cache of deleted sessions bypasses the trash and cannot be undone.**
@@ -160,6 +165,10 @@ The row has a running session, uncommitted or unpushed changes, or a deletion lo
 ### A locked session blocks worktree deletion
 
 A session inside the worktree is locked against deletion. Choose **"Unlock (allow deletion)"** in that session's ⋯ menu, then delete the worktree.
+
+### Every working copy counts as locked
+
+The file that records the locks on working copies, `~/.config/agent-fleet/locks.json`, cannot be read. Until it can, no working copy can be deleted, and locking or unlocking one fails with a message that names the file. The repository list shows no lock icon meanwhile. Repair the file, or remove it in a shell session; removing it clears every lock on a working copy, so set the ones you need again.
 
 ### "Delete permanently" is refused
 

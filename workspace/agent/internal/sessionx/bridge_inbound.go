@@ -58,7 +58,7 @@ func agentNotice(origin agents.Origin) bool {
 
 // injectSessionPrompt delivers a free-text prompt into a running session with no HTTP layer —
 // the in-process entry point behind chat-bridge inbound (docs/log/37 P2a). It mirrors
-// HandleSessionInput's {prompt} branch (session_io.go) but returns errors instead of writing
+// HandleSessionInput's {prompt} branch (session_input.go) but returns errors instead of writing
 // an HTTP response, and reuses the same primitives (typeLineAndSubmit / driver Send /
 // markSessionWorking) so behavior can't drift. It refuses to free-text a session with a
 // pending interaction — typed text mis-answers an AUQ, and in the plan / permission
@@ -73,24 +73,29 @@ func agentNotice(origin agents.Origin) bool {
 // each caller retries an error and would type it twice. The Terminal guards never erase text from
 // the input box here: nobody at the Console would see what they took (lateRestoredBlocks).
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
-	return injectPrompt(name, prompt, origin, false, nil)
+	return injectPrompt(name, prompt, origin, false, nil, arrivalOf(origin))
 }
 
-// injectArmedNotice is injectSessionPrompt for a notice whose turn is allowed something: arm runs as
+// injectWaiting is injectSessionPrompt for a text that has waited since then.
+func injectWaiting(name, prompt string, origin agents.Origin, since time.Time) error {
+	return injectPrompt(name, prompt, origin, false, nil, arrival{Time: since})
+}
+
+// injectArmedNotice is injectWaiting for a notice whose turn is allowed something: arm runs as
 // the last step before the text goes out, so that no other input can have started the turn. A Managed
 // session is never armed.
-func injectArmedNotice(name, prompt string, arm func()) error {
-	return injectPrompt(name, prompt, agents.Origin{Kind: agents.OriginNotice}, false, arm)
+func injectArmedNotice(name, prompt string, arm func(), since time.Time) error {
+	return injectPrompt(name, prompt, agents.Origin{Kind: agents.OriginNotice}, false, arm, arrival{Time: since})
 }
 
 // injectLiveSessionPrompt is injectSessionPrompt for a session that must already be running: a
 // Managed one is reached through its live handle only and is never resumed for this, so a stop
 // that lands after the caller looked is not undone by the delivery (errInjectNotRunning).
 func injectLiveSessionPrompt(name, prompt string, origin agents.Origin) error {
-	return injectPrompt(name, prompt, origin, true, nil)
+	return injectPrompt(name, prompt, origin, true, nil, arrivalOf(origin))
 }
 
-func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm func()) error {
+func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm func(), arrived arrival) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return ErrInjectEmpty
@@ -115,14 +120,15 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	}
 	if origin.IsMember() { // the chat bridge's replies; every automatic caller has its own origin
 		notePersonAct(name)
+		memberWrote(name)
 	}
-	if err := injectRefusal(name, origin); err != nil {
+	if err := injectRefusal(name, origin, arrived); err != nil {
 		return err
 	}
 	// Read before any wait: a stop delivered from here on must not be undone by this send.
 	stops := stopCount(name)
 	if meta.DriverKind() == session.DriverManaged {
-		return injectManagedPrompt(lease, meta, prompt, origin, liveOnly)
+		return injectManagedPrompt(lease, meta, prompt, origin, liveOnly, arrived)
 	}
 	tn := session.TmuxName(name)
 	if !tmuxx.HasSession(tn) {
@@ -177,7 +183,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	// this look still stops the next send. The lock is held until then, so no stop runs between.
 	lift := noLift
 	plan := ""
-	marks := &promptMarks{name: name, prompt: prompt} // from the text going out until the working mark is written
+	marks := &promptMarks{name: name, prompt: prompt, arrived: arrived, within: agentNotice(origin)} // from the text going out until the working mark is written
 	defer marks.release()
 	guard := func() error {
 		// The plan pending as the looks start, and again after them when there was none: a
@@ -209,6 +215,9 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 				return injectBootRefusal(err)
 			}
 		}
+		if err := askRefusal(name, origin, arrived); err != nil {
+			return err
+		}
 		if err := armRefusal(name, origin); err != nil {
 			return err
 		}
@@ -224,13 +233,16 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		return nil
 	}
 	teamsx.CloseRun(name)
-	err = typeLineAndSubmitGuarded(marks, pane, guard, func() error { return dialogBeforeEnter(name, pane, plan) })
+	err = typeLineAndSubmitGuarded(marks, pane, guard, func() error { return beforeEnter(name, pane, plan, origin.IsMember()) })
 	if err == nil || !errors.Is(err, errPromptNotTyped) {
 		lift()
 	}
 	if err != nil {
 		if arm != nil {
 			teamsx.CloseRun(name) // whatever turn comes next is not known to be this notice's
+		}
+		if !origin.IsMember() && stoppedByPause(err) {
+			return errInjectPaused // not submitted; a text left in the box ends with the pane
 		}
 		if errors.Is(err, errPromptNotTyped) {
 			return unwrapRefusal(err)
@@ -291,7 +303,7 @@ func unwrapRefusal(err error) error {
 	case errors.Is(err, errSubmitStopped):
 		return errInjectStopped
 	}
-	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped, errInjectNotRunning} {
+	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped, errInjectNotRunning, errInjectPaused} {
 		if errors.Is(err, r) {
 			return r
 		}
@@ -300,14 +312,30 @@ func unwrapRefusal(err error) error {
 }
 
 // injectRefusal is the state injectSessionPrompt refuses on: a pending interaction (typed text
-// mis-answers it), and for an Agent notice a live stop-after-turn arm. It is read once before the
-// pane is resolved, and its two halves again immediately before the send, because a wait in between
+// mis-answers it), for an automatic text also a question that waits without a dialog, and for an
+// Agent notice a live stop-after-turn arm. It is read once before the
+// pane is resolved, and its parts again immediately before the send, because a wait in between
 // (the boot, the terminal lock and the turn mark, a Managed resume) can outlast the first reading.
-func injectRefusal(name string, origin agents.Origin) error {
+func injectRefusal(name string, origin agents.Origin, arrived arrival) error {
 	if err := blockedRefusal(promptBlocker(name)); err != nil {
 		return err
 	}
+	if err := askRefusal(name, origin, arrived); err != nil {
+		return err
+	}
 	return armRefusal(name, origin)
+}
+
+// askRefusal keeps an automatic text out of a pane that would take it as the member's answer, and out
+// of a session whose project is paused.
+func askRefusal(name string, origin agents.Origin, arrived arrival) error {
+	if err := errOfArrival(arrivalRefusal(name, arrived)); err != nil {
+		return err
+	}
+	if !origin.IsMember() && holdsAutomaticText(name) {
+		return errInjectQuestionPending
+	}
+	return nil
 }
 
 // blockedRefusal is the refusal for promptBlocker's state st, nil when nothing is pending.
@@ -366,7 +394,7 @@ func rearmAfterNotice(name string) {
 
 // injectManagedPrompt is the managed-session (no tmux pane) counterpart — the non-HTTP core
 // of handleManagedInputPrompt (session_io.go).
-func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string, origin agents.Origin, liveOnly bool) error {
+func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string, origin agents.Origin, liveOnly bool, arrived arrival) error {
 	if err := lease.Check(meta.Name); err != nil {
 		return err
 	}
@@ -383,10 +411,8 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 		}
 		defer release()
 		h, err = liveManagedHandle(d, meta)
-	} else if deliberateOrigin(origin) {
-		h, err = resumeManagedDeliberate(d, meta)
 	} else {
-		h, err = resumeManaged(d, meta)
+		h, err = resumeManagedJudged(d, meta, true, deliberateOrigin(origin), !origin.IsMember())
 	}
 	if err != nil {
 		return err
@@ -394,6 +420,9 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 	// The resume can take a while; an arm set meanwhile still holds the notice back.
 	if agentNotice(origin) && stopArmLive(meta.Name) {
 		return errInjectStopArmed
+	}
+	if err := errOfArrival(arrivalRefusal(meta.Name, arrived)); err != nil {
+		return err
 	}
 	if err := h.Send(agents.TurnInput{Prompt: prompt, Origin: origin}); err != nil {
 		return err

@@ -330,6 +330,24 @@ describe("LimitHistoryView", () => {
     expect(document.querySelector(".lh-chart")).toBeNull();
   });
 
+  it("stays when the nickname is refused because another user signed in", async () => {
+    apiJSON.mockResolvedValue(err(403, "signed_in_as_other"));
+    await mount();
+    await act(async () => {
+      (document.querySelector(".lh-legend li button") as HTMLButtonElement).click();
+    });
+    const input = document.querySelector(".lh-legend input") as HTMLInputElement;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(input, "x");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (document.querySelector(".lh-legend form") as HTMLFormElement).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector(".lh-chart")).not.toBeNull();
+  });
+
   it("draws the forecast band and says when it may run out", async () => {
     const f = {
       state: "forecast",
@@ -540,7 +558,14 @@ describe("LimitHistoryView", () => {
   it("labels the axes and each account's newest reading", async () => {
     await mount();
     expect(document.querySelectorAll(".lh-yaxis span")).toHaveLength(5);
-    expect(document.querySelectorAll(".lh-xaxis span").length).toBeGreaterThan(2);
+    const dates = Array.from(document.querySelectorAll<HTMLElement>(".lh-xaxis span"));
+    expect(dates.length).toBeGreaterThan(2);
+    // Each date hands its place to the stylesheet, which keeps the outermost ones inside the axis.
+    for (const d of dates) {
+      const at = Number(d.style.getPropertyValue("--at") || NaN);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(at).toBeLessThanOrEqual(1);
+    }
     expect(document.querySelector(".lh-now")).not.toBeNull();
     const latest = Array.from(document.querySelectorAll(".lh-latest li")).map((li) => li.textContent);
     expect(latest.length).toBe(2);

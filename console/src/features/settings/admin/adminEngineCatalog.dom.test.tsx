@@ -356,7 +356,7 @@ describe("model catalogue pane", () => {
 
   // 🔴 The other half of the family trigger, and the one that costs without buying anything: a
   // family the CP names ITSELF must not re-plan. The plan that carried it was already built from
-  // it (enginePlanFor falls back to its own guess when the body names none), so asking again
+  // it (EnginePlanFor falls back to its own guess when the body names none), so asking again
   // returns the identical plan — a second upstream read of the main file AND of every part, and a
   // card that blanks and redraws because the effect opens with setPlan(null)/setAccepted(false).
   // Measured before this was fixed: 2 on open for a family the CP can name, 1 for one it cannot.
@@ -392,12 +392,12 @@ describe("model catalogue pane", () => {
 
   // 🔴 The family the operator picks has to reach the PLAN, not only the press (ADR 0094 decision
   // 7 — "one press" only holds if the card shows what the press will do). The parts a split family
-  // needs are planned from its family (engine_family_parts.go), so a card drawn before anybody
+  // needs are planned from its family (internal/engineadmin/family_parts.go), so a card drawn before anybody
   // chose one lists the main file alone: the operator accepts a licence and a size for one file,
   // presses, and the CP re-plans into three — 409 `engine_plan_stale`, licence reset, press again.
   //
   // It is the qwen-image-edit families that made this reachable: they are the first with parts and
-  // deliberately no guess rule (a wrong family here is worse than none — engine_family_guess.go).
+  // deliberately no guess rule (a wrong family here is worse than none — internal/modelsource/family.go).
   it("re-plans when the operator picks the family, so the card shows the parts the press will fetch", async () => {
     mockEngines([{ ...imageRow, base_models: ["sdxl", "qwen-image-edit-2511"] }]);
     const resolveBodies: (Record<string, unknown> | undefined)[] = [];

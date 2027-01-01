@@ -134,7 +134,9 @@ Two conventions recur in them:
   outside Agent Fleet. Rows an automatic re-read added are highlighted for a few seconds
   (`.fs-new`).
 - **`core/api/client.ts` is the only door to the network.** It replaces `window.fetch`, so
-  every request — including a bare `fetch` — carries the `X-AF-Tenant` header. WebSockets,
+  every request — including a bare `fetch` — carries the `X-AF-Tenant` header, and every write to
+  the Control Plane also `X-AF-User`, the user the page is open as. A write that is held back
+  and sent later pins both as they were when it was made. WebSockets,
   new tabs and downloads cannot, and pass `?tenant=` instead
   ([05 §5.4](05-api.md#54-cross-cutting-rules)). The rules a caller relies on:
   - `api()` **does not reject on an HTTP error**; it resolves with `{error: {code, …}}`.
@@ -260,21 +262,55 @@ shape a change has to fit.
     transcript wraps (`overflow-wrap: anywhere`), and a vertically read surface declares
     `[data-swipe-y]`, so horizontal overflow there is by definition an accident. **Do not
     loosen the test itself**: code and diff views genuinely pan both ways.
-- **Three settings dialogs**: personal settings, tenant settings (a tenant
-  administrator's) and admin (the deployment administrator's). Which tabs exist and where
+- **One full-screen settings screen** (ADR 0162): it holds personal settings, tenant settings
+  (a tenant administrator's) and admin (the deployment administrator's). Which tabs exist and where
   they sit is [guide/ref/settings.md](../../guide/ref/settings.md). The rules for a change:
-  - Personal settings is a grouped rail (`GROUPS` in
-    `features/settings/SettingsDialog.tsx`); a phone drills rail → content. Section keys
+  - The screen has a bar of scopes and, in each, a grouped rail (`GROUPS` in
+    `features/settings/SettingsScreen.tsx`); a phone drills rail → content. Section keys
     are deep-link ids (`openSettings(section)`), so keep them when the rail is
-    reorganised; `settingsRail.dom.test.tsx` pins which group a section sits in.
+    reorganised; `settingsRail.dom.test.tsx` pins the scope and the group a section sits in.
+    The scope follows from the section and is not asked for or stored.
+  - The tenant's pages come from `features/settings/tenant/useTenantPages.tsx`, the deployment's
+    from `features/settings/admin/useAdminPages.tsx`; both give the screen the same thing
+    (`parts/orgPages.ts`). Their keys overlap the personal ones (`mcp`, `usage`), so the store says
+    whose pages are shown (`settingsArea`).
+    The head of the screen always names the tenant being edited, on a phone inside a page too.
+  - The screen is a `ui/Modal` the size of the window: the work screen stays mounted behind it,
+    and Back, Esc and the return of the focus are the ones of every dialog.
+  - A form that keeps its input until a save reports it with `useReportDirty` or
+    `useReportEdited` (`parts/dirtyScope.tsx`), so that leaving the page asks first. Everything
+    that leaves, for another page, tenant or member too, goes through `leaveSettingsPage` in `features/settings/store.ts`. What a page shows
+    behind the screen it hands to `closeSettingsThen`: a statement after `closeSettings()` would run
+    even when the member stays.
+  - Every setting has an entry in `features/settings/items` and its element carries
+    `data-settings-item`. `?settings=<id>` on the Console's URL opens it (`items/link.ts`).
+    What can hide an item has to open for it: a disclosure says what it `holds`, a page with
+    views names the item's `view`, and an item another setting hides names it in `needs`,
+    and one that only some deployments can have names what it `requires`.
+  - Tenant settings and admin have entries too, in lists of their own (`items/tenant.ts`,
+    `items/deployment.ts`), each with the role that sees it. They hold no value: whatever
+    proposes, backs up or restores settings reads the personal list only. The same
+    `?settings=<id>` opens them; `&tenant=<slug>` names the tenant of a `tenant.*` item, and
+    without it the tenant last used there opens. A link gives no access: a tenant the member does
+    not administer is refused, and Admin shows nothing to anyone but a deployment administrator.
+    `<scope>.<section>` (`tenant.network`) is the address of a page as a whole.
+  - The settings search (`features/settings/search`) covers all three lists. `orgGates.ts` decides
+    which entries of tenant settings and admin it finds, by role first and then by what the
+    deployment answered; a page or item that is drawn only on some deployments goes there too.
+  - In an assistant's answer `[…](?settings=<id>)` becomes a link to that setting
+    (`viewer/parts/mdSettingsLinks.ts`). The guide assistant takes the ids from
+    `workspace/agent/knowledge/settings-links.md`, which `items/linksDoc.test.ts` generates from
+    the lists and checks; after changing a list or a label, run that test with `AF_UPDATE_SETTINGS_LINKS=1`.
+  - **Showing a setting never saves one.** Opening a link only opens
+    (`SettingsScreen.item.dom.test.tsx` and `orgItemLink.dom.test.tsx` open every page and expect no write).
   - A tab whose capability the deployment lacks is not shown at all — for example cloud
     cost without an AWS bill, and preview subdomains where none are issued.
-  - Admin functions are a separate dialog, never mixed into personal settings.
-  - **The tenant settings and admin dialogs share one shell, and one tenant's surface is
-    one component** (`features/settings/tenant/tenantScope.tsx`). The admin rail has two
+  - Admin functions are never mixed into personal settings: they have a scope of their own.
+  - **One tenant's surface is one component** (`features/settings/tenant/tenantScope.tsx`), in
+    tenant settings and in admin. The admin rail has two
     levels; opening a tenant swaps the whole rail into that tenant. It is the same tenant
     seen from two entrances, so the IA is not duplicated.
-  - What a dialog shows or hides is guidance only. **The server decides permissions.**
+  - What a screen shows or hides is guidance only. **The server decides permissions.**
 
 ## 2.6 The display system
 
@@ -293,11 +329,17 @@ shape a change has to fit.
   (`console/scripts/kindcolor/`).
 - **Icons split by role**: chrome is monochrome codicons following `currentColor`; file
   types are coloured SVGs resolved by extension (`lib/fileicons.ts`, `ui/FileIcon.tsx`).
-- **UI preferences are stored per user on the server** (`GET/PUT /api/env/ui-prefs`,
-  `lib/settings.ts`). `localStorage` is the immediate cache and a debounced `PUT`
-  persists. At boot `hydrateUIPrefs()` merges with the server copy winning, except for a
-  local change not yet saved, which stands and goes out with the next save. A read that
-  failed is never taken for an empty server. Some keys are **device-local** and never leave
+- **UI preferences are stored per user on the server** (`GET /api/env/ui-prefs`,
+  `POST /api/env/ui-prefs/edit`, `lib/settings.ts`). `localStorage` is the immediate cache
+  and a debounced save persists. At boot `hydrateUIPrefs()` merges with the server copy
+  winning, except for a local change not yet saved, which stands and goes out with the next
+  save. A read that failed is never taken for an empty server. A save sends only the places
+  that differ from the server copy, each with the value last read there
+  (`lib/settings/edits.ts`). When another tab or device has changed one of them, the Agent
+  stores nothing (409); the tab reads the copy again, keeps the other's value for the same
+  setting and says so (`prefsConflictToast.ts`), and sends the rest. Data that grows by
+  itself, such as learned replies, is sent again without a word. An Agent from before the
+  route gets the whole object by `PUT` until the workspace restarts. Some keys are **device-local** and never leave
   the browser — the theme, the surface colours, the layout profile and the read-aloud
   switch, for example (`DEVICE_LOCAL`). When saving fails, the Console says so
   (`PrefsSyncBanner`).
@@ -399,6 +441,10 @@ result).
   the css-dup ceiling, vitest, two checks in real headless Chromium (`pdf:check`, `doc:check`) and the build.
 - The other scripts in `package.json` (screenshots, mirror and viewer scroll checks, the
   contrast check and more) drive a real headless browser too, but they are run by hand and
-  are not in CI.
+  are not in CI. After changing a settings page or a row that settings share, run
+  `npm run build && npm run settings:widths`: it opens every settings page at 390, 585, 800 and
+  1280 px and fails on text crushed to a few characters a line, cut off or cut short
+  (`--locale en`, `--only <page,page>`, `--out <dir>` for pictures). `e2e.yml` runs it over the
+  four pages that broke (#7603).
 - **End to end**: `console-e2e/` (Playwright), a real browser through the CP to a real
   container ([10 §10.4](10-development.md#104-testing)).

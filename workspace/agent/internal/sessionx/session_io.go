@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"sort"
@@ -19,12 +18,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/kinds"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -64,633 +64,6 @@ func paneModeReader(kind string) (agents.PaneModeReader, bool) {
 // their Workspace: send a prompt, poll status, read the reply. Built on the
 // existing primitives — tmux send-keys, the session-status hooks (working|idle|
 // question), and the claude jsonl transcript — so this is the only new Agent code.
-
-// HandleSessionInput (POST /sessions/{name}/input {prompt}) types a prompt into a
-// session and submits it. Returns immediately; the caller polls /status then
-// /output for the reply.
-func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
-	// True only when HandleSessionMCPInput (session_mcp.go) delegated here: its route is not in
-	// the CP's agent-proxy allowlist, and the context key is unexported, so nothing a client
-	// sends can claim the MCP origin on this route.
-	fromMCP := r.Context().Value(mcpDeliveryKey{}) != nil
-	name := r.PathValue("name")
-	if !session.ValidName(name) {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
-		return
-	}
-	// Body is one of:
-	//   {prompt}      type text + Enter (the composer / a single-select answer).
-	//   {keys:[...]}  send named keys — drive the AskUserQuestion modal by navigation
-	//                 (Down/Space/Enter/Right).
-	//   {seq:[...]}   an ORDERED mix of named keys and literal text ({k}|{t}) — answer a
-	//                 question via its "Type something" free-text row: move down to it,
-	//                 type, Enter. This is what plain {keys} can't do.
-	var body struct {
-		Prompt string   `json:"prompt"`
-		Keys   []string `json:"keys"`
-		Seq    []struct {
-			K string `json:"k"` // a whitelisted named key
-			T string `json:"t"` // literal text (send-keys -l)
-		} `json:"seq"`
-		// ReportTo (docs/log/30) arms a one-shot session report to this conversation once
-		// the prompt's turn reaches an awaiting-input state. Sent by the af_write MCP's
-		// send_to_session, which carries its own conversation id (--conv).
-		ReportTo string `json:"report_to"`
-		// Confirm (docs/log/38, delivery confirmation) makes the {prompt} path block
-		// until the prompt provably started a turn, self-heal once, and answer 502
-		// delivery_unconfirmed otherwise. Set by unattended senders (the CP
-		// scheduler's reuse send) whose prompt is always a real task; NOT for
-		// turnless UI slash commands (/model …).
-		Confirm bool `json:"confirm"`
-		// WhenReady defers a {prompt} to the launch-task delivery loop
-		// (deliverInitialPrompt): wait for tmux + the CLI's own composer, type, nudge
-		// Enter once the paste window closed, verify. Answers 202 immediately — the
-		// caller does not wait for the boot. It is the create call's `initial_prompt`
-		// for the one case that cannot use it: the Console's Start work button
-		// uploads pasted attachments TO the session, so the prompt text only becomes
-		// final after the session exists. Plain {prompt} only, and not combined with
-		// report_to / peer_from / confirm (those own their own delivery semantics).
-		WhenReady bool `json:"when_ready"`
-		// Source attributes an injection's origin for the mirror badge (docs/log/38):
-		// "schedule" / "schedule-manual" from the CP scheduler; anything else alongside a
-		// report_to (incl. empty — the operator MCP) records as "operator". Whitelisted
-		// server-side. A schedule origin is remembered WITHOUT report_to as well: a
-		// schedule with completion reporting off carries no report_to, but it was still
-		// injected.
-		Source string `json:"source"`
-		// PeerFrom marks this as a session-to-session message and names the SENDING
-		// session (docs/log/58 / ADR 0041). It is not a badge string the caller picks: the
-		// server validates it, refuses report_to alongside it, builds the envelope
-		// itself and applies the peer rate limit. See session_peer.go for why those
-		// invariants live server-side.
-		PeerFrom string `json:"peer_from"`
-		// PeerIntent is the message's kind (request / question / answer / notice) and is
-		// REQUIRED alongside peer_from. The server derives the reply policy from it and
-		// puts both in the envelope (docs/log/58 §58.14) — the sender picks what it is, never
-		// what the receiver owes back.
-		PeerIntent string `json:"peer_intent"`
-		// ScheduleID and ScheduleSlot name the scheduled run a CP scheduler send belongs to,
-		// so a Managed session that drops the prompt before it runs can record that run as not
-		// executed (#1257). Read only alongside a schedule source.
-		ScheduleID   string `json:"schedule_id"`
-		ScheduleSlot string `json:"schedule_slot"`
-		// LimitResume says whether that schedule was a usage-limit resume when the scheduler took it
-		// up (refuseScheduledResume). A Control Plane that does not send it leaves it nil.
-		LimitResume *bool `json:"limit_resume"`
-		// ScheduleDelivery is the run's own targets and silent sentinel (#1560), sent only
-		// when the schedule asks for more than its report to report_to.
-		ScheduleDelivery *chatx.ScheduleDelivery `json:"schedule_delivery"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_body", "invalid JSON body")
-		return
-	}
-	// Source is a client-supplied field on the shared /input route, so the MCP origin is
-	// stamped here from the route and a caller-supplied "mcp" is erased: otherwise the Console
-	// could badge its own input as an assistant's.
-	if fromMCP {
-		body.Source = TurnSourceMCP
-	} else if body.Source == TurnSourceMCP {
-		body.Source = ""
-	}
-	if len(body.Keys) == 0 && len(body.Seq) == 0 && strings.TrimSpace(body.Prompt) == "" {
-		httpx.WriteErr(w, http.StatusBadRequest, "empty_prompt", "prompt, keys or seq is required")
-		return
-	}
-	// The queue envelope is written only by a queue's own create (session_queue.go); typed
-	// here it would make the text after it read as the member's standing instruction.
-	if queueEnvelopeForged(body.Prompt) {
-		httpx.WriteErr(w, http.StatusBadRequest, "queue_forged_envelope", queueForgedMessage)
-		return
-	}
-	// Each key/seq step is paced (~90ms gaps for TUI re-render), so an unbounded list
-	// would let one request occupy the handler for minutes — cap it. Real drivers
-	// (question modals, navigation) use a handful of steps.
-	const maxInputSteps = 256
-	if len(body.Keys) > maxInputSteps || len(body.Seq) > maxInputSteps {
-		httpx.WriteErr(w, http.StatusBadRequest, "too_many_steps",
-			fmt.Sprintf("keys/seq must have at most %d elements", maxInputSteps))
-		return
-	}
-	// The lifecycle gate (ADR 0115 decision 11.1), held from every check below through the
-	// commit: typed and confirmed, accepted by the driver, or spooled as a pending peer
-	// message. A delivery that already holds the lease passes it on the request's context.
-	lease, err := lifegate.Enter(r.Context(), name)
-	if err != nil {
-		var moved *lifegate.MovedError
-		if errors.As(err, &moved) {
-			noteBookingRefusedDuringMove(name, body.Source, body.ScheduleID, time.Now())
-		}
-		writeGateErr(w, err)
-		return
-	}
-	defer lease.Release()
-	// A usage-limit resume whose booking was cancelled (a route switch, an early move) is dead
-	// even if the scheduler fired it before the delete reached it.
-	if refuseScheduledResume(name, body.Source, body.Prompt, body.ScheduleID, body.LimitResume) {
-		httpx.WriteErr(w, http.StatusConflict, "rate_limit_booking_cancelled",
-			"this usage-limit resume was cancelled and is not delivered")
-		return
-	}
-	// Peer send (docs/log/58 / ADR 0041). Every invariant is satisfied here before the
-	// request joins the ordinary injection path. It sits BEFORE the managed/tui split for
-	// the same reason as the self-report hint line: otherwise one of the two paths slips
-	// through unchecked.
-	if body.PeerFrom == "" && strings.TrimSpace(body.PeerIntent) != "" {
-		// An intent on a non-peer injection gets no envelope. Ignoring it silently would
-		// let the caller send a bare prompt while believing it conveyed the reply policy,
-		// so reject instead.
-		httpx.WriteErr(w, http.StatusBadRequest, "peer_intent_without_from",
-			"peer_intent は peer_from と一緒にのみ指定できます")
-		return
-	}
-	autoPeer := false // a peer message that is an automatic reviewer's reply (planReviewerAutoReply)
-	if body.PeerFrom == "" && len(body.Keys) == 0 && len(body.Seq) == 0 {
-		body.Prompt = wrapRateLimitDelivery(name, body.Prompt, body.Source, body.ScheduleID)
-	}
-	if body.PeerFrom != "" {
-		// Non-interference with arming is enforced structurally: a request carrying both
-		// is refused. If a caller bug put a peer message on the instruction ledger, the
-		// reconciler would mistake it for a new user instruction (ADR 0041 decision 4;
-		// same shape as the early-settle incident in docs/log/51).
-		if body.ReportTo != "" {
-			httpx.WriteErr(w, http.StatusBadRequest, "peer_with_report_to",
-				"peer_from と report_to は同時に指定できません（peer メッセージは指示台帳に載せません）")
-			return
-		}
-		if len(body.Keys) > 0 || len(body.Seq) > 0 {
-			httpx.WriteErr(w, http.StatusBadRequest, "peer_needs_prompt",
-				"peer_from は {prompt} 経路でのみ使えます")
-			return
-		}
-		if err := peerValidateMessage(body.Prompt); err != nil {
-			writePeerErr(w, err)
-			return
-		}
-		dst, err := peerPolicy(body.PeerFrom, name)
-		if err != nil {
-			writePeerErr(w, err)
-			return
-		}
-		autoPeer = planReviewerAutoReply(dst, body.PeerFrom)
-		reply, err := peerResolveIntent(body.PeerIntent)
-		if err != nil {
-			writePeerErr(w, err)
-			return
-		}
-		delivery, isDelivery := pendingDeliveryOf(r)
-		armedAt := time.Now()
-		if !isDelivery {
-			// allow arms the duplicate guard before the outcome is known. A send that ends in an
-			// error (delivery_unconfirmed included) is not known to have arrived, so it disarms
-			// again: refusing the retry as a duplicate is what left the sender with no way to
-			// get the message through (#2741). A 2xx, queued included, keeps it armed.
-			rw := &statusRecorder{ResponseWriter: w}
-			w = rw
-			msg := strings.TrimSpace(body.Prompt)
-			defer func() {
-				if rw.status >= 300 {
-					peerRate.release(body.PeerFrom, name, msg, armedAt)
-				}
-			}()
-		}
-		if isDelivery {
-			// A queued message (peer_pending.go) was counted when it was queued; the rate is
-			// re-checked here, not counted again.
-			err = peerRate.check(body.PeerFrom, time.Now())
-		} else {
-			// A target waiting on its user takes the message into its pending spool rather than
-			// refusing it, and so does one that already holds queued messages, which keeps
-			// them in order (peer_pending.go).
-			blockedOn, n, qerr := enqueueDecision(name, dst, body.PeerFrom, strings.TrimSpace(body.PeerIntent), body.Prompt, autoPeer || r.Context().Value(autoInputKey{}) != nil,
-				func() error {
-					return peerRate.allow(body.PeerFrom, name, strings.TrimSpace(body.Prompt), armedAt)
-				})
-			if _, ok := qerr.(*peerRejection); ok {
-				writePeerErr(w, qerr)
-				return
-			} else if qerr != nil {
-				httpx.WriteErr(w, http.StatusInternalServerError, "peer_queue_failed", qerr.Error())
-				return
-			}
-			if blockedOn != "" {
-				// Queued behind the target's dialog, but the reviewer's verdict is final now.
-				notePlanReviewerReply(dst, body.PeerFrom, body.Prompt)
-				writePendingQueued(w, name, blockedOn, n)
-				return
-			}
-			err = peerRate.allow(body.PeerFrom, name, strings.TrimSpace(body.Prompt), armedAt)
-		}
-		if err != nil {
-			writePeerErr(w, err)
-			return
-		}
-		// Fleet graph write site ⑥ (ADR 0041 / 0096 decision 4): recorded on the RAW message,
-		// before the envelope wraps it — the excerpt is for a human reading the graph, not
-		// the delivery machinery.
-		if !isDelivery { // a queued message is recorded once it is delivered (peer_pending.go)
-			fleetgraph.RecordPeer(body.PeerFrom, name, strings.TrimSpace(body.PeerIntent), body.Prompt)
-			notePlanReviewerReply(dst, body.PeerFrom, body.Prompt)
-		}
-		// The server builds the envelope; the caller never does, so it can neither be
-		// forgotten nor forged.
-		body.Prompt = peerEnvelope(body.PeerFrom, strings.TrimSpace(body.PeerIntent), reply, body.Prompt)
-		if isDelivery {
-			body.Prompt = agents.MarkHeldEnvelope(body.Prompt, delivery.queuedAt)
-		}
-		// Unattended path, so delivery confirmation is mandatory. Answering 200 on the
-		// keystroke alone would let the sending model proceed as if the message landed.
-		body.Confirm = true
-	}
-	// docs/log/51 Phase 3, self-report fast path: only an instruction that owes a report
-	// (one carrying report_to) gets the extra "call af_report when you are done" line. It
-	// sits before the managed/tui split so both paths get the same line — after the split
-	// one of them would miss it.
-	delivery := scheduleDeliveryOf(body.Source, body.ScheduleID, body.ScheduleSlot, body.ScheduleDelivery)
-	if body.ReportTo != "" || delivery != nil {
-		if m, ok := session.ReadMeta(name); ok {
-			body.Prompt = withSelfReportHint(body.Prompt, m)
-		}
-	}
-	if delivery != nil {
-		delivery.PromptSum = chatx.PromptSum(body.Prompt) // the text as it lands in the transcript
-	}
-	// What the member typed (a prompt, a key press, an answer's keys) is an act of a person; an
-	// input that carries any field of an automatic origin is not.
-	if !inputCarriesOrigin(body.Source, body.PeerFrom, body.PeerIntent, body.ReportTo, body.ScheduleID, body.ScheduleSlot, body.ScheduleDelivery != nil) {
-		notePersonAct(name)
-	}
-	// A managed session's {prompt} has no tmux pane (it goes through app-server), so route
-	// it to ThreadHandle.Send before the tmux existence check. Callers that hit /input
-	// directly — send_to_session (the af_write MCP tool) and friends — do not know about
-	// tui vs managed, so without this branch a live session always got not_running. Same
-	// reason as /turn's handleManagedTurn. {keys}/{seq} (raw TUI driving) stays tui-only.
-	if len(body.Keys) == 0 && len(body.Seq) == 0 {
-		if meta, ok := session.ReadMeta(name); ok && meta.DriverKind() == session.DriverManaged {
-			handleManagedInputPrompt(lease, w, meta, body.Prompt, nil, "", body.ReportTo, body.Source, body.PeerFrom,
-				scheduleRefOf(body.Source, body.ScheduleID, body.ScheduleSlot), delivery,
-				!autoPeer && r.Context().Value(autoInputKey{}) == nil && deliberateInput(body.Source, body.PeerFrom, body.ScheduleID, body.ScheduleSlot, body.ScheduleDelivery != nil))
-			return
-		}
-	}
-	// when_ready (the first instruction to a just-launched session) must not take the
-	// "type it now" path below: tmux and the pane may not exist yet (not_running), and
-	// even when they do, keystrokes sent before the CLI draws its composer are eaten by
-	// the boot screen. Hand it to deliverInitialPrompt, which waits, nudges Enter a second
-	// time and confirms delivery, and answer 202. managed has no boot screen and was
-	// already sent by the branch above, so only tui reaches here.
-	if body.WhenReady {
-		if len(body.Keys) > 0 || len(body.Seq) > 0 {
-			httpx.WriteErr(w, http.StatusBadRequest, "when_ready_needs_prompt",
-				"when_ready は {prompt} 経路でのみ使えます")
-			return
-		}
-		if body.ReportTo != "" || body.PeerFrom != "" || body.Confirm {
-			httpx.WriteErr(w, http.StatusBadRequest, "when_ready_conflict",
-				"when_ready は report_to / peer_from / confirm とは併用できません")
-			return
-		}
-		// Read before tmux (see launchInFlight).
-		starting := launchInFlight(name)
-		meta, metaOK := session.ReadMeta(name)
-		if !metaOK && !starting {
-			// An unknown name is refused rather than waited for: a typo would just vanish after
-			// 30s. A create in flight has no meta until its launch is done, and is waited for.
-			httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session")
-			return
-		}
-		// A session that is stopped with no launch in flight will not come up by itself, so the
-		// wait below could only end in a dropped prompt. Refuse it up front; holding the prompt
-		// for a later start is not offered.
-		if !starting && !tmuxx.HasSession(session.TmuxName(name)) {
-			writeStoppedInput(w, meta, metaOK)
-			return
-		}
-		// The delivery settles the state it raises when it ends, so a give-up is on the meta and
-		// not only in the log. A delivered state is the session's first instruction and stays: a
-		// follow-up when_ready (a route switch's carry-on) must not turn it back into a failure,
-		// and a give-up of that one is then only in the log. A state already pending belongs to the delivery in
-		// flight. A create still in flight has no meta yet, so it has no state either; its
-		// give-up is only in the log too.
-		var raised initialRaise
-		if strings.TrimSpace(body.Prompt) != "" {
-			UpdateSessionMeta(name, func(m *session.Meta) bool {
-				if m.InitialPromptState == session.InitialPromptDelivered || m.InitialPromptState == session.InitialPromptPending {
-					return false
-				}
-				m.InitialPromptState = session.InitialPromptPending
-				m.InitialPromptReason, m.InitialPromptDetail = "", ""
-				raised = raiseInitialPromptLocked(name)
-				return true
-			})
-		}
-		deliverInitialPromptAsync(name, body.Prompt, raised)
-		httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"queued": name})
-		return
-	}
-	tn := session.TmuxName(name)
-	if !tmuxx.HasSession(tn) {
-		m, ok := session.ReadMeta(name)
-		writeStoppedInput(w, m, ok)
-		return
-	}
-	// Resolve the active pane id. send-keys takes a target-PANE, where tmux's "="
-	// exact-session prefix is read literally ("can't find pane: =claude_x"); a
-	// globally-unique pane id (%N) is unambiguous and avoids tmux's prefix matching.
-	pane := tmuxx.SessionPaneID(tn)
-	if pane == "" {
-		httpx.WriteErr(w, http.StatusInternalServerError, "no_pane", "could not resolve session pane")
-		return
-	}
-	if len(body.Keys) > 0 {
-		keys := body.Keys
-		// opencode quirk: a plain Escape (the chat's stop button) interrupts from the main
-		// view, but while opencode's SUBAGENT DETAIL view is up Escape only navigates it —
-		// you must step out to the parent (Up) first. Detect that view by its nav footer
-		// and prepend Up so the stop button works regardless of which view is showing.
-		if len(keys) == 1 && keys[0] == "Escape" && opencodeInSubagentView(tn) {
-			keys = []string{"Up", "Escape"}
-		}
-		// Named-key navigation. Send one at a time with a small gap so the TUI can
-		// re-render between keys (e.g. after Enter advances to the next question page).
-		for _, k := range keys {
-			if !allowedKey(k) {
-				httpx.WriteErr(w, http.StatusBadRequest, "bad_key", "unsupported key: "+k)
-				return
-			}
-		}
-		if !allowViewNavKeys(name, keys) {
-			writeViewNavErr(w)
-			return
-		}
-		release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"),
-			slices.Contains(keys, "Enter") || slices.Contains(keys, "Escape"))
-		if !ok {
-			return
-		}
-		defer release()
-		send := beginSend(name)
-		defer send.done()
-		submitsNothing := emptyEnter(send, pane, keys)
-		submit := &submitMark{name: name, submitsNothing: submitsNothing}
-		defer submit.release()
-		// Only an Enter alone leaves nothing behind it: any other key can fill the box.
-		soleEnter := len(keys) == 1 && keys[0] == "Enter"
-		if !soleEnter {
-			noteUnsent(name)
-		}
-		if err := sendNamedKeysBefore(pane, keys, namedKeyGap, submit.before, submit.sent); err != nil {
-			noteUnsent(name)
-			if submit.started() {
-				markSessionWorking(name) // the keys before the failed one are in
-			}
-			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
-			return
-		}
-		rememberCodexTUIMode(name, "", keys)
-		// Only a submit (a key sequence containing Enter — answering a question) starts a
-		// turn; pure navigation / mode-cycle (BTab, Tab) / stop (Escape) must NOT mark the
-		// session working, or codex sticks on "in progress" after a plan-mode toggle (no
-		// Stop hook fires to clear it).
-		if submit.started() {
-			markSessionWorking(name)
-			if keys[len(keys)-1] == "Enter" {
-				send.submitted()
-			}
-		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name})
-		return
-	}
-	if len(body.Seq) > 0 {
-		// Validate up-front so a bad step doesn't half-drive the modal: each step is
-		// either a whitelisted named key or literal text.
-		var seqKeys []string
-		for _, s := range body.Seq {
-			if s.K != "" && !allowedKey(s.K) {
-				httpx.WriteErr(w, http.StatusBadRequest, "bad_key", "unsupported key: "+s.K)
-				return
-			}
-			if s.K == "" && s.T == "" {
-				httpx.WriteErr(w, http.StatusBadRequest, "bad_seq", "each seq step needs k or t")
-				return
-			}
-			// A line break goes in as the byte a TUI can read as Enter, and a submit that is no
-			// Enter step would leave the turn it starts unrecorded.
-			if s.K == "" && strings.ContainsAny(s.T, "\r\n") {
-				httpx.WriteErr(w, http.StatusBadRequest, "bad_seq",
-					"a t step cannot hold a line break; send Enter as its own step, {\"k\":\"Enter\"}")
-				return
-			}
-			seqKeys = append(seqKeys, s.K)
-		}
-		if !allowViewNavKeys(name, seqKeys) {
-			writeViewNavErr(w)
-			return
-		}
-		// A literal text step can pick a row by its number.
-		release, ok := holdForPlanKeys(w, name, pane,
-			slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" }),
-			slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" || k == "Escape" }))
-		if !ok {
-			return
-		}
-		defer release()
-		send := beginSend(name)
-		defer send.done()
-		submitsNothing := emptyEnter(send, pane, seqKeys)
-		submit := &submitMark{name: name, submitsNothing: submitsNothing}
-		defer submit.release()
-		if len(seqKeys) != 1 || seqKeys[0] != "Enter" {
-			noteUnsent(name)
-		}
-		for i, s := range body.Seq {
-			var cmd *exec.Cmd
-			submit.before(s.K)
-			if s.K != "" {
-				cmd = tmuxx.Cmd("send-keys", "-t", pane, s.K)
-			} else {
-				// -l: literal, so the answer text is typed verbatim (no key-name interp). "--" ends
-				// tmux's flags: text starting with "-" is otherwise parsed as one ("invalid flag --").
-				cmd = tmuxx.Cmd("send-keys", "-t", pane, "-l", "--", s.T)
-			}
-			if out, err := cmd.CombinedOutput(); err != nil {
-				noteUnsent(name)
-				if submit.started() {
-					markSessionWorking(name) // as for keys above
-				}
-				httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", string(out))
-				return
-			}
-			submit.sent(s.K)
-			if i < len(body.Seq)-1 {
-				keyGapPause(namedKeyGap) // let the TUI re-render between steps
-			}
-		}
-		if submit.started() { // a submit (answering the question) starts a turn
-			markSessionWorking(name)
-			if seqKeys[len(seqKeys)-1] == "Enter" {
-				send.submitted()
-			}
-		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sent": name})
-		return
-	}
-	// While the usage-limit menu (/rate-limit-options) is up, typed characters become MENU
-	// SELECTIONS — the same misdelivery class as the agents view below, so refuse here.
-	// Unlike the agents view we do NOT recover in place (as LeaveAgentsView does), because
-	// whether dismissing is safe depends on the screen: pressing is only allowed while the
-	// default row 1 (wait for the reset) is highlighted, and must not be touched once a
-	// person moved the cursor to row 2 (ask an administrator for more usage). Recovery is
-	// owned by the dedicated loop (rate_limit_resume.go, docs/log/47 §4-4), which makes
-	// that judgement and also handles the automatic resume at the reset time. This send
-	// just reports "it cannot land right now" back to its caller (mirror, operator,
-	// scheduled execution).
-	if m, ok := session.ReadMeta(name); ok && callTrue(normalizedTerminalTraits(m.Kind).UsageLimitMenu, name) {
-		httpx.WriteErr(w, http.StatusConflict, "rate_limit_modal",
-			"session is parked on claude's usage-limit menu; typed text would become a menu "+
-				"selection instead of a prompt. Choose an option in the pane (wait for the reset, "+
-				"or ask for more usage) and send again.")
-		return
-	}
-	// When a claude pane's input box is bound to anything OTHER than the session's own
-	// conversation, typed text never reaches the main conversation: with an agent selected
-	// in the rail it becomes an interruption for that agent, and on the agents home screen
-	// it is the "create a new session" box. In both cases the sender sees its own
-	// characters echoed in the pane and assumes success, while nothing lands in the main
-	// transcript or the mirror (measured 2026-07-30 on sannme2, reproduced with a control
-	// probe — internal/tmuxx/testdata/footers).
-	//
-	// Recover when we can (the recovery steps are measured). Only when recovery fails do we
-	// answer 409 — telling the caller it did not land beats misdelivering silently.
-	if m, ok := session.ReadMeta(name); ok && callTrue(normalizedTerminalTraits(m.Kind).AgentsViewActive, name) {
-		if !normalizedTerminalTraits(m.Kind).LeaveAgentsView(name) {
-			httpx.WriteErr(w, http.StatusConflict, "agents_view",
-				"session pane's input box is bound to a background agent / the agents screen, "+
-					"not the session's conversation; typing there does not reach the session "+
-					"(and could not be returned automatically — a draft may be open in the composer). "+
-					"Return the pane to the main conversation and send again.")
-			return
-		}
-		log.Printf("input: %s's pane was on the agents view; returned it to the main conversation", name)
-	}
-	// Take the delivery-confirmation baseline BEFORE typing (only when confirm is set). A
-	// session whose meta cannot be read is unverifiable and passes with the old semantics.
-	var confirmMeta session.Meta
-	var confirmBase deliverySnapshot
-	if body.Confirm {
-		if m, ok := session.ReadMeta(name); ok {
-			confirmMeta = m
-			confirmBase = deliveryBaseline(m)
-		}
-	}
-	cursorTUI := confirmMeta.Name != "" && isCursorTerminal(confirmMeta)
-	// An earlier prompt cursor handed back (or a half-typed one) is still in the composer, and
-	// a paste lands after it: two instructions run as one. Refuse rather than clear it, which
-	// would lose the earlier request.
-	if cursorTUI && cursor.TerminalDraft(confirmMeta) {
-		httpx.WriteErr(w, http.StatusConflict, "composer_not_empty",
-			"the cursor session's input box still holds unsent text (a prompt its CLI refused, "+
-				"or a draft); sending now would append to it and run both as one prompt. "+
-				"Clear or send that text in the pane (or fix what made the CLI refuse it), then send again.")
-		return
-	}
-	// Record the mirror badge's origin BEFORE typing (see recordInjection's comment). After
-	// delivery, a poll landing in the gap between the user row appearing in the transcript
-	// and the record being written pins that turn on the user's screen with no origin. peer
-	// always goes through delivery confirmation, so that gap is guaranteed to open — which
-	// makes this the only correct position.
-	if src := badgeOriginOf(body.PeerFrom, body.ReportTo, body.Source); src != "" {
-		recordInjection(name, body.Prompt, src)
-		if body.PeerFrom == "" { // peer was already recorded above, before the envelope wrap
-			recordFleetGraphInstruct(name, src, body.ReportTo, "", body.Prompt)
-		}
-	}
-	// workingRev names the optimistic "working" this send wrote, the one write an unconfirmed
-	// delivery may take back: a record read back afterwards could already be a hook's.
-	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, body.Prompt, false)
-	if !ok {
-		return
-	}
-	rememberCodexTUIMode(name, body.Prompt, nil)
-	held, heldReason := false, ""
-	if cursorTUI {
-		// cursor's JSONL gets the user row only once the server takes the turn, seconds after the
-		// Enter, so what is caught here is a prompt the TUI hands back at submit.
-		held, heldReason = confirmCursorSubmit(confirmMeta, body.Prompt)
-	} else if body.Confirm && confirmMeta.Name != "" {
-		var err error
-		if held, err = confirmPromptDelivery(confirmMeta, pane, body.Prompt, confirmBase, sent.plan); err != nil {
-			withdrawOptimisticWorking(confirmMeta, confirmBase, sent.workingRev)
-			var refused *sendRefused
-			if errors.As(err, &refused) {
-				writeSendRefusal(w, refused, confirmMeta.Kind)
-				return
-			}
-			// Never dress an unconfirmed delivery up as success: the caller (the CP
-			// scheduler / the operator MCP) records and notifies it as an error instead
-			// of manufacturing a false "fired" (docs/log/38, delivery confirmation).
-			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
-			return
-		}
-		if _, err := confirmSourceSubmit(r.Context(), confirmMeta, sent); err != nil {
-			httpx.WriteErr(w, http.StatusBadGateway, "delivery_unconfirmed", err.Error())
-			return
-		}
-	}
-	// For the usage-limit auto-resume, the truth source for "resumed" is this point — where
-	// delivery was confirmed — not the scheduled time. Deduplication and matching the
-	// internal prompt are rate_limit_resume.go's job.
-	notifyRateLimitResumeDelivered(name, body.Prompt, body.Source, body.ScheduleID, time.Now())
-	// Each delivered instruction ADDS one ledger row (docs/log/51 Phase 2 — one instruction
-	// = one report; it appends rather than overwrites, so a queued injection does not
-	// clobber the instruction before it). Carrying report_to (operator / scheduler) is
-	// itself remembered as the origin the mirror badges the user turn with (docs/log/30 ②
-	// / docs/log/38, badges).
-	switch {
-	case body.PeerFrom != "":
-		// peer never goes on the ledger (non-interference with arming — ADR 0041
-		// decision 4). The only thing remembered is the mirror badge's origin, already
-		// done before delivery. It is not mirrored to Discord either: that mirror exists
-		// to reflect input a USER typed in the Console into the thread, and peer is not
-		// that.
-	case body.ReportTo != "" || delivery != nil:
-		chatx.AddScheduledInstruction(name, body.ReportTo, injectionSource(body.Source), delivery, false)
-	case body.Source == TurnSourceMCP:
-		// An assistant's message over /mcp: not mirrored to Discord (that mirror reflects what
-		// the member typed) and not on the ledger (no report_to). Badge origin already recorded.
-	case scheduleInjectionSource(body.Source) != "":
-		// A scheduled injection with completion reporting off (report_to is empty, so it
-		// misses the branch above). It does not go on the ledger — there is no report
-		// destination at all. Remembering only the origin is the same treatment as peer,
-		// and is likewise already done before delivery. Not mirroring to Discord is
-		// deliberate too: that mirror reflects input a USER typed in the Console into the
-		// thread, and a scheduled injection is not that.
-	default:
-		// Genuine Console-typed input (not an operator/MCP injection): mirror it into
-		// the session's Discord thread so the thread reflects both directions (docs/log/37
-		// Fix ②). Best-effort + async — never blocks or fails the input.
-		mirrorUserInputAsync(name, body.Prompt)
-		// The fleet graph's own arrow for the same fact: a person, not a badge-carrying
-		// injection, steered this session (ActorId "user", ADR 0096 decision 4). Skipped
-		// for a keys/seq-only request, which carries no prompt text to show.
-		if p := strings.TrimSpace(body.Prompt); p != "" {
-			fleetgraph.RecordInstruct("user", name, "", p)
-		}
-	}
-	resp := map[string]any{"sent": name}
-	if held {
-		// Same key and meaning as the managed path below: claude has only queued the prompt
-		// behind a running turn (in memory, lost on a pane kill), so the sender must not
-		// read this as "started a turn".
-		resp["held"] = true
-		if heldReason != "" {
-			// A cursor prompt the TUI refused is not queued behind a turn: it sits in the
-			// composer and nothing will run it. The sender has to hear why.
-			resp["held_reason"] = heldReason
-		}
-	}
-	httpx.WriteJSON(w, http.StatusOK, resp)
-}
 
 // inputMirrors counts the detached Discord/Slack mirror goroutines. In production nobody
 // waits on them (fire-and-forget is correct — a slow mirror must not delay the input
@@ -815,7 +188,7 @@ func writePeerErr(w http.ResponseWriter, err error) {
 // start op (session_turn.go) — same ThreadHandle.Send delivery, but keeps /input's
 // report_to contract (addInstruction / recordOperatorInjection) that /turn doesn't
 // carry, so send_to_session's docs/log/30 auto-report keeps working for managed sessions.
-func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool) {
+func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate, judged bool, arrived arrival) {
 	if err := lease.Check(meta.Name); err != nil {
 		writeGateErr(w, err)
 		return
@@ -836,16 +209,19 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 		return
 	}
 	// A deliberate origin starts a retired session (resumeManagedAs); an automatic one is refused.
-	h, err := resumeManagedAs(d, meta, true, deliberate)
+	h, err := resumeManagedJudged(d, meta, true, deliberate, judged)
 	if err != nil {
 		writeRuntimeErr(w, err)
+		return
+	}
+	if refusedArrival(w, meta.Name, arrived) { // the resume can take a while
 		return
 	}
 	// Same reason as the TUI path: record the origin before sending (see recordInjection).
 	// For managed, the user turn is already in the store when Send returns, so recording
 	// afterwards opens the same gap as the tmux path — merely a shorter one.
 	if src := badgeOriginOf(peerFrom, reportTo, source); src != "" {
-		recordInjection(meta.Name, prompt, src)
+		recordInjection(meta.Name, prompt, src, attachments...)
 		if peerFrom == "" { // peer was already recorded in the {prompt} handler above
 			recordFleetGraphInstruct(meta.Name, src, reportTo, "", prompt)
 		}
@@ -859,6 +235,9 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	// long after, and the drop names the row. The send's outcome settles the sending mark.
 	if peerFrom == "" && (reportTo != "" || delivery != nil) {
 		in.Instr = chatx.AddScheduledInstruction(meta.Name, reportTo, injectionSource(source), delivery, true)
+	}
+	if arrived.run {
+		in.RunAt = arrived.Time
 	}
 	queued := false
 	if qs, ok := h.(agents.QueueingSender); ok {
@@ -877,7 +256,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 		return
 	}
 	chatx.MarkInstrSent(meta.Name, in.Instr)
-	acceptedTurns.add(meta.Name, clientMessageID)
+	acceptedTurns.Add(meta.Name, clientMessageID)
 	markSessionWorking(meta.Name)
 	cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	// The usage-limit auto-resume's "resumed" notice, same as the TUI path above: Send having
@@ -917,8 +296,9 @@ type typedSend struct {
 	plan string
 }
 
-// submitPromptTUI shares the Terminal guards between /input and /turn.
-func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit bool) (sent typedSend, ok bool) {
+// submitPromptTUI shares the Terminal guards between /input and /turn. byMember: the member typed
+// the prompt, so it may go in as the answer to a question that waits without a dialog.
+func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.ResponseWriter, name, pane, prompt string, confirmSubmit, byMember bool) (sent typedSend, ok bool) {
 	if err := lease.Check(name); err != nil {
 		writeGateErr(w, err)
 		return typedSend{}, false
@@ -983,7 +363,11 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeBlockedErr(w, st, blockedKind)
 		return typedSend{}, false
 	}
-	marks := &promptMarks{name: name, prompt: prompt}
+	if !byMember && holdsAutomaticText(name) {
+		writeSendRefusal(w, errPaneAsksMember, meta.Kind)
+		return typedSend{}, false
+	}
+	marks := &promptMarks{name: name, prompt: prompt, arrived: arrivedOf(ctx)}
 	defer marks.release() // after the working mark is written
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
@@ -1020,8 +404,21 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 			return nil
 		}
 	}
+	bootGuard := guard
+	guard = func() error { // the question can open during any wait above
+		if bootGuard != nil {
+			if err := bootGuard(); err != nil {
+				return err
+			}
+		}
+		if !byMember && holdsAutomaticText(name) {
+			return errPaneAsksMember
+		}
+		return nil
+	}
 	teamsx.CloseRun(name)
-	if err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(guard, marks.take), func() error { return dialogBeforeEnter(name, pane, plan) }); err != nil {
+	if err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(guard, marks.take), func() error { return beforeEnter(name, pane, plan, byMember) }); err != nil {
+		noteUndelivered(ctx, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -1040,6 +437,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		cancelStopArmOnNewPrompt(name)
 	}
 	marks.submitted()
+	noteUndelivered(ctx, nil)
 	return sent, true
 }
 
@@ -1163,11 +561,29 @@ var submitPause = time.Sleep
 // whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
 func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnter func() error) error {
+	if !marks.forStop {
+		defer holdBox(marks.name)()
+	}
+	box := marks.box
+	if box == nil {
+		box = newBoxMark(marks.name, pane)
+	}
+	box.placed = false
+	err := typeAndEnter(marks, pane, guard, beforeEnter, box)
+	if err == nil && marks.box == nil || errors.Is(err, errPromptNotTyped) && box.placed && !box.stays {
+		box.remove()
+	}
+	return err
+}
+
+func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() error, box *boxMark) error {
 	name, text := marks.name, marks.prompt
 	kind := promptKind(name)
 	gate, gated := submitGate(kind)
 	var look submitLook
 	var mark uint64
+	entered := func() {}
+	defer func() { entered() }()
 	looks := func() error {
 		// Ahead of the caller's guard, whose own checks have to stay the last ones.
 		if gated {
@@ -1179,11 +595,28 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			if look, err = lookBeforeSubmit(gate, pane, marks.startsTurn()); err != nil {
 				return err
 			}
+			look.unattended, look.arrived = marks.unattended, marks.arrived
 		}
-		if guard == nil {
+		if marks.unattended || !marks.forStop && inProject(name) {
+			if err := box.set(marks.unattended || !marks.arrived.IsZero()); err != nil {
+				return err
+			}
+		}
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
+		}
+		if marks.arrived.IsZero() {
 			return nil
 		}
-		return guard()
+		// A pause waits from here to the Enter. Between the two it would leave the text in the box, where
+		// nobody can tell later whether the member submitted it.
+		release, err := keepPauseOut(name, marks.unattended, marks.arrived)
+		if err == nil {
+			entered = sync.OnceFunc(release)
+		}
+		return err
 	}
 	if err := typePromptText(name, pane, text, looks); err != nil {
 		return err
@@ -1221,23 +654,45 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			mine = &sp
 		}
 	}
-	if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "Enter"); err != nil {
+	enter := func() error {
+		// Before the Enter: one that a person presses right after it is then noted later (NotePersonKeys).
+		if marks.startsTurn() && !marks.within {
+			agents.NotePrompt(name, marks.arrived.runAt())
+		}
+		return pressEnter(pane)
+	}
+	press := func(keys func() error) error {
+		return pressUnlessPausedFor(name, marks.unattended, marks.arrived, keys)
+	}
+	if marks.forStop {
+		press = func(keys func() error) error { return keys() }
+	}
+	if err := press(enter); err != nil {
 		if mine != nil {
 			forgetSubmitted(name, *mine)
 		}
-		return enterErr(err, out)
+		var paused *sendRefused
+		if !errors.As(err, &paused) {
+			return err
+		}
+		if gated && look.emptyBox && eraseUnsent(gate, pane, shapedPrompt(name, text), time.Now().Add(eraseBudget)) {
+			return fmt.Errorf("%w: %w", errPromptNotTyped, paused)
+		}
+		return leftByPause()
 	}
+	entered()
 	// A slash command is copilot's own and starts no turn: nothing to watch.
 	if !gated || !marks.startsTurn() {
 		return nil
 	}
 	typed := shapedPrompt(name, text)
-	entered := time.Now()
+	pressed := time.Now()
 	result, held := watchSubmit(gate, name, pane, typed, look, mark)
 	if result == submitWent {
 		return nil
 	}
-	err := unsubmitted(gate, name, pane, typed, entered, result, held)
+	box.stays = box.stays || result == submitStuck // refused, with the text in the box
+	err := unsubmitted(gate, name, pane, typed, pressed, result, held)
 	if err != nil && mine != nil {
 		forgetSubmitted(name, *mine)
 	}
@@ -1257,7 +712,7 @@ func (*heldInBox) Unwrap() error { return errSubmitLeft }
 // submitWent): nil when erasing it showed a turn running after all.
 func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.Time, result submitResult, held string) error {
 	erased := false
-	if result == submitHeld || result == submitAbandoned {
+	if result == submitHeld || result == submitAbandoned || result == submitPaused {
 		var taken bool
 		if erased, taken = eraseComposer(gate, pane, typed, held, eraseBy(entered)); taken {
 			return nil
@@ -1269,6 +724,10 @@ func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.
 	case result == submitStuckHeld:
 		log.Printf("send to %s: the held prompt stays in the composer: the model load failed", name)
 		return fmt.Errorf("%w: %w", errSubmitLeftModelFailed, errSubmitLeft)
+	case result == submitPaused && !erased:
+		return leftByPause()
+	case result == submitPaused:
+		return fmt.Errorf("%w: %w", errPromptNotTyped, errErasedByPause)
 	case !erased:
 		log.Printf("send to %s: the unsubmitted prompt may still be in the composer", name)
 		if result == submitHeld && gate.EraseKeys(typed, held) == nil {
@@ -1357,6 +816,19 @@ func textErr(err error, out []byte) error {
 	}
 	return fmt.Errorf("%w: %s", err, out)
 }
+
+// pressEnter presses the Enter that submits a prompt. A change of the project's pause waits for it
+// (pressUnlessPaused), so it has to end well within pauseChange.
+func pressEnter(pane string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	if out, err := tmuxx.CombinedOutputContext(ctx, "send-keys", "-t", pane, "Enter"); err != nil {
+		return enterErr(err, out)
+	}
+	return nil
+}
+
+var enterTimeout = 5 * time.Second
 
 // enterErr wraps a failed Enter. Only a pane that is gone took the typed text with it; an Enter
 // that never started leaves the text in a live box, and a retry would type a second copy after it.
@@ -1572,6 +1044,11 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		if paneInstalling(kind, pane) {
 			return errStillBooting
 		}
+		if gate, ok := initialGates.Load(name); ok {
+			if err := gate.(func() error)(); err != nil {
+				return err
+			}
+		}
 		look, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
 		defer cancel()
 		return boot.screenRefusal(look)
@@ -1625,7 +1102,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	var plan string // the plan pending when the keys last went in, for the delivery retry's look
 	// The marks go on with the keys and off with the working mark (beginSubmit). Not from the boot
 	// waits above, and not after a try that typed nothing.
-	marks := &promptMarks{name: name, prompt: prompt}
+	marks := &promptMarks{name: name, prompt: prompt, unattended: true, box: newBoxMark(name, pane)}
 	defer marks.release()
 	submit := func(again bool, until time.Time) error {
 		if gated {
@@ -1657,14 +1134,16 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		if metaOK {
 			before = status.ReadSendBaseline(sid)
 		}
-		last := guard
-		if again {
-			last = func() error {
-				if err := guard(); err != nil {
+		last := func() error {
+			if err := guard(); err != nil {
+				return err
+			}
+			if again {
+				if err := retype(until); err != nil {
 					return err
 				}
-				return retype(until)
 			}
+			return pausedSend(name)
 		}
 		// Skip the stored dialog check here: a freshly booted or resumed CLI can still have a plan
 		// in the store that was just rejected. The connector check reads the live pane.
@@ -1689,6 +1168,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			return &heldInBox{draft: draft}
 		}
 		defer unlock()
+		defer holdBox(name)()
 		ctx, cancel := context.WithTimeout(context.Background(), min(lockedRead, time.Until(until)))
 		defer cancel()
 		if id, _, ok := paneLaunch(ctx, tn); !ok || id != boot.launch {
@@ -1725,11 +1205,15 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			return &heldInBox{draft: draft}
 		}
 		// The Enter goes now, on the draft just read, and the watch starts from that sight.
-		if pressKeys(pane, keyTimeout, "Enter") != nil {
+		if err := pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") }); err != nil {
+			var paused *sendRefused
+			if errors.As(err, &paused) {
+				return leftByPause()
+			}
 			return errSubmitLeft
 		}
 		entered := time.Now()
-		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true}, mark, draft)
+		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true, unattended: true}, mark, draft)
 		if result == submitWent {
 			return nil
 		}
@@ -1778,7 +1262,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			err = submit(true, until)
 		}
 	}
-	if err != nil {
+	notDelivered := func(err error) string {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) && refused.gate {
@@ -1790,6 +1274,13 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		}
 		return session.InitialPromptFailed
 	}
+	if err != nil {
+		return notDelivered(err)
+	}
+	// Every Enter can have been swallowed. Without word of the turn the mark goes only when the box is
+	// seen empty, or cannot be read and took the Enters.
+	enterFailed := false
+	defer func() { marks.box.release(metaOK && promptReceived(meta, base, prompt), enterFailed) }()
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives
 	// inside the paste window (the Console's seedSubmit nudges for the same reason).
 	// A second Enter after the window closes is a no-op if the first already submitted.
@@ -1797,11 +1288,13 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	if gated {
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
 		shaped := shapedPrompt(name, prompt)
-		nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped))
+		if err := nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped)); err != nil {
+			return notDelivered(err)
+		}
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
-			_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+			enterFailed = !nudgeEnter(marks.box)
 		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
@@ -1816,8 +1309,12 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	// best-effort.
 	if metaOK && base.logs != nil {
 		// A queued initial prompt (held) still counts: the CLI has it and runs it next.
-		if _, err := confirmPromptDelivery(meta, pane, prompt, base, plan); err != nil {
+		if _, err := confirmDelivery(meta, marks.box, prompt, base, plan); err != nil {
 			log.Printf("initial prompt delivery UNCONFIRMED for %s: %v", name, err)
+			if errors.Is(err, errSubmitLeft) { // seen in the box, so it has not arrived
+				noteInitialPromptReason(name, raised, errSubmitLeft.code, "")
+				return session.InitialPromptFailed
+			}
 			return session.InitialPromptUnknown
 		}
 		return session.InitialPromptDelivered
@@ -1838,6 +1335,16 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	// Typed, and nothing to say whether it landed.
 	return session.InitialPromptUnknown
+}
+
+// nudgeEnter presses the second Enter of a launch prompt, for a kind without a submit gate, and says
+// whether tmux sent it. A box that somebody else has written to since gets none.
+func nudgeEnter(box *boxMark) bool {
+	defer holdBox(box.name)()
+	if box.foreign() {
+		return false
+	}
+	return pressUnlessPaused(box.name, func() error { return pressEnter(box.pane) }) == nil
 }
 
 // disconnectRemoteControl best-effort disconnects an active claude.ai Remote
@@ -1866,10 +1373,25 @@ func disconnectRemoteControl(name string, m session.Meta) {
 		return // not a claude session, or RC has never been used here
 	}
 	pane := tmuxx.SessionPaneID(session.TmuxName(name))
-	if pane == "" {
+	if pane != "" {
+		typeRemoteControl(name, pane)
+	}
+}
+
+func typeRemoteControl(name, pane string) {
+	// A prompt that waits in the input box, or is on its way there, would go in with the command.
+	l := boxWriter(name)
+	if !l.TryLock() {
 		return
 	}
-	if typeLineAndSubmit(name, pane, "/remote-control") != nil {
+	defer l.Unlock()
+	if left, err := newBoxMark(name, pane).read(); err != nil || left != "" {
+		return
+	}
+	if empty, _ := boxEmpty(name, pane); !empty {
+		return
+	}
+	if typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: "/remote-control", forStop: true}, pane, nil, nil) != nil {
 		return
 	}
 	time.Sleep(300 * time.Millisecond) // let the menu render
@@ -2125,6 +1647,8 @@ func blockedErrCode(state string) string {
 		return "permission_pending"
 	case claude.ConnectorSignInState:
 		return "connector_sign_in_pending"
+	case agy.SetupScreenState:
+		return "agy_setup_pending"
 	case agents.StateAuth:
 		return "auth_expired"
 	}
@@ -2141,6 +1665,8 @@ func blockedErrMessage(state string) string {
 		return "a permission prompt is awaiting a decision; review and answer it in the terminal before sending"
 	case claude.ConnectorSignInState:
 		return "Claude Code is waiting for a connector sign-in choice; answer it in the terminal before sending"
+	case agy.SetupScreenState:
+		return "Antigravity CLI is showing its first-run setup screens (color scheme, terms of service); answer them in the terminal before sending (typed text is lost there, and Enter can turn the data-collection box on)"
 	case "update":
 		return "codex is showing its update menu; choose Skip from the Console's notice or in the terminal (typed text would be taken by the menu, whose first row, Update now, exits the session)"
 	case "locked":
@@ -2148,18 +1674,22 @@ func blockedErrMessage(state string) string {
 	case "model_switch":
 		return "codex is offering to switch to a smaller model near the usage limit; answer it in the terminal (typed text would be taken by the menu and the Enter would switch the model)"
 	case agents.StateAuth:
-		return "the claude login for this workspace has expired; re-authenticate in the Console (account menu > Settings > Connections > Agents, Claude card) (a prompt sent now would be accepted by the TUI but never start a turn)"
+		return "the claude login for this workspace has expired; re-authenticate in the Console (account menu > Settings > Agents > Claude Code) (a prompt sent now would be accepted by the TUI but never start a turn)"
 	}
 	return "the session is showing an interactive prompt (" + state + "); answer it from the Console, not free text"
 }
 
 // blockedErrMessageFor is blockedErrMessage naming the session's own agent where the refusal is
-// about its login: claude keeps its text, a recoverer kind gets its own card.
+// about its login: claude keeps its text, a recoverer kind gets its own settings page.
 func blockedErrMessageFor(kind, state string) string {
 	if state == agents.StateAuth {
 		if _, rec := authRecovererOf(kind); rec {
 			k := NormalizeKind(kind)
-			return "the " + k + " login has expired or was revoked; re-authenticate in the Console (account menu > Settings > Connections > Agents, " + k + " card) (a prompt sent now would not start a turn)"
+			page := kinds.Label(k)
+			if page == "" {
+				page = k
+			}
+			return "the " + k + " login has expired or was revoked; re-authenticate in the Console (account menu > Settings > Agents > " + page + ") (a prompt sent now would not start a turn)"
 		}
 	}
 	return blockedErrMessage(state)

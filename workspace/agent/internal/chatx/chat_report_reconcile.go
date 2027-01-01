@@ -38,6 +38,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -73,6 +74,7 @@ type reportSignals struct {
 	MarkerReason string
 
 	PendingQuestion   bool // waiting on a question (interim — not a completion at all)
+	QuestionUnknown   bool // the read that would show an open question failed: holds a completion, proves no work
 	PendingPlan       bool // waiting on plan approval
 	PendingPermission bool // waiting on tool permission
 
@@ -185,6 +187,9 @@ func (s reportSignals) busyEvidence() []string {
 	}
 	if s.PendingQuestion {
 		ev = append(ev, "pending-question")
+	}
+	if s.QuestionUnknown {
+		ev = append(ev, "question-unknown")
 	}
 	if s.PendingPlan {
 		ev = append(ev, "pending-plan")
@@ -388,6 +393,12 @@ func collectReportSignals(m session.Meta, since, hintReason, selfAt string) repo
 	if q, ok := status.ReadPendingQuestion(sid); ok && len(q) > 0 {
 		s.PendingQuestion = true
 	}
+	// A codex turn can end with its question still waiting: that end is no completion.
+	open, known := terminalOpenQuestion(m)
+	if open || managedCodexQuestion(m.Name) {
+		s.PendingQuestion = true
+	}
+	s.QuestionUnknown = !known
 	if p, ok := status.ReadPendingPlan(sid); ok && p != "" {
 		s.PendingPlan = true
 	}
@@ -507,6 +518,30 @@ func reportTranscriptBusy(sid string, marker time.Time) bool {
 		return true // no end-of-turn marker: freshness is the only handle (the v1 waiter's position)
 	}
 	return at.After(marker.Add(reportMarkerGrace))
+}
+
+// managedCodexQuestion reports that a Managed codex session waits on a question. A variable so
+// tests need no app-server.
+var managedCodexQuestion = func(name string) bool {
+	_, ok := codex.PendingInteraction(name)
+	return ok
+}
+
+// terminalOpenQuestion reports whether a Terminal session waits on a question that outlasts its
+// turn. known is false when that could not be read. Variable for tests.
+var terminalOpenQuestion = func(m session.Meta) (open, known bool) {
+	if m.DriverKind() == session.DriverManaged {
+		return false, true
+	}
+	if a, ok := agentreg.Lookup(normalizeKind(m.Kind)); ok {
+		if t, ok := a.(agents.TerminalTraiter); ok {
+			if read := t.TerminalTraits().OpenQuestion; read != nil {
+				id, known := read(m)
+				return id != "", known
+			}
+		}
+	}
+	return false, true
 }
 
 // reportStopContinued asks the kind whether the Stop behind an idle marker was blocked by

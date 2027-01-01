@@ -1,5 +1,5 @@
-// connectApi — typed wrappers for the endpoints behind the git-hosting (GitTab) and
-// operations (OpsTab) connection cards. The paths stay string literals here:
+// connectApi — typed wrappers for the endpoints behind the git-hosting (GitCards) and
+// operations (OpsCards) connection cards. The paths stay string literals here:
 // control-plane/console_routes_test.go reads them as text to prove each one has a route.
 //
 // Replies follow api.ts: `T | { error }`, told apart by `isOk`. Request types list exactly the
@@ -65,7 +65,7 @@ export type GitOAuthAvailability = {
 export const getGitOAuthAvailability = (): Promise<Reply<Record<string, GitOAuthAvailability>>> =>
   api("api/git-oauth");
 
-// --- GitHub device flow (control-plane/oauth_github_device.go) ---------------------------
+// --- GitHub device flow (control-plane/internal/connectsrv) ---------------------------
 
 export type GithubOAuthStart = {
   flow_id: string;
@@ -95,7 +95,7 @@ export const startGithubOAuth = (): Promise<Reply<GithubOAuthStart>> =>
 export const pollGithubOAuth = (flowId: string): Promise<Reply<GithubOAuthPoll>> =>
   apiJSON("api/connections/git/github/oauth/poll", "POST", { flow_id: flowId });
 
-// --- Bitbucket OAuth start (control-plane/oauth_bitbucket.go) ----------------------------
+// --- Bitbucket OAuth start (control-plane/internal/connectsrv) ----------------------------
 
 export type BitbucketOAuthStart = { authorize_url: string };
 
@@ -336,7 +336,7 @@ export type PatToken = {
 };
 export type PatList = { tokens?: PatToken[]; ceiling?: string; max_ttl_days?: number };
 /** The once-shown answer of an issue: `token` is the secret. */
-export type PatIssued = { token: string; endpoint?: string };
+export type PatIssued = Partial<PatToken> & { token: string };
 export type PatCreate = { name: string; scope: string; ttl_days: number; endpoint: string };
 
 export const listPats = (): Promise<Reply<PatList> | null> => api("api/pat");
@@ -357,12 +357,15 @@ export type McpOAuthGrant = {
 };
 export type McpOAuthGrants = { enabled: boolean; grants: McpOAuthGrant[] };
 
+/** The answer, or null when it is not a whole one: then it does not say that no app is connected. */
+export const wholeGrants = (d: McpOAuthGrants | null): McpOAuthGrants | null =>
+  typeof d?.enabled === "boolean" && Array.isArray(d.grants) ? d : null;
 export const listMcpOAuthGrants = (): Promise<Reply<McpOAuthGrants> | null> => api("api/mcp-oauth/grants");
 export const revokeMcpOAuthGrant = (id: string): Promise<Response> =>
   raw(`api/mcp-oauth/grants/${encodeURIComponent(id)}`, { method: "DELETE" });
 
-/** One of the member's Workspace SSH devices, from GET /api/ssh/devices (sshDeviceWire in
- *  control-plane/ssh_helper.go). Times are Unix seconds, 0 for "never"; no key material. */
+/** One of the member's Workspace SSH devices, from GET /api/ssh/devices (DeviceWire in
+ *  control-plane/internal/sshsrv/helper.go). Times are Unix seconds, 0 for "never"; no key material. */
 export type SshDevice = {
   id: string;
   name: string;
@@ -382,8 +385,8 @@ export const listSshDevices = (): Promise<Reply<SshDevices> | null> => api("api/
 export const revokeSshDevice = (id: string): Promise<Response> =>
   raw(`api/ssh/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
 
-/** The member's Workspace as SSH sees it, from /api/ssh/workspace (sshWorkspaceWire in
- *  control-plane/ssh_helper.go); every action below answers with the same shape. Times are Unix
+/** The member's Workspace as SSH sees it, from /api/ssh/workspace (WorkspaceWire in
+ *  control-plane/internal/sshsrv/helper.go); every action below answers with the same shape. Times are Unix
  *  seconds, 0 for "not yet". */
 export type SshWorkspace = {
   open: boolean;
@@ -404,7 +407,7 @@ export const releaseSshHold = (): SshWorkspaceReply => api("api/ssh/workspace/ho
 export const approveSshHostKey = (fingerprint: string): SshWorkspaceReply =>
   apiJSON("api/ssh/workspace/host-key", "POST", { fingerprint });
 
-/** From GET /api/ssh/helper (sshHelperInstallWire in control-plane/ssh_helper.go): the https URL of
+/** From GET /api/ssh/helper (HelperInstallWire in control-plane/internal/sshsrv/helper.go): the https URL of
  *  the helper's release channel, which the install command is written with. */
 export type SshHelperInstall = { channel_url: string };
 export const getSshHelperInstall = (): Promise<Reply<SshHelperInstall> | null> => api("api/ssh/helper");

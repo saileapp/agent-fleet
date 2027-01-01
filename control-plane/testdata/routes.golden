@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestRouteTableGolden -update-routes-golden ./...
 # ANY = registered without a method. Taken with every routeSwitch on (routes_golden_test.go).
-# count: 950
+# count: 988
 ANY /
 ANY /.well-known/oauth-authorization-server/mcp-oauth
 ANY /.well-known/oauth-protected-resource/mcp
@@ -94,6 +94,8 @@ POST /api/admin/stop-workspace
 GET /api/admin/tenants
 POST /api/admin/tenants
 DELETE /api/admin/tenants/{slug}
+GET /api/admin/tenants/{slug}/assistant-sources
+PUT /api/admin/tenants/{slug}/assistant-sources
 GET /api/admin/tenants/{slug}/boost
 PUT /api/admin/tenants/{slug}/boost
 GET /api/admin/tenants/{slug}/branch-rules
@@ -228,7 +230,23 @@ PUT /api/agents/rtk
 GET /api/agents/rtk/gain
 GET /api/agents/{kind}/models
 GET /api/ai-assist/resolution
+POST /api/assistant/answer
 GET /api/assistant/facts
+POST /api/assistant/hide
+POST /api/assistant/main
+GET /api/assistant/messages/{id}
+POST /api/assistant/read
+POST /api/assistant/screen
+GET /api/assistant/sources
+POST /api/assistant/sources/delete
+POST /api/assistant/sources/run
+POST /api/assistant/sources/save
+POST /api/assistant/sources/tools
+POST /api/assistant/start
+GET /api/assistant/voice
+POST /api/assistant/voice
+GET /api/assistant/wake
+POST /api/assistant/wake
 GET /api/assistants
 POST /api/assistants
 DELETE /api/assistants/{id}
@@ -428,6 +446,7 @@ GET /api/env/toolchains
 PUT /api/env/toolchains
 GET /api/env/ui-prefs
 PUT /api/env/ui-prefs
+POST /api/env/ui-prefs/edit
 GET /api/env/ws-settings
 PUT /api/env/ws-settings
 GET /api/env/ws-settings/dev-idp/personas
@@ -594,6 +613,16 @@ POST /api/pat
 DELETE /api/pat/{id}
 GET /api/pat/{id}/calls
 GET /api/preview/shared
+GET /api/projects
+POST /api/projects/create
+POST /api/projects/delete
+POST /api/projects/deliver
+POST /api/projects/launch
+POST /api/projects/lift
+POST /api/projects/pause
+POST /api/projects/resume
+POST /api/projects/take-up
+POST /api/projects/update
 GET /api/push/config
 GET /api/push/prefs
 PUT /api/push/prefs
@@ -749,6 +778,11 @@ POST /api/sessions/{name}/translate
 GET /api/sessions/{name}/translations
 POST /api/sessions/{name}/turn
 DELETE /api/sessions/{name}/watches/{id}
+GET /api/settings-backup
+POST /api/settings-backup
+GET /api/settings-backup/copy
+POST /api/settings-restore
+POST /api/settings-scan
 GET /api/shared-sessions
 GET /api/shared-sessions/{id}/handoff-proposals
 DELETE /api/shared-sessions/{id}/marks
@@ -799,6 +833,7 @@ GET /api/usage/me/monthly
 GET /api/usage/series
 GET /api/user-notes
 PUT /api/user-notes
+POST /api/user-notes/edit
 GET /api/user-notes/preview
 GET /api/version
 GET /api/whoami
@@ -849,6 +884,8 @@ POST /git/{slug}/{repo}/info/lfs/objects/batch
 GET /git/{slug}/{repo}/info/lfs/objects/{oid}
 PUT /git/{slug}/{repo}/info/lfs/objects/{oid}
 GET /healthz
+GET /internal/assistant-facts
+POST /internal/assistant-switches
 GET /internal/aws-profiles
 GET /internal/branch-rules
 GET /internal/docs
@@ -894,6 +931,7 @@ GET /internal/schedules/{id}/runs
 POST /internal/schedules/{id}/runs/not-executed
 POST /internal/schedules/{id}/runs/silent
 DELETE /internal/schedules/{id}/unless-paused
+GET /internal/session-limit
 GET /internal/teams/app
 POST /internal/teams/oauth/token
 POST /internal/teams/posts/claim

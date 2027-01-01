@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/awsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
@@ -37,8 +38,11 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mempressure"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memreview"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routegw"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionlimit"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
@@ -237,7 +241,7 @@ func serve() {
 	// Backgrounded: it is a few hundred KB over the network and nothing at boot waits on
 	// it, but the Console's user guide and every agent's environment answers need it.
 	go syncWorkspaceDocs("agent boot")
-	// Export the member's SSO profiles (Settings → AWS profiles/SSM) into ~/.aws/config so a plain
+	// Export the member's SSO profiles (Settings → AWS profiles) into ~/.aws/config so a plain
 	// `aws --profile <name>`, an SDK or a build tool can select them (issue #998).
 	// Backgrounded and fail-open like the MCP pull.
 	awsx.StartSync()
@@ -261,6 +265,7 @@ func serve() {
 	// Pull the tenant's branch naming rules (ADR 0103 decision 10). Backgrounded and
 	// fail-open like the MCP pull: an unreachable CP keeps the last copy.
 	startBranchRulesTenantSync()
+	sessionlimit.Start()
 	// The credential policy (ADR 0138 D12): the start environment's copy, then a pull every 30 s.
 	go routepolicy.Shared().Run(context.Background())
 	awsx.LoginAWSBin = ensureAWSCLI
@@ -313,6 +318,12 @@ func serve() {
 	if n := sessionx.SweepFirstTurnOrphans(); n > 0 {
 		log.Printf("first-turn: removed %d ledger(s) of creates that left no session", n)
 	}
+	// The text of prompts sent into sessions that are gone for good (#7469). The second part reads
+	// the trash, which can be large, so it does not hold up the start.
+	if err := sessionx.ClearStagedInjections(); err != nil {
+		log.Printf("injected prompts: could not remove an unfinished copy: %v", err)
+	}
+	go sweepOrphanInjections()
 	teamsx.CloseRuns()
 	go teamsx.WatchRuns(context.Background())
 	if n := sessionx.RecoverPendingInitialPrompts(); n > 0 {
@@ -348,6 +359,15 @@ func serve() {
 	// (#1255): a crash can leave them behind a deleted or archived session. The drop hook goes
 	// in first, so an operator or scheduled prompt swept here is reported (#1257).
 	sessionx.InstallHeldDropHook()
+	sessionx.InstallProjectBlock()
+	sessionx.WireProjectPrompts()
+	memoryx.ProjectExists = projectx.Exists
+	memoryx.ListedRepos = func(ctx context.Context, project string) (out []memoryx.ListedRepo) {
+		for _, c := range projectx.ListedCopies(ctx, project) {
+			out = append(out, memoryx.ListedRepo{Dir: c.Dir, Still: c.Still})
+		}
+		return out
+	}
 	agents.SweepHeld()
 	// Peer messages waiting for a user's answer (#1031) get their delivery loops back.
 	sessionx.ResumePendingPeers()
@@ -438,6 +458,7 @@ func serve() {
 	sessionx.StartBackgroundWakeWatch()
 	sessionx.StartPRFeedbackWatch()
 	sessionx.StartWatchEngine()
+	go assistmain.RunDay(context.Background()) // the Assistant's messages during the day (ADR 0159 decision 5)
 	// A retire the previous process did not finish (marked, still running or not yet swept).
 	go func() {
 		time.Sleep(45 * time.Second) // after tmux and the drivers are up
@@ -460,7 +481,7 @@ func serve() {
 	// Chat-bridge delivery loop (docs/log/37 P1): drains the on-disk queue that
 	// notice.Put / record-exit enqueue into (possibly from hook subprocesses)
 	// and pushes to the configured chat providers (Discord first).
-	bridge.StartSender()
+	bridge.StartSender(notice.RequeueHeld)
 
 	// Chat-bridge receive (docs/log/37 P2a): the Discord Gateway supervisor that routes the
 	// bound user's thread replies back into sessions. No-op until a user opts into receive

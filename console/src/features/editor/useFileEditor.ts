@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   getEditableFile,
   putFile,
@@ -46,6 +47,8 @@ import {
   registerDirtyEditor,
 } from "./dirtyRegistry.ts";
 import { errText } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
+import { currentBufferOwner, foreignBufferText, nameBufferOwner, type BufferOwner } from "./bufferOwner.ts";
 
 /** Where the buffer's text comes from and goes to. `path` is the pane's identity for the thing
  *  edited (a file path for the default adapter, any stable key for another).
@@ -92,6 +95,8 @@ interface EditorSlot {
   key: string;
   path: string;
   model: { current: FileEditorModel | null };
+  /** Whose unsaved text the buffer holds: set by the edit that makes it dirty, null while clean. */
+  owner: BufferOwner | null;
   saving: { current: Promise<boolean> | null };
   mergeMine: { current: string | null };
   recovery: RecoveryCoordinator;
@@ -107,12 +112,16 @@ interface EditorSlot {
 
 const slots = new Map<string, EditorSlot>();
 const slotKey = (paneId: string, path: string) => `${paneId}\u0000${path}`;
+useTenantStore.subscribe(() => {
+  for (const slot of slots.values()) if (slot.owner) slot.owner = nameBufferOwner(slot.owner);
+});
 
 function newSlot(key: string, path: string, model: FileEditorModel | null): EditorSlot {
   return {
     key,
     path,
     model: { current: model },
+    owner: null,
     saving: { current: null },
     mergeMine: { current: null },
     recovery: new RecoveryCoordinator(),
@@ -149,6 +158,10 @@ export function heldEditorBuffer(paneId: string, path: string): InitialEditableF
   const model = slots.get(slotKey(paneId, path))?.model.current;
   return model?.dirty ? { path, content: model.content, revision: model.baseDiskRevision } : null;
 }
+
+/** Why the unsaved buffer a pane holds for `path` cannot be saved as the member signed in now; ""
+ *  when it can. */
+export const bufferRefusal = (paneId: string, path: string): string => foreignBufferText(slots.get(slotKey(paneId, path))?.owner ?? null);
 
 /** Test hook. */
 export function clearEditorSlotsForTests(): void {
@@ -216,6 +229,9 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
   // never on whichever slot the hook points at when the answer arrives: a pane that went to
   // another memory and back would otherwise leave this one in `saving` for good.
   const setModelOn = useCallback((target: EditorSlot, next: FileEditorModel) => {
+    // Kept while the buffer stays dirty, whoever types into it next.
+    if (!next.dirty) target.owner = null;
+    else if (!target.model.current?.dirty) target.owner = currentBufferOwner();
     target.model.current = next;
     notifyDirtyEditorChanged();
     for (const listener of target.listeners) listener(next);
@@ -223,6 +239,14 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     releaseIfIdle(target);
   }, []);
   const setModel = useCallback((next: FileEditorModel) => setModelOn(slotRef.current, next), [setModelOn]);
+  // For a model whose content did not come from the editor surface (a follow, a discard, the
+  // remote side of a conflict, a suggestion applied without a surface). It has to reach the surface before this returns: input that lands
+  // between the two is typed into the old text but recorded on the new base revision, so a save
+  // passes the revision check and overwrites the change that was being taken in.
+  const replaceModelOn = useCallback(
+    (target: EditorSlot, next: FileEditorModel) => flushSync(() => setModelOn(target, next)),
+    [setModelOn],
+  );
 
   const runConflictRecovery = useCallback((owner: EditorSlot, io: FileEditorIO): Promise<void> => {
     const current = owner.model.current;
@@ -320,6 +344,13 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     } catch {
       return false;
     }
+    // Asked with no wait before the send, and here rather than in an adapter: every route that saves
+    // (a button, a shortcut, a guard, a resave) ends here.
+    const foreign = foreignBufferText(owner.owner);
+    if (foreign) {
+      setModelOn(owner, saveFailed(current, foreign));
+      return false;
+    }
     setModelOn(owner, saving);
     // `io` is the adapter of the memory this save is for: the hook may point at another one by the
     // time a recovery read is needed, and that adapter would read the wrong thing.
@@ -366,9 +397,13 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
   }, [runConflictRecovery, runUnknownRecovery, setModelOn]);
   const save = useCallback((): Promise<boolean> => saveOn(slotRef.current, ioRef.current), [saveOn]);
 
-  const edit = useCallback((content: string) => {
+  // An edit of one part of the buffer passes a function: it gets the buffer as it is now, which a
+  // render's `model` lags while an earlier edit is waiting to be rendered.
+  const edit = useCallback((change: string | ((current: string) => string)) => {
     const current = modelRef.current;
-    if (!current || current.content === content) return;
+    if (!current) return;
+    const content = typeof change === "function" ? change(current.content) : change;
+    if (current.content === content) return;
     setModel(editBuffer(current, content));
   }, [setModel]);
 
@@ -409,14 +444,14 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       if (current.bufferGeneration !== requested.bufferGeneration || current.bufferRevision !== requested.bufferRevision) return false;
 
       owner.mergeMine.current = null;
-      setModelOn(owner, discardToBase(current, !!io.discardUnconfirmed));
+      replaceModelOn(owner, discardToBase(current, !!io.discardUnconfirmed));
       return true;
     } catch {
       // Without a verified live snapshot, marking the buffer clean would invent
       // a disk base. Keep the guard open so the user can retry or cancel.
       return false;
     }
-  }, [runConflictRecovery, runUnknownRecovery, setModelOn]);
+  }, [runConflictRecovery, runUnknownRecovery, replaceModelOn]);
   const discard = useCallback((signal?: AbortSignal): Promise<boolean> => discardOn(slotRef.current, ioRef.current, signal), [discardOn]);
 
   useEffect(() => {
@@ -448,6 +483,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         key: slot.key,
         label: slot.path,
         isDirty: () => !!slot.model.current?.dirty,
+        refusal: () => foreignBufferText(slot.owner),
         save: () => slot.api?.save() ?? Promise.resolve(!slot.model.current?.dirty),
         discard: (signal) => slot.api?.discard(signal) ?? false,
       });
@@ -494,9 +530,9 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     if (current?.conflict) {
       recoveryRef.current?.invalidate();
       mergeMineRef.current = null;
-      setModel(adoptRemote(current));
+      replaceModelOn(slotRef.current, adoptRemote(current));
     }
-  }, [setModel]);
+  }, [replaceModelOn]);
 
   // Clean auto-follow (docs/log/44 §7.4): the probe saw a new disk revision and the
   // buffer holds no edits, so fetch the full body and rebuild the model on it.
@@ -529,7 +565,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         // refresh their data from it.
         return confirmBase ? file : null;
       }
-      setModel(followExternal(latest, remote));
+      replaceModelOn(startSlot, followExternal(latest, remote));
       return file;
     } catch (error) {
       const latest = modelRef.current;
@@ -547,7 +583,7 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
       }
       return null;
     }
-  }, [setModel]);
+  }, [setModel, replaceModelOn]);
   // The same observation of the same file shares the GET in flight: a slow GET that a periodic probe
   // keeps re-asking must still be allowed to finish.
   const followExternalChange = useCallback(
@@ -736,10 +772,10 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
         setModel(setSuggestion(modelRef.current!, null));
         return null;
       }
-      setModel(applySuggestion(current));
+      replaceModelOn(slotRef.current, applySuggestion(current));
       return null;
     },
-    [setModel],
+    [setModel, replaceModelOn],
   );
 
   /** Discards the suggestion. The buffer is left untouched (docs/log/44 §1.3). */
@@ -753,9 +789,9 @@ export function useFileEditor(paneId: string, initial: InitialEditableFile | nul
     if (current?.conflict) {
       recoveryRef.current?.invalidate();
       mergeMineRef.current = current.content;
-      setModel(startManualMerge(current));
+      replaceModelOn(slotRef.current, startManualMerge(current));
     }
-  }, [setModel]);
+  }, [replaceModelOn]);
 
   return {
     model,

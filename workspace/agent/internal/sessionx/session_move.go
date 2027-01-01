@@ -308,6 +308,13 @@ func HandleSessionMove(w http.ResponseWriter, r *http.Request) {
 
 // checkMoveRequest refuses what no state of the source could make possible.
 func checkMoveRequest(ctx context.Context, src session.Meta, req moveRequest) error {
+	// The target is a new session, which a pause refuses even for one resumed by hand.
+	if ref := pauseRefusal(src); ref != nil {
+		return &moveError{Status: ref.Status, Code: ref.Code, Message: ref.Message}
+	}
+	if ref := refuseForCoordinator(src); ref != nil {
+		return &moveError{Status: ref.Status, Code: ref.Code, Message: ref.Message}
+	}
 	if !AgentOf(src.Kind).Caps().CanTranscript {
 		return &moveError{Status: http.StatusBadRequest, Code: "move_unsupported_source",
 			Message: "only a session with a readable conversation can be moved"}
@@ -648,6 +655,14 @@ func moveCreateReq(src session.Meta, rec moveRecord) CreateReq {
 		name: rec.Target, Kind: rec.Kind, Model: rec.Model, Driver: rec.Driver, Route: rec.Route,
 		Dir: src.Dir, Subdir: src.Subdir, subdirOwned: src.SubdirOwned, Title: src.Title, Color: src.Color, noProbe: true,
 		InitialPrompt: moveInitialPrompt(src, rec.File, rec.Note),
+		// The project without its block: the moved conversation may already hold one (ADR 0158
+		// decision 9).
+		projectID: src.ProjectID, underProjects: projectsAbove(src),
+		// The route asks for no proof of a person, so a move must not turn a child into a session of
+		// the member's own, which may start sessions.
+		lineage: forkLineage(src),
+		// The moved conversation holds what the source was told.
+		fromMCP: src.FromMCP,
 		// The target continues the same work, so it keeps the tickets and PRs the source was
 		// linked to (#3134), the launch item included.
 		WorkItem: src.WorkItem, workItemState: src.WorkItemState, workItemFacts: src.WorkItemFacts, workItemSince: session.LaunchItemSince(src), links: src.Links, unlinked: src.Unlinked,

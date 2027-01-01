@@ -4,7 +4,8 @@
 // (the rail's new file / rename / delete / SVN log, the link menu's open / reveal).
 import type { MouseEvent as RMouseEvent, ReactNode } from "react";
 import { useCallback } from "react";
-import { downloadURL, getTenant } from "../../core/api/client.ts";
+import { downloadURL } from "../../core/api/client.ts";
+import { holdScope } from "../../core/store/tenant.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
@@ -13,7 +14,7 @@ import { autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { imageFormat } from "../../lib/filemeta.ts";
 import { downloadFolderZip } from "../files/folderZip.ts";
 import { chatCreate } from "../chat/api.ts";
-import { openChat } from "../chat/open.ts";
+import { openNewChat } from "../chat/openNew.ts";
 import { useFilesStore } from "../files/store.ts";
 import { openGallery } from "../gallery/open.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -44,25 +45,26 @@ export function usePathCopy() {
 }
 
 // Translate / summarize: a new assistant chat that attaches the file (and, server-side, its
-// dir as knowledge) and returns a seed prompt; openChat prefills the composer, never sends —
+// dir as knowledge) and returns a seed prompt; openNewChat prefills the composer, never sends —
 // the user reviews and hits Enter.
 export function useVerbChat() {
   const toast = useToast();
   return useCallback(
     async (filePath: string, verb: "translate" | "summarize") => {
-      try {
-        const title =
-          verb === "translate"
-            ? t("proj.verb_title.translate", { name: baseName(filePath) })
-            : t("proj.verb_title.summarize", { name: baseName(filePath) });
-        const c = await chatCreate("", title, { attachPath: filePath, seedVerb: verb });
-        if (c && c.id) {
-          autoAddToActiveWorkingSet("convs", c.id); // docs/log/52 §1
-          openChat(c.id, c.seed);
-        } else toast(t("send.chat_create_failed"));
-      } catch {
-        toast(t("send.chat_create_failed"));
-      }
+      const title =
+        verb === "translate"
+          ? t("proj.verb_title.translate", { name: baseName(filePath) })
+          : t("proj.verb_title.summarize", { name: baseName(filePath) });
+      let id = "";
+      const r = await openNewChat(
+        () => chatCreate("", title, { attachPath: filePath, seedVerb: verb }),
+        (c) => {
+          id = c.id;
+          return c.seed;
+        },
+      );
+      if (r === "opened") autoAddToActiveWorkingSet("convs", id); // docs/log/52 §1
+      else if (r === "failed") toast(t("send.chat_create_failed"));
     },
     [toast],
   );
@@ -114,23 +116,23 @@ export function PathMenuItems({ path, type, runMenu, closeMenu, afterCopy }: Pat
   // for a home session.
   const openShellHere = () =>
     runMenu(() => {
-      // The tenant the click was made in: a switch while the list or the create is in flight must
-      // not carry this path into the other tenant's workspace (the fetch wrapper stamps the
+      // The scope the click was made in: a switch while the list or the create is in flight must
+      // not carry this path into the other scope's workspace (the fetch wrapper stamps the
       // CURRENT tenant on each request) or its working sets.
-      const tenant = getTenant();
+      const held = holdScope();
       void (async () => {
         // An unread list is not "no working copies": launching on it would file a folder of a
         // working copy as a plain path, with the wrong Meta.Repo for good. Read it first.
         const store = useReposStore.getState();
         if (needsRepoList(path) && store.loadState !== "ok") await store.refresh();
-        if (getTenant() !== tenant) return;
+        if (!held()) return;
         if (needsRepoList(path) && useReposStore.getState().loadState !== "ok") {
           toast(tr("rp.launch_failed", { err: tr("err.network") }));
           return;
         }
         const { dir, subdir, inCopy } = shellLaunchTarget(path, useReposStore.getState().repos.map((r) => r.name));
         const r = await startWork({ dir, repo: "" }, { kind: "shell", driver: "", model: "", effort: "", startMode: "normal", prompt: "", title: tr("proj.shell_title", { name: baseName(path) }), images: [], worktree: false, subdir, base: "", newBranch: "" });
-        if (r.ok && r.name && !inCopy && getTenant() === tenant) autoAddToActiveWorkingSet("sessions", r.name);
+        if (r.ok && r.name && !inCopy && held()) autoAddToActiveWorkingSet("sessions", r.name);
       })().catch(() => toast(tr("rp.launch_failed", { err: tr("err.network") })));
     });
   const openFolderGalleryFromMenu = (e: RMouseEvent) => {

@@ -61,11 +61,13 @@ export function sessions(locale) {
       path: "/home/dev/repos/picture-book",
       state: "idle",
       alive: true,
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       worktree: true,
       createdAt: ago(20),
       studio: STUDIO_ID,
       initialPromptState: "delivered",
+      // The model that answered. Without it the card shows the launch choice, labelled "(selected)".
+      lastAnswerModel: "claude-opus-5-6",
     },
     {
       name: "sk4rq2f",
@@ -77,7 +79,7 @@ export function sessions(locale) {
       path: "/home/dev/repos/webshop@checkout-validation",
       state: "working",
       alive: true,
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       branch: "feat/checkout-validation",
       worktree: true,
       createdAt: ago(46),
@@ -91,7 +93,7 @@ export function sessions(locale) {
         "Empty carts and zero totals are both rejected now. Moving on to the API-side checks.",
       ),
       tokenSpends: [4200, 1800, 9100, 3400, 2600, 11800, 5200, 3100, 7400, 2200],
-      context: { read: 168000, create: 9400, fresh: 2100, model: "claude-opus-5-5" },
+      context: { read: 168000, create: 9400, fresh: 2100, model: "claude-opus-5-6" },
     },
     {
       name: "sc9lm3d",
@@ -106,6 +108,7 @@ export function sessions(locale) {
       model: "gpt-6-luna",
       branch: "main",
       createdAt: ago(21),
+      lastAnswerModel: "gpt-6-luna",
     },
     {
       name: "scu7bx1",
@@ -117,7 +120,7 @@ export function sessions(locale) {
       path: "/home/dev/repos/webshop",
       state: "idle",
       alive: true,
-      model: "composer-1",
+      model: "grok-4.7-medium",
       branch: "main",
       createdAt: ago(12),
     },
@@ -179,7 +182,8 @@ export function sessionsActiveGuide(locale) {
       space: "trip-notes",
       state: "working",
       alive: true,
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
+      lastAnswerModel: "claude-opus-5-6",
       createdAt: ago(12),
     },
     {
@@ -192,7 +196,7 @@ export function sessionsActiveGuide(locale) {
       path: "/home/dev/repos/webshop",
       state: "working",
       alive: true,
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       origin: "queue",
       queueCategoryId: "shot-active-deps",
       createdAt: ago(9),
@@ -271,7 +275,7 @@ export function turns(locale) {
       role: "assistant",
       idx: 13,
       ts: ago(45),
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       inTok: 18420,
       outTok: 640,
       cacheRead: 96210,
@@ -862,7 +866,7 @@ export function conversations(locale) {
       agent: "claude",
       assistant_id: "operator",
       title: ja ? "フリート運用の相談" : "Fleet operations",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       created_at: ms(600),
       updated_at: ms(14),
       message_count: 12,
@@ -926,7 +930,7 @@ export function assistants(locale) {
       icon: "rocket",
       builtin: true,
       agent: "claude",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       description: ja ? "セッションの起動・操作・引き継ぎを代行します。" : "Starts, steers and hands over sessions for you.",
       tools: {},
     },
@@ -936,7 +940,7 @@ export function assistants(locale) {
       icon: "comment-discussion",
       builtin: true,
       agent: "claude",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       tools: {},
     },
   ];
@@ -1228,10 +1232,10 @@ const USAGE_WEIGHTS = {
   },
   kind: { claude: 0.61, codex: 0.22, cursor: 0.1, opencode: 0.07 },
   model: {
-    "claude-opus-5-5": 0.44,
-    "claude-sonnet-5-5": 0.19,
+    "claude-opus-5-6": 0.44,
+    "claude-sonnet-5-6": 0.19,
     "gpt-6-luna": 0.22,
-    "composer-1": 0.1,
+    "grok-4.7-medium": 0.1,
     "opencode/nemotron-3-ultra-free": 0.05,
   },
   origin: { user: 0.78, schedule: 0.13, operator: 0.07, handoff: 0.02 },
@@ -1242,17 +1246,17 @@ const USAGE_WEIGHTS = {
 // dense grid of every combination (a real one is sparse).
 const USAGE_PAIRS = {
   feature: {
-    session: ["claude-opus-5-5", "gpt-6-luna", "composer-1", "opencode/nemotron-3-ultra-free"],
-    "assistant.chat": ["claude-sonnet-5-5", "gpt-6-luna"],
-    compact: ["claude-sonnet-5-5"],
-    "suggest.session": ["claude-sonnet-5-5"],
-    "title.session": ["claude-sonnet-5-5"],
-    "assistant.autoturn": ["claude-sonnet-5-5"],
+    session: ["claude-opus-5-6", "gpt-6-luna", "grok-4.7-medium", "opencode/nemotron-3-ultra-free"],
+    "assistant.chat": ["claude-sonnet-5-6", "gpt-6-luna"],
+    compact: ["claude-sonnet-5-6"],
+    "suggest.session": ["claude-sonnet-5-6"],
+    "title.session": ["claude-sonnet-5-6"],
+    "assistant.autoturn": ["claude-sonnet-5-6"],
   },
   kind: {
-    claude: ["claude-opus-5-5", "claude-sonnet-5-5"],
+    claude: ["claude-opus-5-6", "claude-sonnet-5-6"],
     codex: ["gpt-6-luna"],
-    cursor: ["composer-1"],
+    cursor: ["grok-4.7-medium"],
     opencode: ["opencode/nemotron-3-ultra-free"],
   },
 };
@@ -1755,7 +1759,7 @@ export function sessionsBig(locale, lanes) {
       path: "/home/dev/repos/webshop",
       state: i % 5 === 0 ? "question" : "idle",
       alive: true,
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       ...(i % 3 !== 0 && i > 0 ? { originSession: bigName(i - 1) } : {}),
     });
   }
@@ -1950,7 +1954,7 @@ export function studioTurns(locale) {
       role: "assistant",
       idx: 2,
       ts: ago(12),
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       text: "",
       parts: [
         { kind: "tool", tool: "mcp__af_40ed9852__get_image_studio" },
@@ -1971,7 +1975,7 @@ export function studioTurns(locale) {
       role: "assistant",
       idx: 4,
       ts: ago(1),
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       text: "",
       parts: [
         { kind: "tool", tool: "mcp__af_40ed9852__get_image_studio" },
@@ -2541,7 +2545,8 @@ export function movePreview(locale, name) {
       { kind: "copilot", eligible: true },
       { kind: "opencode", eligible: true },
       { kind: "kiro", eligible: true },
-      { kind: "claude", eligible: false, reason: "same_kind" },
+      { kind: "claude", eligible: true },
+      { kind: "cursor", eligible: false, reason: "not_measured" },
       { kind: "shell", eligible: false, reason: "not_an_agent" },
     ],
     git: {
@@ -2897,6 +2902,66 @@ export function teamGuideLimitBoard() {
 }
 // ---- end team pages ----
 
+// ---- settings at every width (SHOT_WIDE_SETTINGS in server.mjs, scripts/settings-widths) ----
+// The rows that only go wrong when there is much to show: a segmented control with as many choices
+// as a real catalogue gives it, the installed toolchains, and the subscription history.
+
+// Eight efforts on Codex and six models on Muse Code: the most the settings still draw as segments
+// (tooWideForSegments, AgentCardParts.tsx).
+export function wideModels(kind) {
+  const m = (id, label, efforts) => ({ id, label, efforts, defaultEffort: efforts[0] });
+  if (kind === "codex") {
+    const efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+    return { models: [m("gpt-6.3-astra", "GPT-6.3-Astra", efforts), m("gpt-6.2-sol", "GPT-6.2-Sol", efforts.slice(0, 6)), m("gpt-6-luna", "GPT-6-Luna", efforts.slice(0, 5))] };
+  }
+  const efforts = ["minimal", "low", "medium", "high", "xhigh"];
+  return { models: ["1.4", "1.3", "1.2", "1.1", "1.0"].map((v) => m(`muse-spark-${v}`, `Muse Spark ${v}`, efforts)) };
+}
+
+export function wideToolchainInstalls() {
+  const gib = 1024 ** 3;
+  return {
+    java: [
+      { major: "21", version: "21.0.11+10", source: "system", bytes: 0, in_use: true, removable: false },
+      { major: "corretto-17", version: "17.0.19.10.1", source: "home", bytes: 0.33 * gib, in_use: false, removable: true },
+    ],
+    node: [
+      { major: "22", version: "v22.23.4", source: "home", bytes: 0.21 * gib, in_use: true, removable: false, reason: "selected" },
+      { major: "20", version: "v20.20.2", source: "home", bytes: 0.19 * gib, in_use: false, removable: true },
+    ],
+  };
+}
+
+export function wideToolVersions() {
+  const bin = (version, path = "/usr/local/bin") => ({ path, version, raw: version });
+  const tool = (name, title, v, over = {}) => ({ name, title, url: "https://example.com", pin: v, effective: bin(v), baked: bin(v), userLocal: null, overridden: false, ...over });
+  return {
+    checkedAt: new Date().toISOString(),
+    tools: [
+      tool("claude", "Claude Code", "2.1.210", { effective: bin("2.1.214", "/home/dev/.local/bin"), userLocal: bin("2.1.214"), overridden: true }),
+      tool("codex", "Codex CLI", "0.160.0"),
+      tool("cursor-agent", "Cursor CLI", "2026.12.18-3f2a91c", { baked: null }),
+      tool("gh", "GitHub CLI", "2.90.0"),
+    ],
+  };
+}
+
+// Four weeks of one weekly and two days of one 5-hour window, for two accounts.
+export function wideLimitHistory(kind) {
+  const at = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+  const run = (from, to, usedPct, window, mins) => ({ windowId: window, windowReset: at(to - 2), resetApprox: false, windowMins: mins, usedPct, first: at(from), last: at(to), period: 1 });
+  const week = (n, used) => run(n * 168 + 160, n * 168 + 20, used, `w${n}`, 10080);
+  return {
+    enabled: true, member: "demo", kind, now: at(0), from: at(28 * 24), to: at(0), truncated: false,
+    accounts: [{ key: "aaaaaaaaaaaa", current: true, ordinal: 1 }, { key: "bbbbbbbbbbbb", current: false, ordinal: 2, nickname: "work" }],
+    units: [
+      { unit: "5h", forecast: { state: "none" }, series: [{ key: "aaaaaaaaaaaa", runs: [run(40, 37, 35, "a", 300), run(4, 1, 52, "b", 300)] }] },
+      { unit: "weekly", forecast: { state: "none" }, series: [{ key: "aaaaaaaaaaaa", runs: [week(2, 61), week(1, 48), week(0, 30)] }, { key: "bbbbbbbbbbbb", runs: [week(3, 80)] }] },
+    ],
+  };
+}
+// ---- end settings at every width ----
+
 // ---- user guide: chat pages (SHOT_CHATPAGES_GUIDE in server.mjs) ----
 // The three builtins under their real ids (the Console names them from its catalogue) and one
 // assistant the member made for translation, so the "+" picker shows both kinds.
@@ -3058,7 +3123,7 @@ export function autorunDeliveries() {
 // ---- end chat pages ----
 
 // ---- user guide: outside-access and security pages (SHOT_OUTSIDE_GUIDE in server.mjs) ----
-// Settings › MCP tokens & apps: a write token for a laptop's Claude Code, a memory-only one, and
+// Settings › MCP tokens and Connected apps: a write token for a laptop's Claude Code, a memory-only one, and
 // claude.ai connected over OAuth. The issued secret is invented and has no real token's shape.
 export function outsidePats() {
   return {
@@ -3073,6 +3138,27 @@ export function outsidePats() {
 
 export function outsidePatIssued() {
   return { token: "afp_demo_7Qm2xR9vK4tL8wN3pB6hJ1cZ5yD0sF", endpoint: "mcp" };
+}
+
+export function outsideSshDevices() {
+  const at = (s) => Math.floor(Date.parse(s) / 1000);
+  const device = (id, name, os, fingerprint, last, over) => ({
+    id, name, os, helper_version: "0.3.1", fingerprint, created_at: at("2026-10-20T03:00:00Z"), last_used_at: at(last), last_addr: "203.0.113.24",
+    idle_expires_at: at("2099-01-01T00:00:00Z"), abs_expires_at: at("2099-01-01T00:00:00Z"), revoked: false, ...over,
+  });
+  return {
+    devices: [
+      device("d1", "work-laptop", "darwin/arm64", "SHA256:demo1fZk0mXq8uT3vY6wB9nC2dR5sH7jL4pA1eG0iK", "2026-11-09T08:12:00Z"),
+      device("d2", "old-desktop", "windows/amd64", "SHA256:demo2aQw7eR4tY1uI8oP5sD2fG9hJ6kL3zX0cV7bN", "2026-10-28T02:30:00Z", { revoked: true }),
+    ],
+  };
+}
+export function outsideSshWorkspace() {
+  return {
+    open: false,
+    hold: { active: false, until: 0, renewable: false, max_seconds: 28800 },
+    host_key: { state: "trusted", fingerprint: "SHA256:demo3hK8jL5mN2bV9cX6zA3sD0fG7hJ4kQ1wE8rT5y", pending_fingerprint: "", changed_at: 0, checked: true },
+  };
 }
 
 export function outsideGrants() {
@@ -3185,6 +3271,21 @@ export const adminResTenants = () => ({
   super_admin: false,
 });
 
+// A slot pool with three machine classes (SHOT_MACHINE_CLASSES), each workspace capped 2 GiB below
+// its instance as the Control Plane does by default.
+export const machineClasses = (locale) => {
+  const ja = locale === "ja";
+  const slot = (instance_type, gib, vcpu) => ({ instance_type, mem_mib: gib * 1024, vcpu, usable_mem_mib: (gib - 2) * 1024 });
+  return {
+    default_slot_class: "arm",
+    slot_classes: [
+      { id: "arm", label: ja ? "標準（Arm）" : "Standard (Arm)", arch: "arm64", slots: [slot("m8g.large", 8, 2), slot("m8g.xlarge", 16, 4), slot("m8g.2xlarge", 32, 8)] },
+      { id: "light", label: ja ? "軽量（Arm）" : "Light (Arm)", arch: "arm64", slots: [slot("t4g.medium", 4, 2), slot("t4g.large", 8, 2)] },
+      { id: "intel", label: ja ? "標準（Intel）" : "Standard (Intel)", arch: "x86_64", slots: [slot("m7i.large", 8, 2), slot("m7i.xlarge", 16, 4)] },
+    ],
+  };
+};
+
 export const adminResMembers = () => {
   const base = adminMembers().members;
   return {
@@ -3194,6 +3295,7 @@ export const adminResMembers = () => {
             ...m,
             max_sessions: 4,
             mem_limit: 16384 * 1048576,
+            ...(process.env.SHOT_MACHINE_CLASSES ? { slot_class: "arm", slot_class_effective: "arm", slot_class_default: "arm" } : {}),
             disk_gb: 80,
             idle: {
               enabled: true,
@@ -3586,16 +3688,51 @@ const LIVE_ROUTES = {
   copilot: { fixedRoutes: ["copilot-login"], usableRoutes: [], chat: true },
   kiro: { fixedRoutes: ["kiro-login"], usableRoutes: [] },
   agy: { fixedRoutes: ["agy-login"], usableRoutes: [] },
-  // The opencode.ai billing routes and the member's own llama-server route: the Model credentials
-  // page draws these two cards only when the policy allows one of their routes.
+  // The opencode.ai billing routes and the member's own llama-server route: the agents' pages draw
+  // these two cards only when the policy allows one of their routes.
   opencode: { routes: ["bedrock", "anthropic-api", "opencode-account", "opencode-go", "opencode-zen"], usableRoutes: ["opencode-zen"], chat: true },
   lcpp: { fixedRoutes: ["member-llamacpp"], usableRoutes: ["member-llamacpp"], chat: true },
 };
+// The connection status of the user guide (SHOT_AGENTS_STATUS): several agents on shared providers, one
+// expired login, one agent switched off.
+const STATUS_ROUTES = {
+  claude: { routes: ["anthropic-subscription", "anthropic-api", "bedrock"], usableRoutes: ["anthropic-subscription", "anthropic-api", "bedrock"] },
+  codex: { fixedRoutes: ["chatgpt-subscription", "openai-api"], usableRoutes: [] },
+  opencode: {
+    routes: ["opencode-go", "opencode-zen", "openrouter-api", "openai-api", "gemini-api", "anthropic-api", "bedrock", "af-engine-llm"],
+    usableRoutes: ["opencode-go", "anthropic-api", "bedrock", "af-engine-llm"],
+  },
+  agy: { fixedRoutes: ["agy-login"], usableRoutes: ["agy-login"] },
+  copilot: { fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] },
+  pi: { routes: ["chatgpt-subscription", "openai-api", "gemini-api"], usableRoutes: [] },
+  cursor: { fixedRoutes: ["cursor-login"], usableRoutes: [] },
+  grok: { fixedRoutes: ["cursor-login"], usableRoutes: [] },
+  kiro: { fixedRoutes: ["kiro-login"], usableRoutes: [] },
+  muse: { fixedRoutes: ["muse-login", "meta-api"], usableRoutes: [] },
+};
+// GET /api/usage/all — console/src/app/wsbar/usageAll.ts.
+export function statusUsage() {
+  const now = Date.now();
+  const at = (h) => new Date(now + h * 3600000).toISOString();
+  return {
+    kinds: {
+      claude: { ok: true, authed: true, ageSec: 40, fiveHour: { pct: 38, resetsAt: at(3) }, sevenDay: { pct: 21, resetsAt: at(90) }, limits: { kinds: { claude: { units: [["5h", 38], ["7d", 21]].map(([unit, usedPct]) => ({ unit, usedPct, observedAt: at(-0.01) })) } } } },
+      copilot: { ok: true, authed: true, ageSec: 40, resetsAt: at(300), quotas: [{ id: "premium_interactions", remainingPct: 41 }] },
+      agy: { ok: true, authed: true, ageSec: 40, groups: [{ label: "Gemini", remainingPct: 83, resetsAt: at(70) }] },
+    },
+  };
+}
 export function liveKinds(snapshot, policy) {
+  if (policy === "status") {
+    const kinds = snapshot.filter((k) => k.kind !== "lcpp").map((k) => ({ ...k, ...(STATUS_ROUTES[k.kind] ?? {}) }));
+    return { kinds, access: { noRouteAvailable: false, allOffByOwnSettings: false, someOffByOwnSettings: true, offByOwnSettings: ["lcpp"], policyConfirmed: true } };
+  }
   const access = { noRouteAvailable: false, allOffByOwnSettings: false, someOffByOwnSettings: false, policyConfirmed: true };
   if (policy === "none") return { kinds: snapshot.filter((k) => !LIVE_ROUTES[k.kind] && k.kind !== "lcpp" && k.kind !== "muse"), access: { ...access, noRouteAvailable: true } };
   if (policy === "alloff") return { kinds: snapshot.filter((k) => !LIVE_ROUTES[k.kind] && k.kind !== "lcpp" && k.kind !== "muse"), access: { ...access, allOffByOwnSettings: true, someOffByOwnSettings: true } };
   const kinds = snapshot.map((k) => ({ ...k, ...(LIVE_ROUTES[k.kind] ?? {}) }));
+  // Muse Code's sign-in is drawn only when the catalogue names its routes.
+  if (policy === "guide") Object.assign(kinds.find((k) => k.kind === "muse"), STATUS_ROUTES.muse);
   if (policy === "keyonly") {
     const c = kinds.find((k) => k.kind === "claude");
     Object.assign(c, { routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api"] });

@@ -1,7 +1,7 @@
 // tenantScope — the view of a single tenant (rail order plus body).
 //
 // The same tenant is reached from two entry points: a tenant admin sees their own tenant in
-// the tenant settings modal, a deployment admin sees any tenant in the admin modal. If the
+// the Tenant scope, a deployment admin sees any tenant in the Deployment scope. If the
 // information architecture differed per entry point, both the documentation and the operation
 // would have to exist twice, so the rail order and the body switch live here once and are
 // used from both (the only switch is the isSuper prop; server gates are untouched).
@@ -20,12 +20,14 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { fmtGbHint } from "../parts/adminShared.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 import type { Member, Tenant } from "../parts/adminShared.ts";
 import { TenantLoginRules, TenantLoginRulesView } from "./tenantLoginRules.tsx";
 import { TenantSignInMethods } from "./tenantSignInMethods.tsx";
 import { PoolBudgetHint, type PoolBudget } from "./ec2Pool.tsx";
 import { TenantExternalMemoryView } from "./tenantExternalMemory.tsx";
 import { TenantWatchSourcesView } from "./tenantWatchSources.tsx";
+import { TenantAssistantSourcesView } from "./tenantAssistantSources.tsx";
 import { TenantMemoQueuesView } from "./tenantMemoQueues.tsx";
 import { TenantNetworkView } from "./tenantNetwork.tsx";
 import { TenantMCPOAuthView } from "./tenantMCPOAuth.tsx";
@@ -85,6 +87,8 @@ export function tenantScopeGroups(opts: { cost: boolean; engines?: boolean }): S
     ["external-memory", "tenant.tab_external_memory"],
     // Whether members may register their own MCP servers as watch sources (ADR 0133 §8).
     ["watch-sources", "tenant.tab_watch_sources"],
+    // Whether the Assistant may read members' MCP servers as sources (ADR 0159 decision 7).
+    ["assistant-sources", "tenant.tab_assistant_sources"],
     // Whether members may give a memo category auto-run settings (ADR 0137 §3).
     ["memo-queues", "tenant.tab_memo_queues"],
     // The reduced engine panel (ADR 0072 open question 11). Created only where the operator
@@ -92,9 +96,9 @@ export function tenantScopeGroups(opts: { cost: boolean; engines?: boolean }): S
     // exist rather than existing and being hidden, because the CP answers 403 without the
     // grant and a rail entry that leads to a refusal is worse than no entry.
     //
-    // 🔴 It lives HERE and not in the admin modal, which is where the operator's version is:
-    // the admin modal's entry point is super_admin-only in TopBar, so a tenant_admin has no
-    // door to it at all. Tenant settings is the only surface a tenant administrator reaches.
+    // It lives here as well as in the Deployment scope, where the operator's version is: that
+    // scope is shown to super_admin only, so tenant settings is the only surface a tenant
+    // administrator reaches.
     ...(opts.engines ? ([["engines", "tenant.tab_engines"]] as [string, string][]) : []),
   ];
   return [
@@ -165,6 +169,55 @@ function TenantSummary({ tenant }: { tenant: Tenant | null }) {
   );
 }
 
+/** The fields of TenantLimits as the Control Plane has them. */
+const storedLimits = (tenant: Tenant | null | undefined) => ({
+  maxWs: (tenant?.max_workspaces || 0) as number | string,
+  maxSs: (tenant?.max_sessions || 0) as number | string,
+  memoRunLimit: (tenant?.memo_run_limit ?? "") as number | string,
+  maxRepos: (tenant?.max_git_repos || 0) as number | string,
+  maxLfsMb: (Math.round((tenant?.max_lfs_bytes || 0) / 1048576)) as number | string,
+  maxWsMemMb: (Math.round((tenant?.max_workspace_mem || 0) / 1048576)) as number | string,
+  sessIdle: tenant?.session_idle_timeout || "",
+  wsIdle: tenant?.ws_idle_timeout || "",
+  refreshQuiet: tenant?.image_refresh_quiet || "",
+  interIdle: tenant?.interaction_idle_timeout || "",
+  bgHold: tenant?.background_hold_max || "",
+  homeHib: tenant?.home_hibernate_after || "",
+  homeBackup: tenant?.home_backup_every || "",
+  allowUpd: !!tenant?.allow_agent_self_update,
+  signinStart: !!tenant?.autostart_on_signin,
+  allowIngest: !!tenant?.allow_engine_ingest,
+  allowLlm: tenant?.allow_engine_llm !== false,
+  allowImage: tenant?.allow_engine_image !== false,
+  termRetention: tenant?.terminal_history_retention_days || 0,
+  patMaxDays: (tenant?.pat_max_days || 0) as number | string,
+});
+
+/** A number as a save sends it. Blank stays blank although a save makes it zero: it is also what a
+ *  number field reads as while it holds something unfinished ("1e"), which is unsaved input. */
+const sentNumber = (v: number | string) => (v === "" ? "" : +v || 0);
+const sentWhole = (v: number | string) => (v === "" ? "" : Math.round(+v || 0));
+
+/** Those fields the way a save sends them. What is unsaved is judged on this too: a space or a
+ *  leading zero that a save drops is no change. */
+const sentLimits = (f: ReturnType<typeof storedLimits>): ReturnType<typeof storedLimits> => ({
+  ...f,
+  maxWs: sentNumber(f.maxWs),
+  maxSs: sentNumber(f.maxSs),
+  memoRunLimit: sentNumber(f.memoRunLimit),
+  maxRepos: sentNumber(f.maxRepos),
+  maxLfsMb: sentWhole(f.maxLfsMb),
+  maxWsMemMb: sentWhole(f.maxWsMemMb),
+  sessIdle: f.sessIdle.trim(),
+  wsIdle: f.wsIdle.trim(),
+  refreshQuiet: f.refreshQuiet.trim(),
+  interIdle: f.interIdle.trim(),
+  bgHold: f.bgHold.trim(),
+  homeHib: f.homeHib.trim(),
+  homeBackup: f.homeBackup.trim(),
+  patMaxDays: sentWhole(f.patMaxDays),
+});
+
 // TenantLimits — the tenant-wide limits and idle auto-stop (super_admin only).
 export function TenantLimits({
   slug,
@@ -181,86 +234,90 @@ export function TenantLimits({
 }) {
   const tr = useT();
   const toast = useToast();
-  const [maxWs, setMaxWs] = useState<number | string>(tenant?.max_workspaces || 0);
-  const [maxSs, setMaxSs] = useState<number | string>(tenant?.max_sessions || 0);
-  const [memoRunLimit, setMemoRunLimit] = useState<number | string>(tenant?.memo_run_limit ?? "");
+  const stored = storedLimits(tenant);
+  const [maxWs, setMaxWs] = useState<number | string>(stored.maxWs);
+  const [maxSs, setMaxSs] = useState<number | string>(stored.maxSs);
+  const [memoRunLimit, setMemoRunLimit] = useState<number | string>(stored.memoRunLimit);
   const runLimitRef = useRef<HTMLInputElement>(null);
-  const [maxRepos, setMaxRepos] = useState<number | string>(tenant?.max_git_repos || 0);
+  const [maxRepos, setMaxRepos] = useState<number | string>(stored.maxRepos);
   // LFS cap is stored in bytes but edited in MB for usability.
-  const [maxLfsMb, setMaxLfsMb] = useState<number | string>(Math.round((tenant?.max_lfs_bytes || 0) / 1048576));
+  const [maxLfsMb, setMaxLfsMb] = useState<number | string>(stored.maxLfsMb);
   // Per-workspace RAM cap: stored in bytes, edited in MB.
-  const [maxWsMemMb, setMaxWsMemMb] = useState<number | string>(Math.round((tenant?.max_workspace_mem || 0) / 1048576));
-  const [sessIdle, setSessIdle] = useState(tenant?.session_idle_timeout || "");
-  const [wsIdle, setWsIdle] = useState(tenant?.ws_idle_timeout || "");
-  const [refreshQuiet, setRefreshQuiet] = useState(tenant?.image_refresh_quiet || "");
+  const [maxWsMemMb, setMaxWsMemMb] = useState<number | string>(stored.maxWsMemMb);
+  const [sessIdle, setSessIdle] = useState(stored.sessIdle);
+  const [wsIdle, setWsIdle] = useState(stored.wsIdle);
+  const [refreshQuiet, setRefreshQuiet] = useState(stored.refreshQuiet);
   // A clock used only while waiting on a human decision (question, plan approval, permission).
   // Empty means: follow the session-halt timeout above.
-  const [interIdle, setInterIdle] = useState(tenant?.interaction_idle_timeout || "");
+  const [interIdle, setInterIdle] = useState(stored.interIdle);
   // How long background work (a dev server, run_in_background) may hold the Workspace awake.
-  const [bgHold, setBgHold] = useState(tenant?.background_hold_max || "");
-  const [homeHib, setHomeHib] = useState(tenant?.home_hibernate_after || "");
-  const [homeBackup, setHomeBackup] = useState(tenant?.home_backup_every || "");
-  const [allowUpd, setAllowUpd] = useState(!!tenant?.allow_agent_self_update);
-  const [signinStart, setSigninStart] = useState(!!tenant?.autostart_on_signin);
-  const [allowIngest, setAllowIngest] = useState(!!tenant?.allow_engine_ingest);
+  const [bgHold, setBgHold] = useState(stored.bgHold);
+  const [homeHib, setHomeHib] = useState(stored.homeHib);
+  const [homeBackup, setHomeBackup] = useState(stored.homeBackup);
+  const [allowUpd, setAllowUpd] = useState(stored.allowUpd);
+  const [signinStart, setSigninStart] = useState(stored.signinStart);
+  const [allowIngest, setAllowIngest] = useState(stored.allowIngest);
   // ADR 0084 decision 7: the server always resolves its stored nil to true before sending, so
   // `!== false` treats "not loaded yet" the same way — allowed, never a flash of "denied".
-  const [allowLlm, setAllowLlm] = useState(tenant?.allow_engine_llm !== false);
-  const [allowImage, setAllowImage] = useState(tenant?.allow_engine_image !== false);
-  const [termRetention, setTermRetention] = useState(tenant?.terminal_history_retention_days || 0);
+  const [allowLlm, setAllowLlm] = useState(stored.allowLlm);
+  const [allowImage, setAllowImage] = useState(stored.allowImage);
+  const [termRetention, setTermRetention] = useState(stored.termRetention);
   // Longest a personal access token issued in this tenant may live; 0 = only the deployment cap.
-  const [patMaxDays, setPatMaxDays] = useState<number | string>(tenant?.pat_max_days || 0);
+  const [patMaxDays, setPatMaxDays] = useState<number | string>(stored.patMaxDays);
   const [saved, setSaved] = useState(false);
   // Set only when the save response reports that the tenant limits no longer fit in the pool.
   const [budget, setBudget] = useState<PoolBudget | null>(null);
 
   useEffect(() => {
-    setMaxWs(tenant?.max_workspaces || 0);
-    setMaxSs(tenant?.max_sessions || 0);
-    setMemoRunLimit(tenant?.memo_run_limit ?? "");
-    setMaxRepos(tenant?.max_git_repos || 0);
-    setMaxLfsMb(Math.round((tenant?.max_lfs_bytes || 0) / 1048576));
-    setMaxWsMemMb(Math.round((tenant?.max_workspace_mem || 0) / 1048576));
-    setSessIdle(tenant?.session_idle_timeout || "");
-    setWsIdle(tenant?.ws_idle_timeout || "");
-    setRefreshQuiet(tenant?.image_refresh_quiet || "");
-    setInterIdle(tenant?.interaction_idle_timeout || "");
-    setBgHold(tenant?.background_hold_max || "");
-    setHomeHib(tenant?.home_hibernate_after || "");
-    setHomeBackup(tenant?.home_backup_every || "");
-    setAllowUpd(!!tenant?.allow_agent_self_update);
-    setSigninStart(!!tenant?.autostart_on_signin);
-    setAllowIngest(!!tenant?.allow_engine_ingest);
-    setAllowLlm(tenant?.allow_engine_llm !== false);
-    setAllowImage(tenant?.allow_engine_image !== false);
-    setTermRetention(tenant?.terminal_history_retention_days || 0);
-    setPatMaxDays(tenant?.pat_max_days || 0);
+    setMaxWs(stored.maxWs);
+    setMaxSs(stored.maxSs);
+    setMemoRunLimit(stored.memoRunLimit);
+    setMaxRepos(stored.maxRepos);
+    setMaxLfsMb(stored.maxLfsMb);
+    setMaxWsMemMb(stored.maxWsMemMb);
+    setSessIdle(stored.sessIdle);
+    setWsIdle(stored.wsIdle);
+    setRefreshQuiet(stored.refreshQuiet);
+    setInterIdle(stored.interIdle);
+    setBgHold(stored.bgHold);
+    setHomeHib(stored.homeHib);
+    setHomeBackup(stored.homeBackup);
+    setAllowUpd(stored.allowUpd);
+    setSigninStart(stored.signinStart);
+    setAllowIngest(stored.allowIngest);
+    setAllowLlm(stored.allowLlm);
+    setAllowImage(stored.allowImage);
+    setTermRetention(stored.termRetention);
+    setPatMaxDays(stored.patMaxDays);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `stored` is what `tenant` holds
   }, [slug, tenant]);
+  const typed = sentLimits({ maxWs, maxSs, memoRunLimit, maxRepos, maxLfsMb, maxWsMemMb, sessIdle, wsIdle, refreshQuiet, interIdle, bgHold, homeHib, homeBackup, allowUpd, signinStart, allowIngest, allowLlm, allowImage, termRetention, patMaxDays });
+  const markSaved = useReportEdited(typed, stored);
 
   const saveLimits = async () => {
     // The server always reports the effective default, so a blank field is an error (as 0 is).
     // Only when no value was ever reported is blank "not read yet": the field is left out and the
     // stored value is kept. A number input holding "1e" reads "" too, but is never intentional.
     const unread = tenant?.memo_run_limit === undefined && !runLimitRef.current?.validity.badInput;
-    const runLimit = memoRunLimit === "" && unread ? undefined : Number(memoRunLimit);
+    const runLimit = typed.memoRunLimit === "" && unread ? undefined : Number(typed.memoRunLimit);
     if (runLimit !== undefined && (!Number.isInteger(runLimit) || runLimit < 1 || runLimit > 10)) {
       toast(tr("admin.memo_run_limit_range"), { kind: "error" });
       return;
     }
     const res = await putTenantLimits(slug, {
-      max_workspaces: +maxWs || 0,
-      max_sessions: +maxSs || 0,
+      max_workspaces: +typed.maxWs,
+      max_sessions: +typed.maxSs,
       memo_run_limit: runLimit,
-      max_git_repos: +maxRepos || 0,
-      max_lfs_bytes: Math.round(+maxLfsMb || 0) * 1048576,
-      max_workspace_mem: Math.round(+maxWsMemMb || 0) * 1048576,
-      session_idle_timeout: sessIdle.trim(),
-      ws_idle_timeout: wsIdle.trim(),
-      image_refresh_quiet: refreshQuiet.trim(),
-      interaction_idle_timeout: interIdle.trim(),
-      background_hold_max: bgHold.trim(),
-      home_hibernate_after: homeHib.trim(),
-      home_backup_every: homeBackup.trim(),
+      max_git_repos: +typed.maxRepos,
+      max_lfs_bytes: +typed.maxLfsMb * 1048576,
+      max_workspace_mem: +typed.maxWsMemMb * 1048576,
+      session_idle_timeout: typed.sessIdle,
+      ws_idle_timeout: typed.wsIdle,
+      image_refresh_quiet: typed.refreshQuiet,
+      interaction_idle_timeout: typed.interIdle,
+      background_hold_max: typed.bgHold,
+      home_hibernate_after: typed.homeHib,
+      home_backup_every: typed.homeBackup,
       allow_agent_self_update: allowUpd,
       // Always sent: this PUT rewrites the whole limits blob, so omitting it would switch it off.
       autostart_on_signin: signinStart,
@@ -270,7 +327,7 @@ export function TenantLimits({
       allow_engine_llm: allowLlm,
       allow_engine_image: allowImage,
       terminal_history_retention_days: termRetention,
-      pat_max_days: Math.round(+patMaxDays || 0),
+      pat_max_days: +typed.patMaxDays,
     });
     if (res && !isOk(res)) {
       toast(errText(res.error));
@@ -280,6 +337,7 @@ export function TenantLimits({
     // on the server side in setTenantLimits). Keep the note about the numbers just entered
     // alongside the saved indicator; a toast would disappear and simply go unread.
     setBudget((isOk(res) && res.pool_budget) || null);
+    markSaved();
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
     onChanged();
@@ -290,7 +348,7 @@ export function TenantLimits({
       <div className="admin-fgroup">
         <h4>{tr("admin.limits")}<span className="af-note">{tr("admin.zero_unlimited")}</span></h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.workspaces">
             <span className="af-cap">{tr("admin.max_workspace")}</span>
             <input {...NO_AUTOFILL} type="number" min="0" value={maxWs} onChange={(e) => setMaxWs(e.target.value)} />
             {/* State next to the field what the limit counts. On a slot-pool deployment,
@@ -298,22 +356,22 @@ export function TenantLimits({
                 stopped workspace still holds its instance but is not counted here. */}
             <span className="af-note">{tr("admin.max_workspace_note")}</span>
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.sessions">
             <span className="af-cap">{tr("admin.max_session")}</span>
             <input {...NO_AUTOFILL} type="number" min="0" value={maxSs} onChange={(e) => setMaxSs(e.target.value)} />
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.repositories">
             <span className="af-cap">{tr("admin.max_repos")}</span>
             <input {...NO_AUTOFILL} type="number" min="0" value={maxRepos} onChange={(e) => setMaxRepos(e.target.value)} />
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.lfs">
             <span className="af-cap">{tr("admin.max_lfs")}</span>
             <span className="af-inputwrap">
               <input {...NO_AUTOFILL} type="number" min="0" value={maxLfsMb} onChange={(e) => setMaxLfsMb(e.target.value)} />
               <span className="af-suffix">MB</span>
             </span>
           </label>
-          <div className="admin-fld">
+          <div className="admin-fld" data-settings-item="tenant.limits.workspace-memory">
             <FieldLabel htmlFor="ts-max-ws-mem" plain className="af-cap" info={<>{tr("admin.ws_mem_hint_1")}<code>WS_MEMORY</code>{tr("admin.ws_mem_hint_2")}<code>AF_MAX_WORKSPACE_MEM</code>{tr("admin.ws_mem_hint_3")}<b>{tr("admin.ws_mem_hint_bold")}</b>{tr("admin.ws_mem_hint_4")}</>}>{tr("admin.max_ws_mem")}</FieldLabel>
             <span className="af-inputwrap">
               <input {...NO_AUTOFILL} id="ts-max-ws-mem" type="number" min="0" step="256" value={maxWsMemMb} onChange={(e) => setMaxWsMemMb(e.target.value)} />
@@ -321,7 +379,7 @@ export function TenantLimits({
             </span>
             <span className="af-unit">{+maxWsMemMb > 0 ? tr("admin.per_container", { hint: fmtGbHint(+maxWsMemMb) }) : tr("admin.zero_no_tenant_cap")}</span>
           </div>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.token-days">
             <span className="af-cap">{tr("admin.pat_max_days")}</span>
             <span className="af-inputwrap">
               <input {...NO_AUTOFILL} type="number" min="0" max="3650" value={patMaxDays} onChange={(e) => setPatMaxDays(e.target.value)} />
@@ -337,7 +395,7 @@ export function TenantLimits({
       <div className="admin-fgroup">
         <h4>{tr("admin.memo_run_group")}</h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.memo-runs">
             <span className="af-cap">{tr("admin.memo_run_limit_default")}</span>
             <input {...NO_AUTOFILL} ref={runLimitRef} type="number" min="1" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
             <span className="af-note">{tr("admin.memo_run_limit_range")}</span>
@@ -348,23 +406,23 @@ export function TenantLimits({
       <div className="admin-fgroup">
         <h4>{tr("admin.idle_autostop")}<span className="af-note">{tr("admin.empty_deploy_default")}</span></h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.session-halt">
             <span className="af-cap">{tr("admin.session_halt")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.idle_ph_30m")} value={sessIdle} onChange={(e) => setSessIdle(e.target.value)} />
           </label>
-          <div className="admin-fld">
+          <div className="admin-fld" data-settings-item="tenant.limits.decision-halt">
             <FieldLabel htmlFor="ts-interaction-halt" plain className="af-cap" info={tr("admin.interaction_hint")}>{tr("admin.interaction_halt")}</FieldLabel>
             <input id="ts-interaction-halt" {...NO_AUTOFILL} type="text" placeholder={tr("admin.interaction_ph")} value={interIdle} onChange={(e) => setInterIdle(e.target.value)} />
           </div>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.background-hold">
             <span className="af-cap">{tr("admin.background_hold")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.background_hold_ph")} value={bgHold} onChange={(e) => setBgHold(e.target.value)} />
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.workspace-stop">
             <span className="af-cap">{tr("admin.ws_stop")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.idle_ph_60m")} value={wsIdle} onChange={(e) => setWsIdle(e.target.value)} />
           </label>
-          <div className="admin-fld">
+          <div className="admin-fld" data-settings-item="tenant.limits.image-refresh">
             <FieldLabel htmlFor="ts-image-refresh-quiet" plain className="af-cap" info={tr("admin.image_refresh_hint")}>{tr("admin.image_refresh_quiet")}</FieldLabel>
             <input id="ts-image-refresh-quiet" {...NO_AUTOFILL} type="text" placeholder={tr("admin.image_refresh_quiet_ph")} value={refreshQuiet} onChange={(e) => setRefreshQuiet(e.target.value)} />
           </div>
@@ -380,7 +438,7 @@ export function TenantLimits({
         <div className="admin-fgroup">
           <h4>{tr("admin.hibernate_title")}<span className="af-note">{tr("admin.empty_deploy_default")}</span></h4>
           <div className="admin-fgrid">
-            <label className="admin-fld">
+            <label className="admin-fld" data-settings-item="tenant.limits.home-hibernate">
               <span className="af-cap">{tr("admin.hibernate_after")}</span>
               <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.hibernate_ph")} value={homeHib} onChange={(e) => setHomeHib(e.target.value)} />
             </label>
@@ -396,7 +454,7 @@ export function TenantLimits({
         <div className="admin-fgroup">
           <h4>{tr("admin.backup_title")}<span className="af-note">{tr("admin.empty_deploy_default")}</span></h4>
           <div className="admin-fgrid">
-            <div className="admin-fld">
+            <div className="admin-fld" data-settings-item="tenant.limits.home-backup">
               <FieldLabel htmlFor="ts-backup-every" plain className="af-cap" info={tr("admin.backup_hint")}>{tr("admin.backup_every")}</FieldLabel>
               <input id="ts-backup-every" {...NO_AUTOFILL} type="text" placeholder={tr("admin.backup_ph")} value={homeBackup} onChange={(e) => setHomeBackup(e.target.value)} />
             </div>
@@ -407,7 +465,7 @@ export function TenantLimits({
 
       <div className="admin-fgroup">
         <h4>{tr("admin.term_log_title")}</h4>
-        <label className="admin-fld">
+        <label className="admin-fld" data-settings-item="tenant.limits.terminal-log">
           <span className="af-cap">{tr("admin.retention")}</span>
           <select value={termRetention} onChange={(e) => setTermRetention(Number(e.target.value))}>
             <option value={0}>{tr("admin.retention_off")}</option>
@@ -421,7 +479,7 @@ export function TenantLimits({
 
       <div className="admin-fgroup">
         <h4>{tr("admin.signin_start_title")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.sign-in-start">
           <input type="checkbox" checked={signinStart} onChange={(e) => setSigninStart(e.target.checked)} />
           <span>{tr("admin.signin_start")}</span>
         </label>
@@ -430,7 +488,7 @@ export function TenantLimits({
 
       <div className="admin-fgroup">
         <h4>{tr("admin.agent_cli_update")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.agent-update">
           <input type="checkbox" checked={allowUpd} onChange={(e) => setAllowUpd(e.target.checked)} />
           <span>{tr("admin.allow_self_update")}</span>
         </label>
@@ -443,7 +501,7 @@ export function TenantLimits({
           that is expensive to discover later. */}
       <div className="admin-fgroup">
         <h4>{tr("admin.engine_ingest_title")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.engine-ingest">
           <input type="checkbox" checked={allowIngest} onChange={(e) => setAllowIngest(e.target.checked)} />
           <span>{tr("admin.allow_engine_ingest")}</span>
         </label>
@@ -456,11 +514,11 @@ export function TenantLimits({
           the catalogue itself has no tenant axis (ADR 0072). */}
       <div className="admin-fgroup">
         <h4>{tr("admin.engine_use_title")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.engine-chat">
           <input type="checkbox" checked={allowLlm} onChange={(e) => setAllowLlm(e.target.checked)} />
           <span>{tr("admin.allow_engine_llm")}</span>
         </label>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.engine-image">
           <input type="checkbox" checked={allowImage} onChange={(e) => setAllowImage(e.target.checked)} />
           <span>{tr("admin.allow_engine_image")}</span>
         </label>
@@ -481,7 +539,7 @@ export function TenantLimits({
 // TenantDeletePanel — delete a tenant (docs/log/61 §61.18, super_admin only).
 //
 // Placed at the end of the limits section, which is the "tenant itself" section rather than
-// members, login or manage. Only reachable from the admin modal (the tenant settings modal
+// members, login or manage. Only reachable from Admin (the settings screen
 // passes no onDelete): a tenant's own settings screen has no business offering to delete it.
 //
 // The refusal reason is shown verbatim from the server. Each one is a variation of "what is
@@ -507,7 +565,7 @@ function TenantDeletePanel({ slug, onDeleted }: { slug: string; onDeleted: () =>
   };
   return (
     <section className="admin-panel">
-      <div className="admin-fgroup">
+      <div className="admin-fgroup" data-settings-item="tenant.limits.delete">
         <h4>{tr("admin.delete_tenant_title")}</h4>
         <p className="admin-hint">{tr("admin.delete_tenant_hint")}</p>
         <p className="admin-hint">{tr("admin.delete_tenant_repo_hint")}</p>
@@ -545,6 +603,7 @@ export function TenantScopeBody({
   member,
   onOpenMember,
   onCloseMember,
+  onMemberGone = onCloseMember,
   onChanged,
   onDeleted,
 }: {
@@ -558,11 +617,15 @@ export function TenantScopeBody({
   member: Member | null;
   onOpenMember: (m: Member) => void;
   onCloseMember: () => void;
+  /** Closes the member after a removal, with nothing left to ask about. */
+  onMemberGone?: () => void;
   onChanged: () => void;
-  /** Delete tenant is shown only when this is passed (admin modal only, docs/log/61 §61.18). */
+  /** Delete tenant is shown only when this is passed (Deployment scope only, docs/log/61 §61.18). */
   onDeleted?: () => void;
 }) {
   const tr = useT();
+  // Every view that holds state is keyed by the tenant: without it a commit under the next
+  // tenant's name still has this one's values, drafts and open confirmations (deleting a tenant).
   // The machine class belongs to the tenant admin, so unlike the limits themselves it is not
   // switched on isSuper (docs/log/70 §70.4.3; the PUT is gated by tenantAdminFor). On a
   // deployment with a single class the component renders nothing, so no condition is needed.
@@ -570,7 +633,7 @@ export function TenantScopeBody({
     return (
       <>
         {isSuper ? (
-          <TenantLimits slug={slug} tenant={tenant} hasPool={hasPool} onChanged={onChanged} />
+          <TenantLimits key={"limits-" + slug} slug={slug} tenant={tenant} hasPool={hasPool} onChanged={onChanged} />
         ) : (
           <TenantSummary tenant={tenant} />
         )}
@@ -578,7 +641,7 @@ export function TenantScopeBody({
         <TenantBoostView key={"boost-" + slug} slug={slug} />
         <TenantPushView key={"push-" + slug} slug={slug} />
         {/* Delete goes last: a destructive action never sits above the two everyday views. */}
-        {isSuper && onDeleted && <TenantDeletePanel slug={slug} onDeleted={onDeleted} />}
+        {isSuper && onDeleted && <TenantDeletePanel key={"delete-" + slug} slug={slug} onDeleted={onDeleted} />}
       </>
     );
   }
@@ -587,7 +650,7 @@ export function TenantScopeBody({
   // that says only the deployment admin can change this.
   if (section === "rules") {
     return isSuper ? (
-      <TenantLoginRules slug={slug} tenant={tenant} onChanged={onChanged} />
+      <TenantLoginRules key={slug} slug={slug} tenant={tenant} onChanged={onChanged} />
     ) : (
       <TenantLoginRulesView slug={slug} tenant={tenant} />
     );
@@ -636,14 +699,14 @@ export function TenantScopeBody({
             onChanged={onChanged}
             // Never leave a removed member's detail open: go back to the list and reload.
             onRemoved={() => {
-              onCloseMember();
+              onMemberGone();
               onChanged();
             }}
           />
         </>
       );
     }
-    return <MembersPanel slug={slug} isSuper={isSuper} onOpenMember={onOpenMember} />;
+    return <MembersPanel key={slug} slug={slug} isSuper={isSuper} onOpenMember={onOpenMember} />;
   }
   // The manage views get only the single tenant this screen is looking at. isSuper={false} here
   // does not mean "you are not a deployment admin"; it means "this view does not cross tenants"
@@ -660,9 +723,11 @@ export function TenantScopeBody({
   if (section === "member-defaults") return <TenantMemberDefaultsPanel key={slug} slug={slug} />;
   if (section === "external-memory") return <TenantExternalMemoryView key={slug} slug={slug} />;
   if (section === "watch-sources") return <TenantWatchSourcesView key={slug} slug={slug} />;
+  if (section === "assistant-sources") return <TenantAssistantSourcesView key={slug} slug={slug} />;
   if (section === "memo-queues") return <TenantMemoQueuesView key={slug} slug={slug} />;
   // tenant is passed because this view carries two toggles, "accept" and "show as a button"
   // (docs/log/61 §61.17.5). Only a super_admin can flip them, and the rules PUT stays fixed at
   // withSuperAdmin (decision 19). onChanged reloads the four columns.
-  return <TenantSignInMethods slug={slug} isSuper={isSuper} tenant={tenant} onChanged={onChanged} />;
+  // Keyed so that a half-filled form is never saved to the tenant switched to.
+  return <TenantSignInMethods key={slug} slug={slug} isSuper={isSuper} tenant={tenant} onChanged={onChanged} />;
 }

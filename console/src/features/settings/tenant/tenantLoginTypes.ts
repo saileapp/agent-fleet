@@ -1,7 +1,7 @@
 // The tenant sign-in surface (docs/log/61 §61.9 / §61.11, ADR0043 decision 19 / 29-33).
 //
-// Two places host it — the deployment admin's admin modal and the tenant admin's tenant
-// settings modal — so both have to be able to mount the same implementation. The only
+// Two places host it — a tenant opened under Deployment and the tenant admin's own pages —
+// so both have to be able to mount the same implementation. The only
 // per-reader difference is props (isSuper / read-only); the permission itself always lives on
 // the server:
 //   - PUT of the login rules is fixed to withSuperAdmin (decision 19)
@@ -44,6 +44,11 @@ export interface TenantIdP {
   // configured, never the value: the value is always read from the token. Only names the CP
   // permits can be written here.
   link_claim?: string;
+  // Kind oidc only, as in GitOAuthApp: the day an admin entered for the client secret (absent when
+  // not known), the stored secret it is for, and what the control plane makes of it.
+  secret_expires_on?: string;
+  secret_rev?: string;
+  secret_state?: "soon" | "expired" | "refused";
   provider_id?: string;
   tenant_slug?: string;
   status?: string;

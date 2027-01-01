@@ -32,7 +32,7 @@ export const chat = {
   "chat.switch_agent_note":
     "これまでの会話は次の送信でまとめて引き継がれます（その 1 ターンだけトークン消費が増えます）。モデルは設定 > アシスタントの各 CLI の行から解決し直します。",
   "chat.switch_agent_failed": "エージェントの切り替えに失敗しました",
-  "chat.switch_agent_offline": "未接続の CLI です（設定 > 接続でログインすると選べます）",
+  "chat.switch_agent_offline": "未接続の CLI です（設定 > エージェントの各エージェントのページでログインすると選べます）",
   "chat.assistant_fallback": "アシスタント",
   "chat.greeting_empty": "メッセージを送って会話を始めましょう。",
   "chat.empty_hint":
@@ -66,6 +66,7 @@ export const chat = {
   "chat.report.not_run_reason.discarded": "停止でキューが破棄された",
   "chat.report.not_run_reason.stopped": "開始前に停止された",
   "chat.report.not_run_reason.removed": "キューから削除された",
+  "chat.report.not_run_reason.project_paused": "開始前にプロジェクトが一時停止された",
   "chat.report.unconfirmed": "指示がセッションに届いたかは不明です: 送信中にエージェントが再起動しました。",
   "chat.report.unknown": "状態が変化しました（{kind}）。",
   "chat.report.exit_reason.oom": "OOM（メモリ不足で強制終了）",
@@ -164,7 +165,6 @@ export const chat = {
   "teams.hint": "自分の Microsoft アカウントでサインインします。トークンはワークスペースに保存されます。接続したあとに始めたセッションは、あなたが見られるチャネルを読めます。テナントが投稿を許可していれば、あなたの名前での投稿も依頼できます。投稿は、1 件ごとにあなたが承認したときだけ送られます。ダイレクトメッセージとグループチャットの内容をセッションに渡すのは、テナントが許可している場合だけです。その場合は、チャットへの送信も 1 件ごとの承認付きで依頼できます。自分宛てのチャットには、確認なしで送信されます。テナントがメンションの検索を許可している場合は、Microsoft の検索に必要なため、サインインのときにチャットを読む権限も求められます。",
   "teams.connect": "Microsoft にサインイン",
   "teams.reconnect": "サインインし直す",
-  "teams.sign_in_again": "再サインインが必要",
   "teams.ended_at": "{at} にサインインが切れました。",
   "teams.ended_mfa": "Microsoft がこのアカウントに多要素認証を求めています。サインインし直して、認証を済ませてください。",
   "teams.ended_password": "パスワードが変更されたか、サインインが取り消されました。",
@@ -182,5 +182,4 @@ export const chat = {
   "teams.confirm": "このアカウントを使う",
   "teams.discard": "使わない",
   "chat.intro": "セッションの通知を Discord / Slack に送ります。通知のオン／オフは 個人設定 › 通知 で切り替えます。",
-  "chat.settings": "通知設定",
 };

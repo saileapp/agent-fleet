@@ -16,17 +16,20 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
 // The editor is CodeMirror; a textarea stands in so a test can type into the body.
 // Every path it is given is kept: the real editor is rebuilt (undo lost) whenever its path changes.
 const editorPaths: string[] = [];
+let reportEdit: (body: string) => void = () => {};
 vi.mock("../editor/CodeEditor.tsx", () => ({
   CodeEditor: ({ path, content, onChange }: { path: string; content: string; onChange(v: string): void }) => {
     if (editorPaths.at(-1) !== path) editorPaths.push(path);
+    reportEdit = onChange;
     return <textarea data-testid="editor" value={content} onChange={(e) => onChange(e.target.value)} />;
   },
 }));
 
+import { setUser } from "../../core/api/client.ts";
 import { MemoryEntryView } from "./MemoryEntryView.tsx";
 import { resetMemoryRevisions } from "./memoryEntryIO.ts";
 import { clearEditorSlotsForTests } from "../editor/useFileEditor.ts";
-import { clearDirtyRegistryForTests, confirmDirtyNavigation, currentDirtyGuardRequest, dirtyPaneIds, discardDirtyGuardRequest, saveDirtyGuardRequest } from "../editor/dirtyRegistry.ts";
+import { cancelDirtyGuardRequest, clearDirtyRegistryForTests, confirmDirtyNavigation, currentDirtyGuardRequest, dirtyPaneIds, discardDirtyGuardRequest, registerDirtyEditor, saveDirtyGuardRequest } from "../editor/dirtyRegistry.ts";
 import { memoryEntryContent } from "./openEntry.ts";
 import { setPopoutMode } from "../../lib/popoutMode.ts";
 import { useMemoryStore } from "./store.ts";
@@ -154,6 +157,23 @@ describe("MemoryEntryView", () => {
     }, undefined, { signal: expect.any(AbortSignal) });
     expect(host!.querySelector(".mentry-form")).toBeNull();
     expect(useMemoryStore.getState().version).toBeGreaterThan(before);
+  });
+
+  it("keeps body text typed just before a metadata change, not yet rendered", async () => {
+    apiJSON.mockResolvedValue({ name: "build-cmd", revision: 5 });
+    await open();
+    await act(async () => button(t("mem.br_edit"))!.click());
+    const type = host!.querySelector<HTMLSelectElement>(".mentry-form select")!;
+    const other = Array.from(type.options).find((o) => o.value !== memory.type)!.value;
+    await act(async () => {
+      reportEdit("typed body");
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(type, other);
+      type.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!.value).toBe("typed body");
+    await act(async () => button(t("mem.br_save"))!.click());
+    await flush();
+    expect(apiJSON.mock.calls.at(-1)![2]).toMatchObject({ body: "typed body", type: other });
   });
 
   it("shows a secret refusal in place and keeps the draft", async () => {
@@ -617,6 +637,45 @@ describe("MemoryEntryView", () => {
       expect(pane().content).toEqual({ kind: "memoryEntry", scope: "user", project: "", name: "house-rules" });
     });
 
+    it("does not drop the change the guard was asked for when another buffer is saved after it", async () => {
+      await open(memoryEntryContent({ scope: "user", name: "" }));
+      await setValue(nameInput(), "house-rules");
+      await act(async () => useLayoutStore.getState().openTargetInNew({ content: { kind: "file", filePath: "b.txt" } }));
+      const second = allViews(useLayoutStore.getState().layout).find((v) => v.content.kind === "file")!.id;
+      let dirty = true;
+      let stored!: () => void;
+      registerDirtyEditor({
+        paneId: second,
+        label: "b.txt",
+        isDirty: () => dirty,
+        save: () => new Promise((r) => (stored = () => ((dirty = false), r(true)))),
+        discard: () => {},
+      });
+      // A change that takes both panes: the memory is stored well before the second save answers.
+      await act(async () => useLayoutStore.getState().resetToTerminal());
+      let saved!: Promise<boolean>;
+      await act(async () => void (saved = saveDirtyGuardRequest(currentDirtyGuardRequest()!.id)));
+      await flush();
+      expect(dirtyPaneIds()).toEqual([second]);
+      await act(async () => stored());
+      expect(await saved).toBe(true);
+      await flush();
+      expect(allViews(useLayoutStore.getState().layout).map((v) => v.content.kind)).toEqual([]);
+    });
+
+    it("lands on the saved memory once the guard is cancelled at a later buffer", async () => {
+      await open(memoryEntryContent({ scope: "user", name: "" }));
+      await setValue(nameInput(), "house-rules");
+      registerDirtyEditor({ paneId: "elsewhere", label: "b.txt", isDirty: () => true, save: () => new Promise(() => {}), discard: () => {} });
+      void confirmDirtyNavigation("reload");
+      await act(async () => void saveDirtyGuardRequest(currentDirtyGuardRequest()!.id));
+      await flush();
+      expect(pane().content).toMatchObject({ name: "" });
+      await act(async () => cancelDirtyGuardRequest(currentDirtyGuardRequest()!.id));
+      await flush();
+      expect(pane().content).toMatchObject({ name: "house-rules" });
+    });
+
     it("is discarded by the guard without a request", async () => {
       await open(memoryEntryContent({ scope: "user", name: "" }));
       await setValue(bodyEditor(), "text");
@@ -641,6 +700,23 @@ describe("MemoryEntryView", () => {
       await act(async () => release({ name: "house-rules", revision: 1 }));
       await flush();
       expect(pane().content).toEqual(other);
+    });
+
+    it("does not land on the saved memory when the user changed while the save was out", async () => {
+      let release: (v: unknown) => void = () => {};
+      apiJSON.mockImplementation(() => new Promise((r) => (release = r)));
+      setUser("first");
+      try {
+        await open(memoryEntryContent({ scope: "user", name: "" }));
+        await setValue(nameInput(), "house-rules");
+        await act(async () => button(t("mem.br_save"))!.click());
+        setUser("second");
+        await act(async () => release({ name: "house-rules", revision: 1 }));
+        await flush();
+        expect(pane().content).toMatchObject({ name: "" });
+      } finally {
+        setUser("");
+      }
     });
 
     it("ignores typing while the save is out, so the landing cannot hide it", async () => {
@@ -691,6 +767,21 @@ describe("MemoryEntryView", () => {
         await flush();
         expect(dirtyPaneIds()).toEqual([]);
         expect(pane().content).toMatchObject({ name: "house-rules" });
+      });
+
+      it("does not land when it is accepted after the user changed", async () => {
+        api.mockImplementation(async (url: string) => (url.includes("name=house-rules") ? stored : {}));
+        setUser("first");
+        try {
+          await lost();
+          setUser("second");
+          await act(async () => button(t("editor.unknown.accept_risk"))!.click());
+          await flush();
+          expect(dirtyPaneIds()).toEqual([]);
+          expect(pane().content).toMatchObject({ name: "" });
+        } finally {
+          setUser("");
+        }
       });
 
       it("offers a resave, not acceptance, when the memory is not there", async () => {
@@ -851,6 +942,69 @@ describe("MemoryEntryView", () => {
     expect(host!.querySelector(".mentry-form")).toBeNull();
     expect(reads()).toBe(before + 1);
     expect(host!.querySelector(".mentry-md")).not.toBeNull();
+  });
+
+  describe("when the signed-in user changes", () => {
+    const becomes = (user: string) =>
+      act(async () => {
+        setUser(user);
+        useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+      });
+    beforeEach(() => setUser("first"));
+    afterEach(() => setUser(""));
+
+    it("does not store the first user's text as the next one's, and says whose it is", async () => {
+      await open(memoryEntryContent({ scope: "user", name: "" }));
+      await setValue(host!.querySelector<HTMLInputElement>(".mentry-fields input")!, "house-rules");
+      await becomes("second");
+      await flush();
+      expect(host!.querySelector("[role=alert]")).toBeNull();
+      await act(async () => button(t("mem.br_save"))!.click());
+      await flush();
+      expect(apiJSON).not.toHaveBeenCalled();
+      expect(dirtyPaneIds()).toEqual([pane().id]);
+      expect(host!.querySelector("[role=alert]")?.textContent).toBe(t("editor.other_user", { user: "first" }));
+    });
+
+    it("keeps the unsaved text of an existing memory on screen, unsent", async () => {
+      await open();
+      await act(async () => button(t("mem.br_edit"))!.click());
+      await setValue(host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!, "changed");
+      api.mockImplementation(async () => ({ error: { code: "memory_not_found", message: "no", status: 404 } }));
+      await becomes("second");
+      await flush();
+      expect(host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!.value).toBe("changed");
+      await act(async () => button(t("mem.br_save"))!.click());
+      await flush();
+      expect(apiJSON).not.toHaveBeenCalled();
+      expect(host!.querySelector("[role=alert]")?.textContent).toBe(t("editor.other_user", { user: "first" }));
+    });
+
+    it("closes the history read for the first user", async () => {
+      await open();
+      await act(async () => button(t("mem.rv_history"))!.click());
+      await flush();
+      expect(host!.querySelector('.mentry-history [aria-expanded="true"]')).not.toBeNull();
+      await becomes("second");
+      await flush();
+      expect(host!.querySelector('.mentry-history [aria-expanded="false"]')).not.toBeNull();
+    });
+
+    it("starts an edit from the next user's own memory, not from the text read for the first", async () => {
+      apiJSON.mockResolvedValue({ name: "build-cmd", revision: 5 });
+      await open();
+      await act(async () => button(t("mem.br_edit"))!.click());
+      // The same name at the same counter: only the text tells the two apart.
+      api.mockImplementation(async (url: string) => (url.startsWith("api/agents/memory/entries/member-read") ? { ...memory, description: "second's own", body: "theirs" } : {}));
+      await becomes("second");
+      await flush();
+      const body = () => host!.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!;
+      expect(body().value).toBe("theirs");
+      await setValue(body(), "theirs, edited");
+      await act(async () => button(t("mem.br_save"))!.click());
+      await flush();
+      expect(apiJSON.mock.calls[0][2]).toMatchObject({ description: "second's own", body: "theirs, edited", revision: 4 });
+    });
   });
 
   it("keeps the purge for a forgotten memory that can no longer be brought back", async () => {

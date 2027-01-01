@@ -802,6 +802,14 @@ button.launch-used-up-item[aria-disabled="true"] {
   padding: 10px;
 }
 
+/* The launch dialog's toggles (Location, driver) wrap their words: ui-seg's nowrap makes each button as wide as its
+   longest line and ui-seg clips what is left over (measured: 364 px of buttons in a 338 px box
+   at a 420 px viewport in English). anywhere: the sub line carries the branch name. */
+.ui-seg.launch-seg .seg-btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .launch-conflict {
   display: flex;
   flex-direction: column;
@@ -813,16 +821,21 @@ button.launch-used-up-item[aria-disabled="true"] {
   border-radius: 6px;
   padding: 8px 10px;
 }
+/* The tool buttons drop to their own row when they do not fit beside the label: without the wrap
+   the dialog body scrolls sideways (measured: 11 px at a 420 px viewport in Japanese). */
 .launch-prompt-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
+/* Pushed right by its own margin: with justify-content: space-between on the row, a wrapped
+   first line would throw the info button to the far edge, away from its label. */
 .launch-prompt-tools {
   display: flex;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 .launch-attach-btn {
   flex: none;
@@ -843,8 +856,8 @@ button.launch-used-up-item[aria-disabled="true"] {
   border-radius: 4px;
   font-size: var(--fs-12);
 }
-/* Same tile as the template button. On a phone the label goes and the icon stays, so the
-   toolbar keeps to one row beside the field label. */
+/* Same tile as the template button. On a phone the label goes and the icon stays, which keeps
+   the toolbar short. */
 .launch-stash-btn {
   flex: none;
   display: inline-flex;
@@ -1173,6 +1186,13 @@ button.launch-used-up-item[aria-disabled="true"] {
   flex: none;
   font-size: var(--fs-12);
   color: var(--muted);
+}
+/* Holds the chevron's place, so that the icons line up. */
+.start-sec-chev--none {
+  width: 16px;
+}
+.start-sec-go {
+  margin-left: auto;
 }
 .start-sec-label {
   font-size: var(--fs-13);

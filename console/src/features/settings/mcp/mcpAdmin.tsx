@@ -1,7 +1,7 @@
 // Admin surface for the MCP servers distributed to a tenant.
 //
 // The CP opens /api/admin/mcp-servers* to tenant_admin (and super_admin), so this view has
-// to be reachable from tenant settings as well as from the admin modal.
+// to be reachable from tenant settings as well as from a tenant opened under Deployment.
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
@@ -50,6 +50,7 @@ import { FeaturedCard } from "./mcpFeaturedAdmin.tsx";
 import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
 import { DistributeDialog, IssuerConfirmDialog, TenantCatalogRow, useTenantCatalogStatus } from "./mcpTenantCatalog.tsx";
 import type { DistributeSource } from "./mcpTenantCatalog.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 // --- Tenant-distributed MCP servers (docs/log/48 P4 + ADR0031) -------------------------
 //
@@ -157,7 +158,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
     <div className="admin-stage mcp-admin">
       <section className="admin-panel">
         <div className="usage-toolbar">
-          {/* Where only one tenant is passed in (the tenant settings modal) there is nothing to
+          {/* Where only one tenant is passed in (the settings screen) there is nothing to
               choose. A single-option select is decoration wearing the face of a control, so
               don't render it. */}
           {tenants.length > 1 && (
@@ -183,7 +184,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
       {slug && <CatalogPolicyCard key={slug} slug={slug} />}
       {slug && <FeaturedCard key={"featured-" + slug} slug={slug} />}
 
-      <section className="admin-panel">
+      <section className="admin-panel" data-settings-item="tenant.mcp.servers">
         <h4>{tr("admin.mcp_distributed")}</h4>
         {rows === null ? (
           <p className="muted">{tr("common.loading")}</p>
@@ -492,6 +493,7 @@ export function McpAdminForm({
   const tr = useT();
   // Opens once, at mount: an existing distribution whose advanced values are not the defaults.
   const [advOpen] = useState(() => form.id !== "" && !advancedIsDefault(form, false));
+  useReportEdited({ ...form, nameEdited: false }); // not input: it stays set once the ID was typed
   const patch = (part: Partial<TenantForm>) => setForm(withDerivedId({ ...form, ...part }));
   const valid = tenantFormValid(form);
   const kinds = useMcpKinds();

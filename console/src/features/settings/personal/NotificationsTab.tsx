@@ -15,7 +15,7 @@ import { NotificationTable } from "./NotificationTable.tsx";
 // masters, the browser's notification permission and the session voice notification switch. The
 // lower one is the master on/off for notifications to the chat integrations (Discord / Slack):
 // they are configured per connection on the server, so they stay out of the table; only a
-// connected service is operable, and an unconnected one offers a link to the chat settings.
+// connected service is operable, and an unconnected one offers a link to its page in Connections.
 // The master toggles the connection's notifyOff on the backend, which stops sending without
 // disconnecting. To avoid wiping the other detailed settings, the whole payload is rebuilt
 // from the current status and only notifyOff is replaced.
@@ -64,7 +64,7 @@ export function NotificationsTab() {
       <section className="ds-group">
         <h4 className="ds-title">{tr("noti.table_title")}</h4>
         <OsPermission />
-        <Row label={tr("tts.session_notify")}>
+        <Row data-settings-item="notifications.voice" label={tr("tts.session_notify")}>
           <OnOff value={s.ttsSessionNotify} onChange={(v) => setSetting("ttsSessionNotify", v)} />
         </Row>
         <p className="muted ds-note">{tr("tts.note_session_notify")}</p>
@@ -84,11 +84,11 @@ export function NotificationsTab() {
           services.map(([kind, name]) => {
             const st = conns[kind];
             return (
-              <Row key={kind} label={name}>
+              <Row data-settings-item={`notifications.service.${kind}`} key={kind} label={name}>
                 {st?.connected ? (
                   <OnOff value={st.notify !== false} onChange={(v) => setNotify(kind, st, v)} />
                 ) : (
-                  <button type="button" className="linklike" onClick={() => openSettings("chat")}>
+                  <button type="button" className="linklike" onClick={() => openSettings(kind)}>
                     {tr("noti.svc_open_chat")}
                   </button>
                 )}
@@ -111,7 +111,7 @@ function OsPermission() {
   if (perm === "unsupported") return <p className="muted ds-note">{tr("noti.os_unsupported")}</p>;
   if (perm === "denied") return <p className="muted ds-note">{tr("noti.os_permission_denied")}</p>;
   return (
-    <Row label={tr("noti.col_os")}>
+    <Row data-settings-item="notifications.os-permission" label={tr("noti.col_os")}>
       <button type="button" onClick={() => void Notification.requestPermission().then(setPerm, () => {})}>
         {tr("noti.allow_desktop")}
       </button>

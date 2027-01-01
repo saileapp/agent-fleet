@@ -23,8 +23,9 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.ssh_load_failed": "Could not load the Workspace SSH setting.",
   "tenant.ssh_save_failed": "Could not save the Workspace SSH setting.",
 
-  // --- admin (AdminTab; super_admin / tenant_admin) ---
+  // --- admin (the Deployment scope and what it shares with tenant settings) ---
   "admin.title": "Admin",
+  "admin.back": "All deployment settings",
   "admin.forbidden": "You don't have permission (super_admin only).",
   "admin.deploy_warn_plaintext_secrets":
     "This deployment has no master key (AF_MASTER_KEY), so members' stored credentials (git tokens, the Claude token, API keys, MCP and chat connections) are kept unencrypted in their homes. Set the key in the Control Plane's environment and restart it, then stop and start every existing workspace (a running one has no key yet), and only then have members reconnect what they had stored. The old unencrypted file stays in each home and in backups until deleted, so delete it and rotate those credentials.",
@@ -119,7 +120,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.delete_tenant_confirm": "Delete",
   "admin.delete_tenant_body": "Deletes the tenant's settings (quotas, sign-in rules, source-network restriction, sign-in methods, MCP distribution) and the rows of members already removed. This cannot be undone.",
   "admin.delete_tenant_kept": "The audit log, cloud cost and occupancy are kept (their tenant column will be blank).",
-  // --- Tenant-distributed MCP servers (docs/log/48 P4, AdminTab's McpAdminView) ---
+  // --- Tenant-distributed MCP servers (docs/log/48 P4, McpAdminView) ---
   "admin.mcp_intro":
     "MCP servers distributed to every member of the tenant. Only remote (Streamable HTTP) servers can be distributed. A stdio server cannot, because distributing a command is equivalent to running arbitrary code in every member's container.",
   "admin.mcp_distributed": "Distributed MCP servers",
@@ -179,7 +180,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.mcp_headers_host_moved": "The URL points at a different host, so the stored header values were cleared. Enter them again for the new host.",
   "admin.mcp_oauth_secret_reenter": "The issuer or client ID changed, so the stored secret no longer applies. Enter the secret again, or remove it to make this a public client.",
   "admin.mcp_oauth_note":
-    "No credential is distributed. Each member signs in with their own account from Settings > Connections > MCP servers (used by sessions), and the server reaches their sessions only after they have.",
+    "No credential is distributed. Each member signs in with their own account from Settings > Connections > MCP servers, and the server reaches their sessions only after they have.",
   "admin.mcp_secret_policy": "Credentials",
   "admin.mcp_user_secret": "Each member enters the credential",
   "admin.mcp_headers_hint":
@@ -469,15 +470,12 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.ws_disk_hint": "0 = default 20 GiB (free tier)",
   "admin.ws_disk_warn": "The working disk is wiped when the workspace stops. Only the home directory persists.",
   "admin.ws_cpu_vcpu": "= {n} vCPU",
-  "admin.ws_mem_req": "Workspace memory (required)",
-  "admin.ws_slot_lands": "→ {type} ({spec}, dedicated)",
-  "admin.ws_slot_zero": "0 = smallest slot ({type})",
   "admin.ws_slot_usable": "{n} (of {box})",
-  "admin.ws_slot_note": "The slot is used by one person and the task reserves nothing, so the whole instance is available; this number only chooses which instance.",
   "tenant.machine_title": "Default machine",
   "tenant.machine_note":
     "Which machine this tenant's members land on when they have no choice of their own. A per-member choice is made from the member's page and wins over this.",
   "tenant.machine_deploy_default": "Deployment default",
+  "tenant.machine_unconfirmed": "Could not confirm the save. Reopen this page to check.",
   "tenant.machine_member_note":
     "Members who chose a machine themselves are unaffected. The change reaches each member at their next workspace start.",
   "tenant.boost_title": "Boost",
@@ -549,6 +547,27 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.roster_attn_hold_lapsed": "A session is still holding it past its deadline",
   "admin.ws_machine": "Machine",
   "admin.ws_machine_tenant_default": "Tenant default",
+  "admin.ws_default": "Default",
+  "admin.ws_default_n": "Default ({n} GiB)",
+  "admin.ws_sessions_default": "Tenant's limits",
+  "admin.ws_change_of": "Change: {what}",
+  "admin.ws_machine_which": "Which machine?",
+  "admin.ws_machine_keep": "Keep the saved setting",
+  "admin.ws_machine_resolves": "Currently {box}",
+  "admin.ws_at_least": "instance of {mem} or more",
+  "admin.ws_no_size": "no size set",
+  "admin.ws_machine_load_failed": "Could not load the machines this tenant may use.",
+  "admin.ws_machine_retry": "Try again",
+  "admin.ws_machine_unusable": "The saved machine “{name}” is not available to this tenant. The workspace starts on {box} instead.",
+  "admin.ws_row_size": "{mem} memory · {n} vCPU",
+  "admin.ws_row_mem": "{mem} memory",
+  "admin.ws_row_type": "{type} (instance has {box})",
+  "admin.ws_now": "Current setting",
+  "admin.ws_from_next": "From the next start",
+  "admin.ws_after_boost": "After the boost",
+  "admin.ws_until": "until {at}",
+  "admin.ws_boost_dropped": "With this machine the boost no longer applies from the next start.",
+  "admin.ws_slot_clamp": "A size above the tenant's memory cap can start on a smaller machine. A running workspace keeps its machine until it is restarted.",
   "admin.ws_machine_arch_warn":
     "This machine has a different CPU family. On the next start the home reinstalls the tools that were built for the old one (the agent CLIs, node, Chromium and so on; a few minutes). Anything under ~/repos is left alone, so node_modules / target / .venv survive but will not run until you reinstall them yourself.",
   "admin.ws_cpu_na": "CPU is not selectable on this runtime: a workspace gets the whole instance.",
@@ -720,6 +739,10 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.idp_client_secret": "Client secret",
   "admin.idp_secret_hint": "Encrypted when saved, and never shown again.",
   "admin.idp_secret_kept": "Leave empty to keep the stored value.",
+  "admin.idp_secret_expires_hint": "Leave it empty for a secret that does not expire. A Microsoft Entra secret does: enter the date shown under Certificates & secrets. Tenant administrators are notified 30 and 7 days before the date, and once it has passed.",
+  "admin.idp_secret_soon": "The client secret expires on {date}. Create a new one at the IdP and enter it here before then, or nobody can sign in with this method.",
+  "admin.idp_secret_expired": "The client secret expired on {date}. Nobody can sign in with this method any more. Create a new one at the IdP and enter it here.",
+  "admin.idp_secret_refused": "Microsoft refused the client secret as expired. Nobody can sign in with this method any more. Create a new one in Entra and enter it here.",
   "admin.idp_trust": "How the email is trusted",
   "admin.idp_trust_hint": "Why the email this IdP asserts can be believed. Entra ID never sends email_verified, so pick the pinned-issuer rule.",
   "admin.idp_trust_issuer": "The issuer is pinned to our own tenant",
@@ -776,7 +799,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.remove_keeps": "The workspace, its home and stored credentials are kept (use \"Clean home\" first to erase them).",
   "admin.remove_undo": "To restore access, add the same email address as a member again.",
 
-  // --- tenant settings modal (the tenant administrator's surface). The admin modal is
+  // --- tenant settings (the tenant administrator's surface). Deployment is
   // the whole deployment, personal settings are yourself; this one is "the tenant you
   // administer". Panels moved here keep their admin.* keys (renaming is a separate
   // change from moving). ---
@@ -952,6 +975,16 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.watch_src_off_hint": "Blocked (the default): no member can mark a server as a watch source, and workspaces run none, whatever was registered before.",
   "tenant.watch_src_load_failed": "Could not load the setting.",
   "tenant.watch_src_save_failed": "Could not save the setting.",
+  "tenant.tab_assistant_sources": "Assistant sources",
+  "tenant.assistant_src_title": "MCP servers as sources of the Assistant",
+  "tenant.assistant_src_note":
+    "Decides whether the Assistant may read MCP servers that members of this tenant picked as sources (calendar, mail, tickets). A member runs the call once by hand and saves it; the workspace then makes exactly that call, without a model choosing anything, and only with tools that read. Raw results stay in the member's workspace.",
+  "tenant.assistant_src_on": "Allow",
+  "tenant.assistant_src_off": "Block",
+  "tenant.assistant_src_on_hint": "Members may save MCP servers as sources of the Assistant.",
+  "tenant.assistant_src_off_hint": "Blocked (the default): workspaces read no source, whatever was saved before.",
+  "tenant.assistant_src_load_failed": "Could not load the setting.",
+  "tenant.assistant_src_save_failed": "Could not save the setting.",
   "tenant.tab_engine_access": "Engine access",
   "tenant.engine_access_title": "Who may use the inference engines",
   "tenant.engine_access_note":
@@ -972,6 +1005,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.engine_access_ticks_note":
     "A tick only matters for a role set to granted members only. Tenant admins are not granted automatically. Changes reach running workspaces at once.",
   "tenant.picker": "Tenant",
+  "tenant.pick": "Choose a tenant",
   "tenant.none": "You don't administer any tenant.",
   "tenant.forbidden": "You don't have permission to view this tenant's settings.",
   "tenant.rules_readonly_note": "only a deployment administrator can change these",
@@ -1251,8 +1285,6 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.model_access_caps_note": "Narrows the restriction for all tenants for one tenant. The tenant's administrators set their own restriction under it and cannot change this one.",
   "admin.model_access_tenant": "Tenant",
   "admin.model_access_no_tenants": "No tenant yet.",
-  "admin.model_access_open_discard_title": "Leave this page?",
-  "admin.model_access_open_discard_body": "The restriction for all tenants has changes that are not saved. Opening the tenant discards them.",
   "admin.model_access_col_cap": "Deployment admin's restriction",
   "admin.model_access_col_own": "Tenant's own restriction",
   "admin.model_access_tenants_note": "Open a tenant to change, on its own Model access page, the deployment admin's restriction on it and its provided-model grant. Read per tenant when this view is first opened, twenty at a time.",

@@ -152,6 +152,7 @@
 
 .mem-jump {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: var(--fs-12);
@@ -159,6 +160,10 @@
 
 .mem-jump .cinput {
   width: auto;
+}
+
+.mem-jump > button {
+  flex: none;
 }
 
 .mcp-btn {
@@ -195,7 +200,7 @@
 }
 
 /* keyonly = no value column: the admin distributes header NAMES and each member types
-   their own value (AdminTab, user_secret on). */
+   their own value (mcpAdmin.tsx, user_secret on). */
 .mcp-kv-row.keyonly {
   grid-template-columns: minmax(0, 1fr) auto;
 }

@@ -18,16 +18,33 @@ import {
   dirtyPanesDestroyedByLayout,
 } from "../features/editor/dirtyRegistry.ts";
 
+/** Whose layout it is: one is stored per user and tenant. */
+interface LayoutOwner {
+  user: string;
+  tenant: string;
+}
+const currentOwner = (): LayoutOwner => ({ user: getUser(), tenant: getTenant() });
+const sameOwner = (a: LayoutOwner, b: LayoutOwner): boolean => a.user === b.user && a.tenant === b.tenant;
+const isCurrentOwner = (o: LayoutOwner): boolean => sameOwner(o, currentOwner());
+
 interface LayoutStore {
   layout: Layout;
+  /** Whom the layout on screen was loaded for (null before the first load). The user or tenant can
+   *  move first, and the layout stays until an unsaved editor is confirmed: until then it must not
+   *  be stored as the newcomer's, so changes made to it meanwhile are not stored at all. */
+  owner: LayoutOwner | null;
   /** True once load() has run — gates persistence so the initial single-pane
    * render can't clobber a saved layout before it's been read. */
   hydrated: boolean;
   /** `defer` coalesces only the history-entry restamp into a single trailing call (for divider
-   * drags). */
+   * drags). A change that has to wait for the unsaved-editor confirmation is dropped when the
+   * layout, the user or the tenant is another one by the time it is answered. */
   commit(next: Layout, push?: boolean, defer?: boolean): void;
-  /** Action-route commit whose caller must know whether dirty navigation won. */
-  commitAction(next: Layout, push?: boolean): Promise<boolean>;
+  /** Action-route commit whose caller must know whether dirty navigation won. `ready` is asked
+   *  right before the commit, with no wait in between, for what the caller alone can tell (its
+   *  view is gone, say); the layout, the user and the tenant are checked here. False from it
+   *  commits nothing. */
+  commitAction(next: Layout, push?: boolean, ready?: () => boolean): Promise<boolean>;
   /** Restore the tenant's saved split (or reset). Called at boot + tenant switch. */
   load(slug: string): void;
   loadMode(slug: string, mode: "split" | "tabs"): void;
@@ -66,8 +83,8 @@ interface LayoutStore {
   resetToTerminal(): void;
 }
 
-function persist(layout: Layout): void {
-  const key = LKEY_NEW(getUser(), getTenant(), layout.mode === "tabs" ? "tabs" : "split");
+function persist(layout: Layout, owner: LayoutOwner): void {
+  const key = LKEY_NEW(owner.user, owner.tenant, layout.mode === "tabs" ? "tabs" : "split");
   const json = JSON.stringify(layout);
   // Per-tab copy: sessionStorage survives this tab's reloads but is private to the
   // tab and GC'd on close, so two tabs of the same account keep different layouts.
@@ -85,23 +102,28 @@ function persist(layout: Layout): void {
 
 // Divider drags commit every pointermove (setColRatios/setRowRatio), which would mean
 // dozens of JSON.stringify + storage writes per second. Debounce the persist on the
-// trailing edge; the timer reads the LATEST store state when it fires (never a stale
-// capture — a tenant switch mid-debounce just re-persists the new tenant's layout,
-// a harmless duplicate). pagehide/beforeunload flush the pending write so closing or
-// reloading the tab right after a drag can't lose the layout.
+// trailing edge. The pending write keeps the layout AND the owner it was made for: read when
+// the timer fires, a change of user or tenant in between would store one member's layout
+// under another's key. Every change schedules again while its owner is current, so the kept
+// layout is the owner's latest one.
+// pagehide/beforeunload flush the pending write so closing or reloading the tab right after
+// a drag can't lose the layout; a load flushes it too, so it reads what was last on screen.
 let persistTimer: number | null = null;
+let pendingPersist: { layout: Layout; owner: LayoutOwner } | null = null;
 function schedulePersist(): void {
+  const { layout, owner } = useLayoutStore.getState();
+  // Leaves a write already pending alone: that one is the owner's own.
+  if (owner && !isCurrentOwner(owner)) return;
+  pendingPersist = { layout, owner: owner ?? currentOwner() };
   if (persistTimer != null) window.clearTimeout(persistTimer);
-  persistTimer = window.setTimeout(() => {
-    persistTimer = null;
-    persist(useLayoutStore.getState().layout);
-  }, 250);
+  persistTimer = window.setTimeout(flushPersist, 250);
 }
 function flushPersist(): void {
-  if (persistTimer == null) return;
-  window.clearTimeout(persistTimer);
+  if (persistTimer != null) window.clearTimeout(persistTimer);
   persistTimer = null;
-  persist(useLayoutStore.getState().layout);
+  const pending = pendingPersist;
+  pendingPersist = null;
+  if (pending) persist(pending.layout, pending.owner);
 }
 // Checked as a function because the bare-node test shim makes window ~= globalThis, which has no
 // addEventListener.
@@ -126,6 +148,32 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 const STAMP_MS = 200;
 let stampTimer: number | null = null;
 
+/** A layout entry says whose layout it holds: the entries pushed before a change of user or tenant
+ *  stay in the browser's history, and Back reaches them. */
+interface LayoutEntry {
+  __af: true;
+  layout: Layout;
+  owner: LayoutOwner;
+  /** Who was signed in when it was made. Not the owner while the previous owner's layout stays on
+   *  screen for an unsaved editor: Back still works then for what was opened since the change. */
+  viewer: LayoutOwner;
+}
+const screenOwner = (): LayoutOwner => useLayoutStore.getState().owner ?? currentOwner();
+/** The history entry for the layout on screen. Every push of a layout goes through it: an entry
+ *  without its owner is never restored. */
+export function layoutEntry(): LayoutEntry {
+  return { __af: true, layout: useLayoutStore.getState().layout, owner: screenOwner(), viewer: currentOwner() };
+}
+/** The layout Back or Forward may restore from an entry's state, or null. It must have been made
+ *  under the current user and tenant, from a layout of the owner whose layout is on screen: any
+ *  other would show someone else's, or be stored under the wrong key. An entry that names nobody
+ *  (an older build made it) could be anyone's. */
+export function restorableLayout(state: unknown): Layout | null {
+  const st = state as Partial<LayoutEntry> | null;
+  if (!st?.__af || !st.layout || !st.owner || !st.viewer) return null;
+  return isCurrentOwner(st.viewer) && sameOwner(st.owner, screenOwner()) ? st.layout : null;
+}
+
 /** Write the layout back into the standing entry. Entries that are not af layout entries (the
  *  backClose guard, for instance) belong to someone else and must not be touched: giving one a
  *  layout turns a stale layout into "the state to restore" when the user lands back on it. */
@@ -133,7 +181,7 @@ function stampHistory(l: Layout): void {
   try {
     const st = history.state;
     if (!st || !st.__af || !st.layout) return;
-    history.replaceState({ ...st, layout: l }, "");
+    history.replaceState({ ...st, layout: l, owner: screenOwner(), viewer: currentOwner() }, "");
   } catch {}
 }
 function cancelDeferredStamp(): void {
@@ -167,13 +215,24 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
     if (get().hydrated) schedulePersist();
     if (push) {
       try {
-        history.pushState({ __af: true, layout: next }, "");
+        history.pushState(layoutEntry(), "");
       } catch {}
     } else if (defer) {
       stampDeferred();
     } else {
       stampNow(next);
     }
+  };
+  // Taken when a plan is made, asked once the confirmation is answered. The owner is compared apart
+  // from the layout: a change of user inside one tenant leaves the layout as it is while the dialog
+  // is open (App's reload waits for the answer), and the plan is the previous user's.
+  const plannedFor = (): { layout: () => boolean; owner: () => boolean } => {
+    const layout = get().layout;
+    const owner = currentOwner();
+    return {
+      layout: () => get().layout === layout,
+      owner: () => isCurrentOwner(owner),
+    };
   };
   const commit = (next: Layout, push = true, defer = false): void => {
     const cur = get().layout;
@@ -182,50 +241,54 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
       commitUnchecked(next, push, defer);
       return;
     }
+    const planned = plannedFor();
     void confirmDirtyNavigation("layout", destroyed).then((proceed) => {
-      if (proceed) commitUnchecked(next, push, defer);
+      if (proceed && planned.layout() && planned.owner()) commitUnchecked(next, push, defer);
     });
+  };
+  /** Puts a whole layout on screen as `owner`'s and stores it, on the standing history entry. */
+  const adopt = (l: Layout, owner: LayoutOwner): void => {
+    set({ layout: l, owner, hydrated: true });
+    persist(l, owner);
+    try {
+      history.replaceState(layoutEntry(), "");
+    } catch {}
   };
   return {
     layout: ops.freshLayout(),
+    owner: null,
     hydrated: false,
 
     commit,
 
-    async commitAction(next: Layout, push = true) {
-      const cur = get().layout;
-      const destroyed = dirtyPanesDestroyedByLayout(cur, next);
+    async commitAction(next: Layout, push = true, ready?: () => boolean) {
+      const planned = plannedFor();
+      const destroyed = dirtyPanesDestroyedByLayout(get().layout, next);
       if (destroyed.length > 0 && !(await confirmDirtyNavigation("layout", destroyed))) return false;
       // A dialog may have stayed open while another action changed the layout.
       // Never apply an action plan calculated from a stale snapshot.
-      if (get().layout !== cur) return false;
+      if (!planned.layout() || !planned.owner()) return false;
+      if (ready && !ready()) return false;
       commitUnchecked(next, push);
       return true;
     },
 
     load(slug: string) {
-      const l = loadStoredLayout(getUser(), slug) || ops.freshLayout();
-      set({ layout: l, hydrated: true });
-      persist(l);
-      try {
-        history.replaceState({ __af: true, layout: l }, "");
-      } catch {}
+      flushPersist();
+      const user = getUser();
+      adopt(loadStoredLayout(user, slug) || ops.freshLayout(), { user, tenant: slug });
     },
 
     loadMode(slug, mode) {
-      const l = loadStoredLayout(getUser(), slug, mode) || (mode === "tabs" ? ops.freshTabbedLayout() : ops.freshLayout());
-      set({ layout: l, hydrated: true });
-      persist(l);
-      try { history.replaceState({ __af: true, layout: l }, ""); } catch {}
+      flushPersist();
+      const user = getUser();
+      const l = loadStoredLayout(user, slug, mode) || (mode === "tabs" ? ops.freshTabbedLayout() : ops.freshLayout());
+      adopt(l, { user, tenant: slug });
     },
 
     initSinglePane(content, session, wrap, mode) {
-      const l = ops.singlePaneLayout(content, session, wrap, mode);
-      set({ layout: l, hydrated: true });
-      persist(l);
-      try {
-        history.replaceState({ __af: true, layout: l }, "");
-      } catch {}
+      flushPersist();
+      adopt(ops.singlePaneLayout(content, session, wrap, mode), currentOwner());
     },
 
     setFromHistory(l: Layout) {
@@ -236,18 +299,20 @@ export const useLayoutStore = create<LayoutStore>((set, get) => {
         if (get().hydrated) schedulePersist();
         return;
       }
+      const planned = plannedFor();
       void confirmDirtyNavigation("history", destroyed).then((proceed) => {
         // Do not apply if another commit landed while the confirm dialog was open, so a stale
         // layout from history cannot overwrite and lose it (the Cancel-side restore push is
         // unnecessary too: the newer commit pushed its own history entry).
-        if (get().layout !== cur) return;
-        if (proceed) {
+        if (!planned.layout()) return;
+        if (proceed && planned.owner()) {
           set({ layout: l });
           if (get().hydrated) schedulePersist();
         } else {
           // popstate already moved the browser cursor. Restore the current layout as
-          // a fresh entry so Cancel also cancels the visible navigation.
-          try { history.pushState({ __af: true, layout: cur }, ""); } catch {}
+          // a fresh entry so Cancel (or an answer that came under another user) also cancels
+          // the visible navigation.
+          try { history.pushState(layoutEntry(), ""); } catch {}
         }
       });
     },
@@ -296,7 +361,17 @@ export function wireLayoutHistory(): () => void {
     // stacked modals had only the top one closed. Restore from layout entries only and keep the
     // current layout otherwise.
     if (!e.state || !e.state.__af || !e.state.layout) return;
-    useLayoutStore.getState().setFromHistory(e.state.layout as Layout);
+    const restored = restorableLayout(e.state);
+    if (restored) {
+      useLayoutStore.getState().setFromHistory(restored);
+      return;
+    }
+    // Another user's or tenant's entry, or nobody's: the layout on screen stays and takes it over.
+    // A push made over a modal's guard entry does not restamp the one below it, so left alone,
+    // Back would land here again and undo nothing. Before the first load there is no layout to
+    // keep, and the load writes the standing entry itself.
+    const { hydrated, layout } = useLayoutStore.getState();
+    if (hydrated) stampNow(layout);
   };
   window.addEventListener("popstate", onPop);
   return () => window.removeEventListener("popstate", onPop);

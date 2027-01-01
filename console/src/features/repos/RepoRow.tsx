@@ -12,11 +12,13 @@ import { kindClasses } from "../../lib/sessionkind.ts";
 import { stateClass, displayName, stateInfo } from "../../lib/sessionview.ts";
 import type { Session } from "../../types/session.ts";
 import { Icon } from "../../ui/Icon.tsx";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { workingSetList, toggleWorkingSetMember, repoBaseName } from "../../lib/workingSetsStore.ts";
@@ -145,7 +147,7 @@ function RepoPeek({ s }: { s: Session }) {
       </span>
       <span className="repo-peek-title">{displayName(s)}</span>
       <span className={stateClass("session-state", st.cls) + " mini"} title={st.text}>
-        <Icon name={st.icon} spin={st.spin} />
+        <StateIcon state={st} seed={s.name} />
       </span>
     </span>
   );
@@ -176,6 +178,7 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
   const agentKinds = kinds.filter((k) => agentOf(k).caps.runsInDir);
   const usedUp = usedUpKinds(access.kinds);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLLIElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
@@ -224,7 +227,14 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
   // Close the launch dropdown on outside click (containment check, so opening
   // another menu closes this one).
   useDismiss([wrapRef, launchMenuRef], showLaunch, () => setShowLaunch(false));
+  useCloseOnAnchorScroll(wrapRef, showLaunch, () => {
+    // A focused item is about to unmount: hand the focus back to the caret, without scrolling.
+    if (launchMenuRef.current?.contains(document.activeElement))
+      wrapRef.current?.querySelector<HTMLElement>(".launch-caret")?.focus({ preventScroll: true });
+    setShowLaunch(false);
+  });
   useDismiss([wrapRef, menuRef], !!menu, () => setMenu(null));
+  useCloseOnAnchorScroll(rowRef, !!menu, () => setMenu(null));
   useMenuRoving(menuRef, !!menu);
   // Closing the menu unmounts the item that had focus, and focus would fall to <body>: after a
   // Menu-key open, or a reveal from the session menu, the user is left nowhere to arrow from.
@@ -238,12 +248,14 @@ export function RepoRow({ r, level, owns, expanded, kinds = repoLaunchKinds, acc
     if (!opener || opener === document.body) return;
     return () => {
       const now = document.activeElement;
-      if ((!now || now === document.body) && opener.isConnected) opener.focus();
+      // preventScroll: a close by scroll must not pull the rail back to the row.
+      if ((!now || now === document.body) && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [menuOpen]);
 
   return (
     <li
+      ref={rowRef}
       role="presentation"
       className={"repo-row" + (active || selected ? " repo-row--active" : "")}
       onContextMenu={(e) => {

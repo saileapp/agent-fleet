@@ -19,6 +19,21 @@ import "time"
 // cannot outlive the user's memory of setting it.
 const StopArmMaxAge = 6 * time.Hour
 
+// RunStopStands, when set, says whether the session's last prompt is still that of the scheduled run
+// that began then. Every reader of the arm asks, because what ends a run's turn (a newer prompt, its
+// prompt leaving the queue) cannot always reach the record. It is set once at boot.
+var RunStopStands func(session, run string) bool
+
+// StopArmKey is the identity of the arm set on m, which a stop judged for one arm compares before it
+// acts. Arm times have second precision, so two arms can share one. An arm stored without an id is
+// known by its time, and matches only itself unchanged.
+func StopArmKey(m Meta) string {
+	if m.StopArmID != "" {
+		return "id:" + m.StopArmID
+	}
+	return "at:" + m.StopAfterTurnAt
+}
+
 // StopArmedAt reports when the session was armed to stop at the end of its turn, and whether
 // that arm is still live at now. An unparseable value reads as not armed: the instant is the
 // lower bound the completion evidence is cut by, and an arm with no usable bound could be
@@ -30,6 +45,9 @@ func StopArmedAt(m Meta, now time.Time) (time.Time, bool) {
 	at, err := time.Parse(time.RFC3339, m.StopAfterTurnAt)
 	if err != nil {
 		return time.Time{}, false
+	}
+	if m.StopRunArmAt == m.StopAfterTurnAt && (RunStopStands == nil || !RunStopStands(m.Name, m.StopRunAt)) {
+		return at, false
 	}
 	if now.Sub(at) >= StopArmMaxAge {
 		return at, false

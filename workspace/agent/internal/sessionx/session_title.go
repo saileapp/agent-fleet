@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -182,6 +184,8 @@ func maybeSuggestTitle(name string, turns []transcript.Turn, idleFor time.Durati
 func generateSessionTitle(name string, turns []transcript.Turn, size int) {
 	ok := false
 	defer func() { titleGenDone(name, ok, size) }()
+	turns = slices.Clone(turns) // the caller may still be writing them out
+	tagInjectedTurns(name, turns)
 
 	ctx, cancel := context.WithTimeout(context.Background(), autoTitleGenTimeout)
 	defer cancel()
@@ -350,9 +354,17 @@ func titleRealTurns(turns []transcript.Turn) (real []transcript.Turn, queueRun b
 		if t.Sidechain || t.Compact {
 			continue
 		}
+		if t.Role == "user" && t.Project && t.Source == TurnSourceNotice {
+			// A project's prompt with the Agent's own task names no work (projectPrompt.Opening).
+			opening = false
+			continue
+		}
 		if opening && t.Role == "user" {
 			opening = false
 			t.Text, queueRun = envelopePayload(t.Text)
+		} else if t.Project && t.Role == "user" {
+			// A first prompt that was sent again can come after other turns.
+			t.Text, _ = envelopePayload(t.Text)
 		}
 		if t.Text == "" {
 			continue
@@ -367,8 +379,14 @@ func titleRealTurns(turns []transcript.Turn) (real []transcript.Turn, queueRun b
 // words a member could type: queueEnvelopeForged and its spawn/peer/mcp counterparts refuse a
 // member prompt that opens with one. A queue delivery keeps only the items' quoted lines (the
 // envelope, standing instruction, data label and ref note are boilerplate shared by every run of
-// the queue); the others lose their envelope line. Any other text is returned unchanged.
+// the queue); the others lose their envelope line. A project's block is dropped. Any other text is returned unchanged.
 func envelopePayload(text string) (payload string, queue bool) {
+	if first, rest, ok := strings.Cut(text, "\n"); ok && strings.HasPrefix(first, "[agent-fleet:spawn ") && strings.HasSuffix(first, "]") {
+		if task := projectx.WithoutBlock(rest); task != rest {
+			return task, false
+		}
+	}
+	text = projectx.WithoutBlock(text)
 	if strings.HasPrefix(text, queueEnvelopeOpen) {
 		return queueItemsPayload(text), true
 	}
@@ -1287,7 +1305,8 @@ func updateStartBranch(dir, branch string) {
 // sessionTitleTurns fetches the full turn list for a session regardless of kind,
 // for the manual suggest action (which needs the whole conversation, not a
 // poll window).
-func sessionTitleTurns(m session.Meta) []transcript.Turn {
+func sessionTitleTurns(m session.Meta) (turns []transcript.Turn) {
+	defer func() { tagInjectedTurns(m.Name, turns) }()
 	if m.Kind == session.KindClaude {
 		sid := session.UUID(m.Dir, m.Name)
 		lines, _, _ := claude.TranscriptRead(sid)

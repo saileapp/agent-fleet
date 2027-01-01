@@ -10,7 +10,7 @@
 // restarting the CP never changes the picture.
 //
 // Other runtimes have no notion of a pool. An empty table would read as "every slot is gone" on
-// a Fargate deployment, so there the whole tab is omitted (in AdminTab).
+// a Fargate deployment, so there the whole page is omitted (adminRootGroups).
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
@@ -400,7 +400,7 @@ export function PoolView() {
 
   return (
     <div className="admin-stage pool-view">
-      <section className="admin-panel">
+      <section className="admin-panel" data-settings-item="deployment.pool.slots">
         <h4>{tr("pool.slots_title")}</h4>
         <div className="res-tiles">
           <PoolTile label={tr("pool.provisioned")} value={`${pool.length}`} sub={tr("pool.of_max", { n: String(st.max_slots ?? 0) })} warn={atCap} />
@@ -493,7 +493,7 @@ export function PoolView() {
                   <tr key={s.instance_id}>
                     <td className="mono pool-td-mono">{s.instance_id}</td>
                     <td className="mono pool-td-mono">{s.instance_type}<span className="pool-az muted" title={s.az}>{s.az}</span></td>
-                    <td>
+                    <td className="pool-td-words">
                       <span className={"state-dot " + (s.terminable ? "state-dot--off" : s.state === "running" ? "state-dot--on" : "state-dot--off")} />
                       {s.terminable ? (
                         <span className="warn-text" title={s.quarantine_reason || ""}>{tr("pool.state_quarantined")}</span>
@@ -541,7 +541,7 @@ export function PoolView() {
                       {bakeWS.has(s.workspace) && <span className="pool-badge bake">{tr("pool.bake_owner")}</span>}
                     </td>
                     <td>{s.workspace ? fmtIdle(s.idle_minutes, tr) : "–"}</td>
-                    <td>
+                    <td className="pool-td-words">
                       {s.template_version ? <span className="mono">v{s.template_version}</span> : <span className="muted">–</span>}
                       {s.template_outdated && (
                         <span

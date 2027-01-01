@@ -2,7 +2,10 @@ import { useCallback } from "react";
 import { create } from "zustand";
 import { getConnections } from "../connect/connectApi.ts";
 import { isOk } from "../api.ts";
+import { loginAccount } from "./loginAccount.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
+import { dropUsageAnswers, refreshUsage } from "../../../app/wsbar/usageAll.ts";
+import { dropUsageReadings, readingsFor, useUsageReadings } from "../../../app/wsbar/usageReadings.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
 import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
@@ -10,7 +13,7 @@ import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts"
 // useConnections: the shared api/connections loader for the settings tabs. Keeps a
 // local copy (null = loading) and, on reload, notifies global listeners (onboarding
 // card, repo launch filter) via bumpConn so they refetch after a connect/disconnect.
-// Used by AgentsTab / GitTab / OpsTab instead of each re-implementing the same fetch.
+// Used by useAgentAccess / useConnectAccess / OpsCards instead of each re-implementing the same fetch.
 //
 // Failure handling (the "connected but the card still says not connected" bug): a
 // transient CP 502 — api() resolves it as {error:{code:http_5xx}} — must NOT become the
@@ -25,7 +28,7 @@ import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts"
 // replaced by a real answer (or set to {} when nothing was ever loaded), never cleared by a
 // failure; resetConnectionsCache() is for when the workspace it described is gone.
 // answered / failures count the fetches that came back with an answer, and the reloads that gave
-// up, so a consumer that must not show a snapshot from before it mounted (Model credentials: a
+// up, so a consumer that must not show a snapshot from before it mounted (the Agents scope: a
 // policy may have tightened since) can tell a fresh answer from the cached one.
 // lastOk says whether the latest reload to finish came back with an answer.
 const useConnectionsCache = create<{
@@ -86,10 +89,41 @@ useWorkspaceStore.subscribe?.((s, prev) => {
   if (s.state !== "running" && prev.state === "running") resetConnectionsCache();
 });
 
+// A subscription's limits belong to one login. When an agent's changes, what was read for the former
+// one is dropped, its answers still out included, and the limits are read again. The last login seen
+// outlives a cleared snapshot, so a sign-in while the workspace restarted is noticed too. At the first
+// one seen there is nothing to compare with, and the login may have changed since the limits were read:
+// a reading stays only when it names the same account.
+const LIMITED = ["claude", "codex", "muse", "agy", "copilot"] as const;
+const lastLogin = new Map<string, string>();
+useConnectionsCache.subscribe((s, prev) => {
+  if (!s.conns || s.conns === prev.conns) return;
+  for (const kind of LIMITED) {
+    const c = s.conns[kind];
+    if (!c) continue;
+    const login = JSON.stringify([!!c.connected, loginAccount(s.conns, kind)]);
+    const was = lastLogin.get(kind);
+    lastLogin.set(kind, login);
+    if (was === login) continue;
+    const { tenant } = useTenantStore.getState();
+    if (was === undefined) {
+      const r = readingsFor(useUsageReadings.getState(), tenant)[kind]?.reading;
+      const readFor = (r?.user ?? r?.account ?? "").toLowerCase();
+      if (!r?.ok || (readFor && readFor === loginAccount(s.conns, kind))) continue;
+    }
+    dropUsageAnswers(kind);
+    dropUsageReadings(kind);
+    void refreshUsage(tenant, kind);
+  }
+});
+
 // Switching tenant or member does not reload the page: the old snapshot (account emails and
 // all) must not show under the new one, and its requests still out must not land.
 useTenantStore.subscribe?.((s, prev) => {
-  if (s.tenant !== prev.tenant || s.identityRev !== prev.identityRev) resetConnectionsCache();
+  if (s.tenant !== prev.tenant || s.identityRev !== prev.identityRev) {
+    resetConnectionsCache();
+    lastLogin.clear(); // another member's logins are not a change of these
+  }
 });
 
 export function useConnections() {
@@ -114,6 +148,8 @@ export function useConnections() {
       useConnectionsCache.setState((s) => ({ ...(s.conns ? s : { conns: {}, failed: true }), failures: s.failures + 1, lastOk: false }));
     };
     const attempt = (retriesLeft: number) => {
+      // A newer reload or a reset came while a retry waited: its answer would be dropped.
+      if (id !== connSeq) return;
       const started = ++reqSeq;
       getConnections()
         .then((d) => {

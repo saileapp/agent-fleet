@@ -15,7 +15,7 @@ import { confirmDirtyNavigation } from "../../editor/dirtyRegistry.ts";
 // 「ホームを掃除する」), kept in their own rail item so a data-loss action isn't mixed in with
 // routine toolchain selection. Still tucked deep in settings (not on the always-visible WS
 // bar) and behind a warning dialog, since recreating discards sessions and cloned repos
-// (logins/connections survive).
+// (logins/connections survive both).
 //
 // Offered only where the deployment's runtime can reach the home (whoami.home_wipe). The
 // settings rail hides this tab everywhere else; reaching it anyway (a remembered section)
@@ -75,7 +75,7 @@ export function DangerTab() {
         <h4 className="danger-zone-title">
           <Icon name="warning" /> {tr("env.danger_zone")}
         </h4>
-        <div className="danger-zone-row">
+        <div className="danger-zone-row" data-settings-item="danger.recreate">
           <div className="danger-zone-text">
             <strong>{tr("env.recreate_head")}</strong>
             <span className="muted">
@@ -88,7 +88,7 @@ export function DangerTab() {
             {tr("env.recreate_btn")}
           </button>
         </div>
-        <div className="danger-zone-row">
+        <div className="danger-zone-row" data-settings-item="danger.clean-home">
           <div className="danger-zone-text">
             <strong>{tr("env.cleanhome_head")}</strong>
             <span className="muted">

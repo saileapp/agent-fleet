@@ -56,7 +56,7 @@ source_of_truth: "コード"
 | 関心事 | どこから探すか |
 |---|---|
 | サインイン | `oauth.go`（フローとログインセッション）・`tenant_login.go`（テナントごとのログイン規則）・`oauth_link.go`（2 つ目のサインイン方法の紐づけ）。IdP アダプタとテナント定義 provider のレジストリは `internal/auth` |
-| git プロバイダと Jira の OAuth | `oauth_bitbucket.go`・`oauth_github_device.go`・`oauth_jira.go`・`tenant_git_oauth*.go`・`git_oauth_bridge.go`（[08 §8.4.1](08-integrations.ja.md#841-oauth-アプリの持ち主はテナント)）|
+| git プロバイダ・Jira・Teams の OAuth | `internal/connectsrv`・`internal/teamssignin`・`tenant_git_oauth*.go`・`git_oauth_bridge.go`・`internal/tokengrant`・`internal/githubapp`（[08 §8.4.1](08-integrations.ja.md#841-oauth-アプリの持ち主はテナント)）|
 | テナント・identity・membership | `resolver.go`・`manager.go`・`pat.go`・`system_tenant.go`。テナントと membership の HTTP 層は `internal/tenantsrv` |
 | Workspace のライフサイクル | `workspace_*.go`・`agent_client.go`・`agent_dial.go`。Runtime アダプタ（docker・native・ecs・ecs-ec2）は `internal/runtime`（[03 §3.3](03-control-plane.ja.md#33-manager-と-runtime-抽象)）|
 | agent への中継 | `proxy.go`（REST・SSE ストリーム・端末の WebSocket）・`preview*.go`・`browser.go`・`fs_file_proxy.go` |
@@ -64,17 +64,18 @@ source_of_truth: "コード"
 | ストア | `internal/store`: `store.go` がポート（`Store` の合併）、各ドメインの行型・サブインターフェース・SQL は `store_<domain>.go` にまとまり、`store_sql.go` が共通 SQL、`store_sqlite.go` と `store_postgres.go` が方言で、それぞれ自分の migrations ディレクトリを embed する（[06 §6.1](06-data.ja.md#61-ストア構成)）|
 | 鍵 | `custodian.go`・`dek.go` |
 | 内部 git | `internal_git*.go`・`git_http.go`・`git_lfs*.go`・`git_gc.go`（[91](91-internal-git.ja.md)）|
-| egress | `egress*.go`（[03 §3.8](03-control-plane.ja.md#38-egress-統制の-cp-側)）|
+| egress | `internal/egresssrv`（継ぎ目は `egress_wiring.go`）（[03 §3.8](03-control-plane.ja.md#38-egress-統制の-cp-側)）|
 | agent が `/internal/` 配下で呼ぶ口 | `*_bridge.go`。たとえば docs・メモ・定時実行・AWS プロファイル（[05 §5.2](05-api.ja.md#52-内部面cp--agent)）|
 | 監査・メトリクス・使用量・費用 | `audit.go`（読む側。書く側は `auditActionTarget` で、分類は `relays_*.go` の各行の `audit`）・`claude_audit.go`・`metrics.go`・`usage*.go`・`cloudcost.go`・`cost_*.go` |
-| メモ・通知・定時実行 | `internal/memosrv`（継ぎ目は `memo_wiring.go`）・`notification.go`・`schedule*.go`・`scheduler*.go`（[03 §3.6](03-control-plane.ja.md#36-memo-キュー)・[§3.7](03-control-plane.ja.md#37-バックグラウンドジョブ)）|
+| Workspace SSH（サインイン・中継・端末） | `internal/sshsrv`（継ぎ目は `ssh_wiring.go`）（[decisions/0152](../decisions/0152-workspace-ssh.ja.md)） |
+| メモ・通知・定時実行 | `internal/memosrv`（継ぎ目は `memo_wiring.go`）・`notification.go`・`internal/schedsrv`（継ぎ目は `schedule_wiring.go`）（[03 §3.6](03-control-plane.ja.md#36-memo-キュー)・[§3.7](03-control-plane.ja.md#37-バックグラウンドジョブ)）|
 | 刷新後のアシスタントが話す材料の、Control Plane 側の半分 | `internal/assistfacts`（[05](05-api.ja.md)） |
-| MCP | `internal/mcpsrv`（`/mcp` のツールサーバとテナントのサーバ配布）と `mcp_wiring.go`（[03 §3.5](03-control-plane.ja.md#35-mcp-サーバ)）|
-| 自前エンジン | `engines.go` と `engine_*.go`。Workspace が呼ぶゲートウェイは `engine_gateway.go`（[03 §3.9](03-control-plane.ja.md#39-自前エンジン)）|
-| 音声合成 | `tts*.go`・`enkana*.go` |
+| MCP | `internal/mcpsrv`（`/mcp` のツールサーバとテナントのサーバ配布）・`internal/mcpoauth`（`/mcp` へのサインインを受ける OAuth サーバ）・`internal/mcpsignin`（登録済み MCP サーバへのサインイン）と、両者の継ぎ目 `mcp_wiring.go`（[03 §3.5](03-control-plane.ja.md#35-mcp-サーバ)）|
+| 自前エンジン | `engines.go` と `engine_*.go`。モデルのカタログは `internal/enginecatalog`、需要に応じた起動と停止は `internal/enginectl`、GPU のマシンの調達は `internal/enginefleet`、エンジン表の読み込みは `internal/enginetable`、モデルを取り込むジョブは `internal/engineingest`、モデルの取得に使うアカウントは `internal/enginetoken`、Hugging Face と Civitai の読み取りは `internal/modelsource`、モデルファイルのヘッダーの読み取りは `internal/modelfile`、モデルのバケットの参照は `internal/modelstore`、ComfyUI エンジンへ通す要求の判定は `internal/comfyguard`、エンジンの URL への問い合わせ（生存確認・読み込み済みモデル・ファイル探し）は `internal/enginedial`、動いているエンジンの状態・マシンの選択・エンジン表の再読み込みは `internal/enginerun`、管理画面は `internal/engineadmin`（ルートの登録は `engine_admin_routes.go`）。Workspace が呼ぶゲートウェイは `internal/enginegw`（登録は `engines.go`）（[03 §3.9](03-control-plane.ja.md#39-自前エンジン)）|
+| 音声合成 | `internal/ttssrv`（継ぎ目は `tts_wiring.go`） |
 | 共有と引き継ぎ | `session_share*.go`・`session_handoff.go` |
-| ワークアイテム | `workitems*.go` |
-| コンテナ内のガイド | `workspace_docs.go`（ステージ）と `docs_bridge.go`（取得経路）|
+| ワークアイテム | `internal/workitemsrv`（継ぎ目は `workitems_wiring.go`） |
+| コンテナ内のガイド | `internal/guidestage`（ステージ）と `docs_bridge.go`（取得経路）|
 | アイドル停止 | `reaper.go`（`connRegistry` を含む）・`internal/agentsession/activity.go`・`idle_forecast.go` |
 
 ## 90.4 `workspace/agent/`
@@ -90,11 +91,13 @@ source_of_truth: "コード"
 | セッション: ライフサイクル・tmux・driver 切替・ターン・IO・transcript・タイトル・spawn・peer | `internal/sessionx`。セッションのモデル（ワイヤ・メタデータ・`Kind*` 定数）は `internal/session`、生きた状態のストアは `internal/status` |
 | 1 つのエージェント種別 | `internal/agents/<kind>`（種別ごとに 1 パッケージ。shell と ssm も含む）。種別の登録は `internal/agentreg`（kind → Agent）で、capability を持たない種別の一覧が `internal/kinds`。こちらはエージェントのパッケージより下のパッケージ（bridge・mcpreg）からも import できる。共通のインタフェースは `internal/agents`。種別の追加は [20](20-add-an-agent.ja.md) と [04 §4.3](04-agent.ja.md#43-エージェント種別を統合する型) |
 | managed 専用の種別（`internal/agents` の `ManagedOnly`）| lcpp: `internal/harness` とその MCP クライアント `internal/mcpc`。muse: `internal/msp`（プロトコル）|
-| チャットとアシスタント | `internal/chatx`・`internal/assistants`。組み込みの知識（`knowledge/af-usage.md`）を embed するのは `assistants.go` |
+| チャットとアシスタント | `internal/chatx`・`internal/assistants`。組み込みの知識（`knowledge/af-usage.md` と、Console が生成する `knowledge/settings-links.md`）を embed するのは `assistants.go` |
 | 刷新後のアシスタントが話す材料（事実と抜粋。モデルは使わない） | `internal/assistfacts`（[04 §4.5](04-agent.ja.md#45-チャットとアシスタントheadless-cli)） |
+| 刷新後のアシスタントのメインの会話 | `internal/assistmain`。画面は Console の `features/assistant/`（[04 §4.5](04-agent.ja.md#メインの会話)） |
 | チャットブリッジ | `internal/bridge`・`bridge_operator.go`・`connections_slack.go` |
 | ブラウザペイン | `internal/browserx`（[04 §4.10](04-agent.ja.md#410-browsermanager)）|
 | エージェントメモリ | `internal/memoryx` |
+| メンバーのプロジェクト（ADR 0158）。定義と、一覧のリポジトリが結びつけたときのものかどうかの判定 | `internal/projectx` |
 | 使用量台帳 | `internal/usagex`・`usage_*.go` |
 | git とファイルシステム | `internal/gitx`・`fs*.go`・`fetch_loop.go`・`cred_helper.go`・`connections.go`・`repo_jobs.go`・`worktree_*.go`・`svn*.go` |
 | MCP | `internal/mcpx`（コンテナ内の `af` サーバ `workspace-agent mcp-stdio` と、レジストリの REST 面）・`internal/mcpreg`（レジストリと CLI ごとの設定ファイル書き出し）・`internal/mcpproj` と `internal/projcfg`（作業コピー自身の project スコープのファイル）|

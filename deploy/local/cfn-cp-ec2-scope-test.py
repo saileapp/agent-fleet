@@ -223,20 +223,24 @@ INVENTORY = [
     # quarantineHome re-tags the box before the detach, so the instance reads quarantined.
     ("internal/runtime/runtime_ecs_ec2_start.go", "quarantineHome", "DetachVolume", 1, [
         request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
+    # Re-sent for a home the quarantine left attached, when its own stop did not take.
+    ("internal/runtime/runtime_ecs_ec2_release.go", "stopQuarantinedSlot", "StopInstances", 1, [
+        request("ec2:StopInstances", [ec2("instance", "i-slot", QUARANTINED)])]),
     # ForceStopSlot stops a working slot (it refuses a quarantined one); forceStopAfterGrace
     # re-stops the same box with Force.
     ("internal/runtime/runtime_ecs_ec2_force_stop.go", "ForceStopSlot", "StopInstances", 1, [
         request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
     ("internal/runtime/runtime_ecs_ec2_force_stop.go", "forceStopAfterGrace", "StopInstances", 1, [
         request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
+    # abandonLostSlot goes on only once the box is re-tagged, so it reads quarantined.
     ("internal/runtime/runtime_ecs_ec2_start.go", "abandonLostSlot", "StopInstances", 1, [
-        request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
+        request("ec2:StopInstances", [ec2("instance", "i-slot", QUARANTINED)])]),
     ("internal/runtime/runtime_ecs_ec2_start.go", "abandonLostSlot", "DetachVolume", 1, [
-        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)])]),
-    ("internal/runtime/runtime_ecs_ec2_start.go", "forceDetachHome", "DetachVolume", 1, [
-        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)])]),
-    ("internal/runtime/runtime_ecs_ec2_release.go", "releaseSlotSince", "DetachVolume", 1, [
-        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)])]),
+        request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
+    ("internal/runtime/runtime_ecs_ec2_release.go", "detachForRelease", "DetachVolume", 1, [
+        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)]),
+        # A home the quarantine left attached comes off once the box has stopped.
+        request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
     # The dark-slot rescue (ADR 0121 rung L1): a graceful or forced stop of a slot, and the ordinary
     # detach of its home from the stopped box. The one deregistration it makes is
     # deregisterContainerInstance, which is already a call site of the sweeper.
@@ -258,6 +262,8 @@ INVENTORY = [
         request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
     ("internal/runtime/runtime_ecs_ec2_sweeper.go", "sweepFreeSlots", "StopInstances", 1, [
         request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
+    ("internal/runtime/runtime_ecs_ec2_sweeper.go", "stopQuarantinedWithoutHome", "StopInstances", 1, [
+        request("ec2:StopInstances", [ec2("instance", "i-slot", QUARANTINED)])]),
     ("internal/runtime/runtime_ecs_ec2_sweeper.go", "terminateSlot", "TerminateInstances", 1, [
         request("ec2:TerminateInstances", [ec2("instance", "i-slot", SLOT)]),
         request("ec2:TerminateInstances", [ec2("instance", "i-slot", QUARANTINED)])]),
@@ -299,13 +305,13 @@ INVENTORY = [
     # which is assumed to be authorized against the caller's RunInstances (ADR 0077,
     # unmeasured); on-demand and spot both shown. PassRole of the engine role is 60-engines'
     # own, unchanged, and not modelled here. ---
-    ("engine_fleet.go", "request", "CreateFleet", 1,
+    ("internal/enginefleet/fleet.go", "request", "CreateFleet", 1,
         [create_fleet(ENGINE, image("ami-gpu", c)) for c in AMAZON_IMAGE]
         + [create_fleet(ENGINE, None)]
         # The GPU AMI is resolve:ssm at launch: no id to name, Amazon's keys only.
         + every_reading(ENGINE, [image("ami-gpu", c) for c in AMAZON_IMAGE])
         + every_reading(ENGINE, [image("ami-gpu", c) for c in AMAZON_IMAGE], [SPOT])),
-    ("engine_fleet.go", "terminate", "TerminateInstances", 1, [
+    ("internal/enginefleet/fleet.go", "Terminate", "TerminateInstances", 1, [
         request("ec2:TerminateInstances", [ec2("instance", "i-engine", ENGINE)])]),
     # --- one-shot tasks. Each names only the execution role, which PassTaskRoles
     # (20-platform) lets the CP pass to ecs-tasks; no task role. ---
@@ -315,9 +321,9 @@ INVENTORY = [
         pass_role(tf.EXEC_ROLE_ARN, "ecs-tasks.amazonaws.com"),
         ecs_task_tag(POOL, {"af-membership": "m-1", "af-role": "workspace", "af-tenant": "acme"}),
         ecs_task_tag(POOL, {"af-membership": "m-1", "af-role": "workspace"})]),
-    ("engine_ingest.go", "runTask", "ecs:RunTask", 1, [
+    ("internal/engineingest/ingest.go", "runTask", "ecs:RunTask", 1, [
         run_task("af-%s-ingest" % tf.STACK)]),
-    ("engine_ingest.go", "deleteObjects", "ecs:RunTask", 1, [
+    ("internal/engineingest/ingest.go", "DeleteObjects", "ecs:RunTask", 1, [
         run_task("af-%s-ingest" % tf.STACK)]),
     # --- ECS / EFS tag writes ---
     ("internal/runtime/runtime_ecs.go", "upsertService", "ecs:CreateService+Tags", 1, [

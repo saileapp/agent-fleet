@@ -217,6 +217,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 	if tid == "" {
 		tid = sids.Read(slotSid)
 	}
+	h.project.reconnected(cl) // before its reader can hear of the thread
 	var st threadSnapshotWire
 	if tid != "" {
 		st, err = threadResume(cl, tid, cwd, m.Name)
@@ -259,6 +260,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		log.Printf("codex managed: policy re-assert %s: %v", m.Name, err)
 	}
 
+	h.project.subscribed() // before the handle takes input again
 	h.mu.Lock()
 	h.client, h.gen, h.tid, h.alive = cl, gen, tid, true
 	if st.model != "" {
@@ -284,6 +286,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 	if !st.waitingInput {
 		h.inter = nil
 	}
+	h.restoreAsks(cl, st.asks)
 	h.mu.Unlock()
 
 	// thread/start only accepts model; effort and collaboration mode belong to
@@ -300,6 +303,8 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 			return nil, fmt.Errorf("codex thread の実行設定を反映できませんでした: %w", err)
 		}
 	}
+
+	_ = h.settleProject(cl)
 
 	// After a daemon death ends the pump, already-sent input can still sit in the queue
 	// (§31). Unless Resume restarts it here, submitted prompts stay stranded.
@@ -339,6 +344,7 @@ type threadSnapshotWire struct {
 	active         bool
 	waitingInput   bool
 	inProgressTurn string
+	asks           []*asyncAsk // the async questions still open in the thread
 }
 
 func parseThreadResult(res json.RawMessage) (threadSnapshotWire, error) {
@@ -350,10 +356,7 @@ func parseThreadResult(res json.RawMessage) (threadSnapshotWire, error) {
 				Type        string   `json:"type"`
 				ActiveFlags []string `json:"activeFlags"`
 			} `json:"status"`
-			Turns []struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
-			} `json:"turns"`
+			Turns []wireTurn `json:"turns"`
 		} `json:"thread"`
 	}
 	if err := json.Unmarshal(res, &p); err != nil || p.Thread.ID == "" {
@@ -371,6 +374,7 @@ func parseThreadResult(res json.RawMessage) (threadSnapshotWire, error) {
 			st.inProgressTurn = t.ID
 		}
 	}
+	st.asks = openAsks(p.Thread.Turns)
 	return st, nil
 }
 
@@ -523,6 +527,8 @@ func DropHandle(name string) {
 	cl, tid, turnID, running := h.client, h.tid, h.turnID, h.running
 	h.alive = false
 	h.dropped = true
+	// A stop carried the question over before it came here (sessionx.PromoteCarriedFor).
+	h.withdrawAsks("")
 	// Teardown discards the queue (ADR 0105 decision 8). An input whose turn/start is in flight
 	// is left a pending stop, so the turn it creates is interrupted when the answer names it.
 	h.tq().DropAll()
@@ -620,11 +626,16 @@ type threadHandle struct {
 	state   agents.TurnState
 	running bool // the runtime has an active turn (pump-driven, or taken over by resume)
 	pumping bool
+	// beside counts the turn records written outside the pump (a completion no pump waits for), so
+	// pumping does not show them. Production never waits; a test must, since they write under HOME.
+	beside  sync.WaitGroup
 	turnID  string // the active turn (the target of turn/steer and turn/interrupt)
 	turnEnd chan agents.TurnState
 	// dropped is set by DropHandle. A pump that committed an input just before it installs
 	// turnEnd after the teardown, which could no longer end its wait; runTurn reads this instead.
 	dropped bool
+	// stopAsked is a stop of the member's aimed at a turn still on its way out.
+	stopAsked bool
 	// q is the input queue and the whole of ADR 0105's stop rules (agents.TurnQueue); every
 	// call holds mu. Read it through tq.
 	q             *agents.TurnQueue
@@ -634,6 +645,11 @@ type threadHandle struct {
 	interQ        []string            // question ids (keys of the answer map, same order as Interaction.Questions)
 	interReq      json.RawMessage     // JSON-RPC id of the server request (scoped to the interCl connection)
 	interCl       *appClient
+	interSent     *agents.Interaction  // the pending one that a reply is out for: it takes no second
+	asks          []*asyncAsk          // async questions waiting, oldest first (async_question.go); read the one shown through pending
+	askDone       map[string]bool      // async question ids answered or withdrawn
+	answering     map[string]*asyncAsk // ClientMessageID of an answer on its way -> its question
+	instead       string               // ClientMessageID of the member's input on its way in place of an answer (replaceAsks)
 	events        chan agents.Event
 	turnStartedAt time.Time   // when runTurn began the current/last turn (the failure's start for the login recovery)
 	lastErr       *codexError // failure detail of the last turn (errors.go); managedEnrich appends
@@ -645,6 +661,8 @@ type threadHandle struct {
 	// (ManagedProgress). items holds the items (tool calls, messages) started and not completed.
 	act   agents.Activity
 	items agents.InFlight
+
+	project projectDebt // the project's block that a compaction took (project_block.go)
 }
 
 // tq returns the handle's queue, creating it on first use. Caller holds h.mu.
@@ -722,12 +740,20 @@ func (h *threadHandle) runtimeLost() {
 
 // Send starts a turn (turn/start), queueing behind a running one.
 func (h *threadHandle) Send(in agents.TurnInput) error {
-	_, err := h.accept(in)
+	_, err := h.SendQueued(in)
 	return err
 }
 
 // SendQueued is Send reporting whether the input was held behind a running turn.
-func (h *threadHandle) SendQueued(in agents.TurnInput) (bool, error) { return h.accept(in) }
+func (h *threadHandle) SendQueued(in agents.TurnInput) (bool, error) {
+	h.mu.Lock()
+	steer := h.memberSteersPastAsk(in)
+	h.mu.Unlock()
+	if steer {
+		return false, h.Steer(in)
+	}
+	return h.accept(in)
+}
 
 // Steer injects a follow-up into the RUNNING turn via native turn/steer (measured: keyed
 // on expectedTurnId, it joins the same turn). When no turn is running (a race just after
@@ -742,7 +768,7 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 		h.mu.Unlock()
 		return errors.New("runtime が停止しています（再開してください）")
 	}
-	if h.inter != nil {
+	if h.refusesInput(in) {
 		h.mu.Unlock()
 		return agents.ErrQuestionPending
 	}
@@ -756,11 +782,14 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 	// member input ends a stop episode however it arrives.
 	h.mu.Lock()
 	_, dup := h.tq().AcceptOutside(in)
+	if !dup {
+		h.replaceAsks(in)
+	}
 	h.mu.Unlock()
 	if dup {
 		return nil // resend: the ledger makes it idempotent (§4)
 	}
-	if err := steerTurn(cl, tid, turnID, in); err != nil {
+	if err := h.afterProject(cl, func(admit func() bool) error { return steerTurn(cl, tid, turnID, in, admit) }); err != nil {
 		// The turn just ended, or similar: keep the intent (the follow-up input) as the next turn.
 		h.mu.Lock()
 		h.tq().AcceptRecorded(in)
@@ -772,7 +801,13 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 		if start {
 			go h.pump()
 		}
+		return nil
 	}
+	agents.NoteInputTaken(h.name, in)
+	h.mu.Lock()
+	h.insteadOver(in.ClientMessageID)
+	h.noteIdleAsk() // the turn that took it can have ended before the reply came
+	h.mu.Unlock()
 	return nil
 }
 
@@ -788,7 +823,7 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 		h.mu.Unlock()
 		return false, errors.New("runtime が停止しています（再開してください）")
 	}
-	if h.inter != nil {
+	if h.refusesInput(in) {
 		// Free text sent while a question is pending invites a wrong answer (the same
 		// judgement as /input's question_pending guard); steer to the structured
 		// answer (Respond).
@@ -798,6 +833,11 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 	if _, dup := h.tq().Accept(in); dup {
 		h.mu.Unlock()
 		return false, nil // resend: the ledger makes it idempotent (§4)
+	}
+	// The running turn can be asleep until its question is answered, and an OwnTurn input waits for
+	// that turn to end: withdrawing the question here would block both.
+	if !in.OwnTurn || !h.running {
+		h.replaceAsks(in)
 	}
 	// An externally running turn taken over by Resume has no pump goroutine. In that case
 	// wait until the turn/completed dispatcher wakes the queue, so no second turn/start is
@@ -848,24 +888,29 @@ func (h *threadHandle) pump() {
 		// Nothing waits between taking and sending, so the entry is committed at once: from
 		// here a stop can only reach it through the turn it becomes (runTurn's Received).
 		// Refused: a drop reported it as not run (TurnQueue.Commit), so it never starts.
-		if !h.tq().Commit(t) {
+		if !h.tq().CommitKeeping(t) {
 			h.mu.Unlock()
 			lease.Release()
 			continue
 		}
-		h.running = true
+		h.running, h.stopAsked = true, false
 		gen := h.gen
 		h.mu.Unlock()
 
 		h.runTurn(t, gen, lease)
 
-		h.mu.Lock()
-		h.tq().Settle(t)
-		if h.gen == gen {
-			h.running = false
-		}
-		h.mu.Unlock()
+		h.turnSettled(t, gen)
 	}
+}
+
+func (h *threadHandle) turnSettled(t *agents.Taken, gen int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tq().Settle(t)
+	if h.gen == gen {
+		h.running = false
+	}
+	h.noteIdleAsk() // after a reconnect too: what this turn was to settle is settled nowhere else
 }
 
 // parkForMove stops a pump that a move refused, leaving its input queued for the move's
@@ -935,19 +980,54 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	}
 	h.mu.Unlock()
 
-	res, err := cl.call("turn/start", map[string]any{
-		"threadId":            tid,
-		"input":               buildInput(in),
-		"clientUserMessageId": in.ClientMessageID,
-	}, 30*time.Second)
+	var res json.RawMessage
+	lost := false // a drop claimed the input
+	err := h.afterProject(cl, func(admit func() bool) (err error) {
+		if lost {
+			return errUnsent
+		}
+		// A pause can have come since Commit, and the wait for the project's block can be long.
+		mark := agents.MarkHold()
+		h.mu.Lock()
+		held := h.tq().HeldBackNow(in)
+		h.mu.Unlock()
+		if held {
+			return errHeldBack
+		}
+		if !mark.Stands() { // a pause is being stored: ask again once it is
+			time.Sleep(holdRetry)
+			return errNotAdmitted
+		}
+		res, err = cl.callIf("turn/start", map[string]any{
+			"threadId":            tid,
+			"input":               buildInput(in),
+			"clientUserMessageId": in.ClientMessageID,
+		}, 30*time.Second, func() bool {
+			write, gone := h.tq().Claim(t, func() bool { return mark.Stands() && (admit == nil || admit()) })
+			lost = gone
+			return write
+		})
+		return err
+	})
+	if errors.Is(err, errHeldBack) || errors.Is(err, errUnsent) {
+		// Before the lease goes: a move must find the input queued or waiting.
+		h.unsend(t, gen, end)
+		return
+	}
+	h.tq().Claim(t, nil) // also when the send ended before the writer: the start failed, and nothing resends it
 	lease.Release()
 	if err != nil {
+		_, refused := codexErrorFromRPC(err)
+		agents.NoteInputNotTaken(h.name, in, refused)
 		h.mu.Lock()
 		sameGen := h.gen == gen
 		if h.turnEnd == end {
 			h.turnEnd = nil
 		}
 		alive := h.alive
+		h.reopenAsk(in.ClientMessageID)
+		h.insteadOver(in.ClientMessageID)
+		waiting := h.waitingAsk("")
 		h.mu.Unlock()
 		if !sameGen {
 			return // reconciliation already installed a new-generation snapshot
@@ -971,7 +1051,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 				failure = "[error] " + err.Error()
 			}
 		}
-		agents.MarkTurnEndErr(h.slotSid, st, failure)
+		agents.MarkTurnEndLeaving(h.slotSid, st, failure, agents.TurnLeft{Waiting: waiting})
 		h.setState(st)
 		return
 	}
@@ -981,10 +1061,17 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		} `json:"turn"`
 	}
 	_ = json.Unmarshal(res, &tr)
+	if tr.Turn.ID != "" {
+		// Only the answer names the input: a turn/started of the thread can be another one's.
+		agents.NoteInputTaken(h.name, in)
+	} else {
+		agents.NoteInputNotTaken(h.name, in, false)
+	}
 	// Ahead of the generation check: a turn that started runs on after a reconnect, and its
 	// completion looks for the baseline.
 	bindTurnChanges(changes, tid, tr.Turn.ID)
 	h.mu.Lock()
+	h.answerDelivered(in)
 	if h.gen != gen {
 		if h.turnEnd == end {
 			h.turnEnd = nil
@@ -1028,6 +1115,30 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	h.finishTurnChanges(tid, tr.Turn.ID, final)
 }
 
+var (
+	errHeldBack = errors.New("the project was paused before the turn was sent")
+	errUnsent   = errors.New("the input was dropped before the turn was sent")
+)
+
+const holdRetry = 10 * time.Millisecond
+
+// unsend takes back the turn of t, which was announced as starting and never written.
+func (h *threadHandle) unsend(t *agents.Taken, gen int, end chan agents.TurnState) {
+	h.mu.Lock()
+	h.tq().Unsend(t, h.stopAsked)
+	if h.turnEnd == end {
+		h.turnEnd = nil
+	}
+	sameGen := h.gen == gen
+	h.mu.Unlock()
+	if !sameGen {
+		return
+	}
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.slotSid, "idle")
+	h.setState(agents.TurnCancelled)
+}
+
 // Interrupt is the Console's stop (ADR 0105): the queue decides what the stop is and what
 // happens to the queued input; this delivers it to the turn. A first stop ends the running turn
 // and the queue continues; a second one (or DiscardQueue) also discards what is still queued.
@@ -1042,6 +1153,12 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	item, err := h.tq().Remove(id)
 	if errors.Is(err, agents.ErrNotQueued) {
 		return h.tq().RemoveParkedSteer(id)
+	}
+	if err == nil {
+		h.reopenAsk(id) // the member took their answer back
+		h.insteadOver(id)
+		h.noteIdleAsk()
+		item.Text = readableReply(item.Text)
 	}
 	return item, err
 }
@@ -1062,12 +1179,25 @@ func (h *threadHandle) interruptAll() error {
 
 func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agents.InterruptResult, error) {
 	h.mu.Lock()
+	queued := h.insteadQueued()
 	if teardown {
 		h.tq().DropAll()
 	}
 	cl, tid, turnID := h.client, h.tid, h.turnID
 	running := h.running || turnID != "" // turnID only: a running turn taken over after an agent restart
 	out := h.tq().Interrupt(opts, running)
+	// Kept apart from the queue's pending stop, which a teardown sets too and must not be taken for it.
+	h.stopAsked = h.stopAsked || !teardown && out.Head == agents.HeadStopPending
+	h.withdrawAsks("")
+	h.withdrawDiscarded(out.Result.Discard)
+	if queued && !h.insteadQueued() {
+		h.instead = "" // one that was not queued is in a steer, which says itself what came of it
+	}
+	h.noteIdleAsk()
+	if d := out.Result.Discard; d != nil {
+		shown := readableDiscard(*d)
+		out.Result.Discard = &shown
+	}
 	switch {
 	case out.Head == agents.HeadCancelled:
 		// Accepted into an idle thread but not yet taken by the pump: the input was the turn
@@ -1168,11 +1298,14 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 	return nil
 }
 
-// Respond answers the pending Interaction (§5), questions only. answer/allow becomes the
-// JSON-RPC response to the server request (answers[qid] = the list of labels); cancel/deny
+// Respond answers the pending Interaction (§5), questions only. An async question takes its answer
+// as user input (respondAsync). For a server request, answer/allow becomes the JSON-RPC response to the server request (answers[qid] = the list of labels); cancel/deny
 // means "stop the turn without answering" and maps to turn/interrupt, because codex has no
 // reject entry point.
 func (h *threadHandle) Respond(reply agents.InteractionReply) error {
+	if handled, err := h.respondAsync(reply); handled {
+		return err
+	}
 	h.mu.Lock()
 	inter, qids, reqID, cl := h.inter, h.interQ, h.interReq, h.interCl
 	h.mu.Unlock()
@@ -1184,37 +1317,48 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 		_, err := h.Interrupt(agents.InterruptOpts{})
 		return err
 	case agents.DecisionAnswer, agents.DecisionAllow:
-		if len(reply.Answers) != len(inter.Questions) {
-			return fmt.Errorf("回答数が質問数と一致しません (%d != %d)", len(reply.Answers), len(inter.Questions))
+		labels, err := replyLabels(inter, reply)
+		if err != nil {
+			return err
 		}
 		answers := map[string]any{}
-		for i, a := range reply.Answers {
-			var labels []string
-			for _, oi := range a.Options {
-				if oi < 0 || oi >= len(inter.Questions[i].Options) {
-					return fmt.Errorf("質問 %d の選択肢 %d は範囲外です", i+1, oi)
-				}
-				labels = append(labels, inter.Questions[i].Options[oi].Label)
-			}
-			if len(labels) == 0 && strings.TrimSpace(a.Text) != "" {
-				labels = []string{strings.TrimSpace(a.Text)}
-			}
-			if len(labels) == 0 {
-				return fmt.Errorf("質問 %d に回答がありません", i+1)
-			}
-			answers[qids[i]] = map[string]any{"answers": labels}
+		for i, l := range labels {
+			answers[qids[i]] = map[string]any{"answers": l}
 		}
 		if cl == nil || !cl.alive() {
-			return errors.New("質問の要求元接続が失われています（再開で再配送されます）")
+			return agents.ReplyNotTaken(errors.New("質問の要求元接続が失われています（再開で再配送されます）"))
 		}
-		if err := cl.respond(reqID, map[string]any{"answers": answers}); err != nil {
+		if err := h.afterProject(cl, func(admit func() bool) error {
+			// Two callers can have read the same request above, and codex would get both replies. A stop
+			// lets go of the handle and leaves its question and the shared connection as they are.
+			h.mu.Lock()
+			if h.dropped || h.inter != inter || h.interSent == inter {
+				h.mu.Unlock()
+				return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
+			}
+			h.interSent = inter
+			h.mu.Unlock()
+			err := cl.writeIf(map[string]any{"id": reqID, "result": map[string]any{"answers": answers}}, admit)
+			if err != nil {
+				h.mu.Lock()
+				if h.interSent == inter {
+					h.interSent = nil
+				}
+				h.mu.Unlock()
+			}
+			return err
+		}); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("unsupported decision: %s", reply.Decision)
 	}
 	h.mu.Lock()
-	h.inter = nil
+	if h.inter != inter { // the turn ended, or its next question is already here
+		h.mu.Unlock()
+		return nil
+	}
+	h.inter, h.interSent = nil, nil
 	if h.running {
 		h.state = agents.TurnRunning
 	}
@@ -1230,8 +1374,8 @@ func (h *threadHandle) Snapshot() (agents.ThreadSnapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return agents.ThreadSnapshot{
-		TurnState:   h.state,
-		Interaction: h.inter,
+		TurnState:   h.shownState(),
+		Interaction: h.pending(),
 		Settings:    h.settings,
 	}, nil
 }
@@ -1242,7 +1386,7 @@ func (h *threadHandle) queuedPrompts() []string {
 	defer h.mu.Unlock()
 	var out []string
 	for _, p := range h.tq().Texts() {
-		if t := strings.TrimSpace(p); t != "" {
+		if t := strings.TrimSpace(readableReply(p)); t != "" {
 			out = append(out, t)
 		}
 	}
@@ -1254,7 +1398,20 @@ func (h *threadHandle) queuedPrompts() []string {
 func (h *threadHandle) hasQuestion() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.inter != nil
+	return h.pending() != nil
+}
+
+// ManagedQuestionState is "question" while a Managed session waits on one, "" otherwise. The status
+// store cannot say it: the driver writes turn boundaries there, and an async question waits both
+// while the turn runs and after it ended.
+func ManagedQuestionState(m session.Meta) string {
+	if m.DriverKind() != session.DriverManaged {
+		return ""
+	}
+	if h := handleFor(m.Name); h != nil && h.hasQuestion() {
+		return "question"
+	}
+	return ""
 }
 
 // PendingInteraction returns the marshaled []transcript.Question a managed codex
@@ -1271,7 +1428,7 @@ func PendingInteraction(name string) (json.RawMessage, bool) {
 		return nil, false
 	}
 	h.mu.Lock()
-	inter := h.inter
+	inter := h.pending()
 	h.mu.Unlock()
 	if inter == nil || len(inter.Questions) == 0 {
 		return nil, false
@@ -1296,7 +1453,7 @@ func managedEnrich(m session.Meta, td *agents.TranscriptData) {
 		return
 	}
 	h.mu.Lock()
-	inter := h.inter
+	inter := h.pending()
 	modeSet := h.settings.Mode
 	q := h.tq()
 	td.QueuedItems = q.Items()
@@ -1311,6 +1468,12 @@ func managedEnrich(m session.Meta, td *agents.TranscriptData) {
 	td.QueuedItems = append(td.QueuedItems, q.ParkedSteers()...)
 	td.Discards = h.tq().Discards()
 	h.mu.Unlock()
+	for i := range td.QueuedItems {
+		td.QueuedItems[i].Text = readableReply(td.QueuedItems[i].Text)
+	}
+	for i, d := range td.Discards {
+		td.Discards[i] = readableDiscard(d)
+	}
 	if inter != nil {
 		qs := make([]transcript.Question, len(inter.Questions))
 		copy(qs, inter.Questions)
@@ -1361,6 +1524,54 @@ func withLastError(turns []transcript.Turn, ce *codexError) []transcript.Turn {
 	})
 }
 
+// splitAttachments sorts what buildInput attaches: pictures go as localImage items, the other
+// files as paths in the text.
+func splitAttachments(attachments []string) (pictures, files []string) {
+	for _, p := range attachments {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+			pictures = append(pictures, p)
+		default:
+			files = append(files, p)
+		}
+	}
+	return pictures, files
+}
+
+// fileList is how the text names the files. The Console strips it by the same words
+// (CODEX_FILES_PROMPT).
+func fileList(files []string) string { return "添付ファイル:\n" + strings.Join(files, "\n") }
+
+// PromptOfTurn is agents.AttachmentEcho. A logged turn has after its prompt the list of files,
+// then one tag pair per picture: Codex writes the pair around each localImage item as two text
+// items, joined to the rest with nothing between (measured, 0.180.0).
+func (agentImpl) PromptOfTurn(text string, attachments []string) (string, bool) {
+	pictures, files := splitAttachments(attachments)
+	if len(pictures)+len(files) == 0 {
+		return "", false
+	}
+	for i := len(pictures) - 1; i >= 0; i-- {
+		head, ok := strings.CutSuffix(text, ` path="`+pictures[i]+`"></image>`)
+		at := strings.LastIndex(head, "<image name=")
+		if !ok || at < 0 {
+			return "", false
+		}
+		text = head[:at]
+	}
+	text = strings.TrimSpace(text)
+	if len(files) > 0 {
+		head, ok := strings.CutSuffix(text, fileList(files))
+		if !ok {
+			return "", false
+		}
+		text = strings.TrimSpace(head)
+	}
+	return text, true
+}
+
 // buildInput assembles the turn/start and turn/steer input items: prompt text plus
 // attachments (§10.2-3: managed attaches through the API instead of pasting into tmux).
 // Images become localImage items; other files have their paths written into the text,
@@ -1369,23 +1580,15 @@ func withLastError(turns []transcript.Turn, ce *codexError) []transcript.Turn {
 func buildInput(in agents.TurnInput) []map[string]any {
 	var items []map[string]any
 	text := strings.TrimSpace(in.Prompt)
-	var nonImage []string
-	for _, p := range in.Attachments {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
-		switch strings.ToLower(filepath.Ext(p)) {
-		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
-			items = append(items, map[string]any{"type": "localImage", "path": p})
-		default:
-			nonImage = append(nonImage, p)
-		}
+	pictures, files := splitAttachments(in.Attachments)
+	for _, p := range pictures {
+		items = append(items, map[string]any{"type": "localImage", "path": p})
 	}
-	if len(nonImage) > 0 {
+	if len(files) > 0 {
 		if text != "" {
 			text += "\n\n"
 		}
-		text += "添付ファイル:\n" + strings.Join(nonImage, "\n")
+		text += fileList(files)
 	}
 	if text != "" {
 		// Put the text first in input: "text → image" is the order the TUI's attachment
@@ -1447,7 +1650,7 @@ func deliverUserInputRequest(c *appClient, reqID json.RawMessage, p userInputReq
 // dispatchNotification routes a server notification to the owning handle (from
 // appclient.go's readLoop). This is where the turn state machine (§4) is decided; the
 // pump receives the terminal state through turnEnd.
-func dispatchNotification(msg rpcMsg) {
+func dispatchNotification(cl *appClient, msg rpcMsg) {
 	// Any notification naming a thread is a sign of life for its handle. The account-wide ones
 	// (rate limits) name none and must not keep every session looking alive.
 	var named struct {
@@ -1532,11 +1735,17 @@ func dispatchNotification(msg rpcMsg) {
 			// counts as terminal.
 			h.mu.Lock()
 			mismatch := h.turnID != "" && p.Turn.ID != "" && h.turnID != p.Turn.ID
+			left := agents.TurnLeft{Question: h.leftOpen(st)}
+			if st == agents.TurnCompleted {
+				left.Waiting = h.waitingAsk("")
+			} else {
+				left.Waiting = h.waitingAsk(p.Turn.ID)
+			}
 			h.mu.Unlock()
 			if mismatch {
 				return
 			}
-			agents.MarkTurnEndErr(h.slotSid, st, failure)
+			agents.MarkTurnEndLeaving(h.slotSid, st, failure, left)
 			h.kickBg()
 			h.mu.Lock()
 			end := h.turnEnd
@@ -1544,10 +1753,14 @@ func dispatchNotification(msg rpcMsg) {
 				h.turnID = ""
 			}
 			h.inter = nil
+			if st != agents.TurnCompleted {
+				h.withdrawAsks(p.Turn.ID)
+			}
 			pumpDriven := end != nil
 			startQueued := false
 			if !pumpDriven {
 				h.running = false
+				h.noteIdleAsk()
 				startQueued = h.tq().Len() > 0 && !h.pumping && h.alive
 				if startQueued {
 					h.pumping = true
@@ -1565,8 +1778,10 @@ func dispatchNotification(msg rpcMsg) {
 			}
 			switch {
 			case !pumpDriven && turnChangesOn():
+				h.beside.Add(1)
 				go func() {
 					h.finishTurnChanges(p.ThreadID, p.Turn.ID, st)
+					h.beside.Done()
 					if startQueued {
 						h.pump()
 					}
@@ -1634,13 +1849,26 @@ func dispatchNotification(msg rpcMsg) {
 		// Compaction detection (the same projection as the P1 observer; the writer
 		// connection receives it too, for redundancy).
 		var p struct {
-			ThreadID string `json:"threadId"`
-			Item     struct {
-				Type string `json:"type"`
-			} `json:"item"`
+			ThreadID string   `json:"threadId"`
+			TurnID   string   `json:"turnId"`
+			Item     wireItem `json:"item"`
 		}
-		if json.Unmarshal(msg.Params, &p) == nil && p.ThreadID != "" && p.Item.Type == "contextCompaction" {
+		if json.Unmarshal(msg.Params, &p) != nil || p.ThreadID == "" {
+			return
+		}
+		switch p.Item.Type {
+		case "contextCompaction":
 			SetCompacting(p.ThreadID, msg.Method == "item/started")
+			if h := handleByTid(p.ThreadID); h != nil && msg.Method == "item/completed" {
+				// Noted here, before the turn's end can be read, and presented elsewhere: this loop
+				// reads the answer to the call.
+				h.project.compacted()
+				goPresent(func() { h.presentProject(cl) })
+			}
+		case "agentMessage", "userMessage":
+			if h := handleByTid(p.ThreadID); h != nil {
+				h.noteItem(cl, p.TurnID, p.Item)
+			}
 		}
 	}
 }

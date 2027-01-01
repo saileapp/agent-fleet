@@ -147,7 +147,7 @@ The status and its details can also show the following information.
 | Last used 2 min ago | Time of last use, while the engine is idle |
 | Stops at 11-11 19:50 · in 12 min | Scheduled automatic stop (omitted if no stop is scheduled) |
 
-- When you set your own llama.cpp endpoint under ⚙Settings → "Model credentials", the **Chat** status shows that endpoint's state ("**Connected**", "**Not reachable**", "**Checking**") instead ([Use lcpp](../user/agents/lcpp.md)).
+- When you set your own llama.cpp endpoint under ⚙Settings → Agents → llama.cpp, the **Chat** status shows that endpoint's state ("**Connected**", "**Not reachable**", "**Checking**") instead ([Use lcpp](../user/agents/lcpp.md)).
 - The image generation pane uses different status labels from the top bar ([Generate images](../user/images/generate.md)).
 
 ## Other badges
@@ -204,7 +204,7 @@ Chat displays a source label on prompts delivered outside direct member input.
 | Shared working copy | Automatic notice that another session now works in this session's working copy |
 | Notice | Any other automated notice from the agent |
 
-Automatic notices other than a watch notice appear as a short card that says what happened, with links to the pull request, checks or sessions concerned. **Full text given to the agent** opens the prompt the agent received. Copy copies that full text. Watch notices, and notices recorded by an earlier version, show the full text directly.
+Automatic notices appear as a short card that says what happened, with links to the pull request, checks, posts or sessions concerned. An address on a host other than GitHub, Bitbucket, Microsoft Teams or your connected GitLab or Gitea server is not a link. **Full text given to the agent** opens the prompt the agent received. Copy copies that full text. A notice recorded by an earlier version, or of a kind the Console does not know, shows the full text directly. In a shared conversation, the card leaves out the names of the Teams team and channel.
 
 ## Right-click menus
 
@@ -241,6 +241,17 @@ The session's **⋯**, right-click, the session tab, and cards in the sessions o
 
 - A session with a missing working folder cannot be resumed, handed off, or recreated.
 
+### Headings in the Active view
+
+A repository or space heading in the **Active** view has its own menu. A long press opens it on touch.
+
+| Heading | Items |
+|---|---|
+| Repository | Archive stopped sessions in worktrees… (only while the workspace is running) |
+| Space | Open the folder, Copy the path, Copy the directory name |
+
+While the workspace is stopped, **Open the folder** cannot be selected. **Copy the path** is available only when the Console has the space's details.
+
 ### Repositories and worktrees
 
 See [Launch a session from a repository](../user/code/launch-from-repo.md#right-click-menu).
@@ -249,7 +260,7 @@ The Git menu can include the following items. The groups follow the menu's separ
 
 | Menu group | Items |
 |---|---|
-| Repository | Open commit graph, Open the folder, Commit changes, Switch branch, Copy the branch name, Copy the directory name, Fast-Forward, Initialize Git Flow, Project settings…, Skills…, Share… |
+| Repository | Open commit graph, Open the folder, Commit changes, Switch branch, Copy the branch name, Copy the directory name, Fast-Forward, Initialize Git Flow, Repository settings…, Skills…, Share… |
 | Shell | Launch Shell |
 | Image studio | Start an image studio |
 | Working sets (menu heading) | One toggle per working set |

@@ -99,7 +99,7 @@ type GitHubProvider struct {
 	// gate 2, never a way around gate 1.
 	AllowEmails   map[string]bool
 	AllowDomains  map[string]bool
-	DeployAllowed func(email string) bool
+	DeployAllowed func(ctx context.Context, email string) bool
 	DBAllowed     func(ctx context.Context, email string) bool
 	DeployHasList bool
 
@@ -419,7 +419,7 @@ func (p *GitHubProvider) emailAllowed(ctx context.Context, email string) bool {
 			return true
 		}
 	case p.DeployHasList && p.DeployAllowed != nil:
-		if p.DeployAllowed(email) {
+		if p.DeployAllowed(ctx, email) {
 			return true
 		}
 	default:
@@ -474,7 +474,7 @@ func (p *GitHubProvider) Allowed(ctx context.Context, pr Principal) (bool, error
 
 // EntryVerdict is Allowed with the outcomes kept apart: only the email gate, or an organization
 // answer GitHub itself gave, is a denial. A restart, a stale snapshot, a missing token or an
-// unreachable API is EntryUnknown.
+// unreachable API is EntryUnknown. WithFreshEntryReads asks GitHub again inside the TTL too.
 func (p *GitHubProvider) EntryVerdict(ctx context.Context, pr Principal) EntryVerdict {
 	if !p.emailAllowed(ctx, pr.Email) {
 		return EntryDenied
@@ -498,7 +498,7 @@ func (p *GitHubProvider) EntryVerdict(ctx context.Context, pr Principal) EntryVe
 	switch {
 	case e == nil:
 		return EntryUnknown
-	case time.Since(snapshot.at) < p.TTL:
+	case time.Since(snapshot.at) < p.TTL && !FreshEntryReads(ctx):
 		return verdict(snapshot.ok)
 	case snapshot.token == "":
 		return EntryUnknown
@@ -530,7 +530,7 @@ func (p *GitHubProvider) EntryVerdict(ctx context.Context, pr Principal) EntryVe
 // what actually authorizes the sign-in (§61.3), and a deployment upgrading from before
 // docs/log/71 has GITHUB_OAUTH_CLIENT_ID set for the git flow and must not be nagged at
 // every startup about a feature it never asked for.
-func NewGitHubProvider(deployAllowed func(string) bool, dbAllowed func(context.Context, string) bool, deployHasList bool) *GitHubProvider {
+func NewGitHubProvider(deployAllowed func(context.Context, string) bool, dbAllowed func(context.Context, string) bool, deployHasList bool) *GitHubProvider {
 	clientID := firstNonEmpty(os.Getenv("AF_GITHUB_LOGIN_CLIENT_ID"), os.Getenv("GITHUB_OAUTH_CLIENT_ID"))
 	clientSecret := firstNonEmpty(os.Getenv("AF_GITHUB_LOGIN_CLIENT_SECRET"), os.Getenv("GITHUB_OAUTH_CLIENT_SECRET"))
 	orgs := envx.SplitCSV(os.Getenv("AF_GITHUB_ALLOWED_ORGS"))

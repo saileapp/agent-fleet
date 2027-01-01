@@ -1,4 +1,4 @@
-// The trusted client hosts of the MCP OAuth authorization server (control-plane/mcp_oauth_trusted.go,
+// The trusted client hosts of the MCP OAuth authorization server (control-plane/internal/mcpoauth/trusted.go,
 // ADR 0118): deployment-wide, super admin only.
 //
 // The server's answer is the only source of what is shown. A saved empty list ("none", loopback
@@ -11,6 +11,7 @@ import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { deleteMcpTrusted, getMcpTrusted, putMcpTrusted } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 
 export interface TrustedView {
@@ -91,6 +92,7 @@ export function McpTrustedHostsView() {
       .split(/[\s,]+/)
       .map((h) => h.trim())
       .filter(Boolean);
+  useReportDirty(hostsFromText().join() !== (data?.hosts ?? []).join());
 
   const fallbackLabel = data
     ? data.fallback.length
@@ -114,8 +116,8 @@ export function McpTrustedHostsView() {
           </p>
         )}
         {data && !data.served && <p className="form-err">{tr("admin.mcptrust_not_served")}</p>}
-        <label className="brand-field">
-          {tr("admin.mcptrust_hosts")}
+        <div className="brand-field" data-settings-item="deployment.mcp-trusted.hosts">
+          <label htmlFor="mcptrust-hosts">{tr("admin.mcptrust_hosts")}</label>
           <textarea {...NO_AUTOFILL}
             id="mcptrust-hosts"
             className="mono"
@@ -128,7 +130,7 @@ export function McpTrustedHostsView() {
               setSaved(false);
             }}
           />
-        </label>
+        </div>
         {data && <p className="muted">{tr(SOURCE_KEY[data.source])}</p>}
         {data && data.hosts.length === 0 && <p className="muted">{tr("admin.mcptrust_none")}</p>}
         <div className="usage-toolbar">

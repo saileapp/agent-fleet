@@ -95,6 +95,16 @@ var Entries = []string{
 	// A move target's first prompt until it is known to have arrived (session_move_deliver.go).
 	// Introduced directly under AgentStateDir.
 	"session-move-delivery",
+	// The first prompt of a session started from a project (sessionx session_project.go).
+	// Introduced directly under AgentStateDir.
+	"session-project-prompt",
+	// Which session coordinates each project (sessionx session_coordinator.go). Introduced directly
+	// under AgentStateDir.
+	"project-coordinator",
+	// The starts counted for a project's tree, and the role text of a repository session (sessionx
+	// session_repository.go). Introduced directly under AgentStateDir.
+	"project-starts",
+	"session-project-role",
 	// Siblings still to be told that a session was started in their working copy (sessionx
 	// shared_copy_notice.go). Introduced directly under AgentStateDir.
 	"shared-copy-notice",
@@ -113,6 +123,11 @@ var Entries = []string{
 	// Which occurrence each of the Assistant's facts is (assistfacts ledger.go). Introduced directly
 	// under AgentStateDir.
 	"assistant-facts",
+	// The Assistant's main conversation (assistmain). Introduced directly under AgentStateDir.
+	"assistant-main",
+	// The MCP sources the member saved and their last results (assistsrc). Introduced directly
+	// under AgentStateDir.
+	"assistant-sources",
 	// The watch engine's subscriptions and per-subject cursors (sessionx watch_engine.go, ADR
 	// 0133). Introduced directly under AgentStateDir.
 	"watch",
@@ -172,6 +187,9 @@ var Entries = []string{
 	// An open PreCompact on a Terminal codex session (codex.MarkCompacting). Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"codex-compacting",
+	// The newest async question of a Managed codex thread that no longer waits (codex askMarks).
+	// Introduced directly under AgentStateDir; it never existed under .config.
+	"codex-async-asked",
 	// Which files each Managed codex turn left changed (internal/turnchange store.go). Introduced
 	// directly under AgentStateDir; it never existed under .config.
 	"turn-changes",
@@ -223,6 +241,9 @@ var Entries = []string{
 	"muse-transcripts",
 	"pi-sessions",
 	"pi-msgledger",
+	// The ids of inputs that left a Managed queue without running (agents.Withdrawn), one file per
+	// session. Introduced directly under AgentStateDir; it never existed under .config.
+	"withdrawn-inputs",
 	// Rebuilt from the installed fleet notes and durable member preferences.
 	"pi-instructions",
 	// The past-session search index (sessionsearch, ADR 0110), a rebuildable cache. Introduced

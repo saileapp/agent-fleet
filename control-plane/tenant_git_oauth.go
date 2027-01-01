@@ -23,17 +23,26 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
+	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/connectsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/githubapp"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 )
 
 // The provider slugs. They are the same strings the connection routes already use
 // (/api/connections/git/{github,bitbucket}/oauth/...), on purpose: a second spelling
 // for the same host is how a row gets written that nothing ever reads.
 const (
-	gitOAuthGitHub    = "github"
-	gitOAuthBitbucket = "bitbucket"
+	gitOAuthGitHub    = connectsrv.GitHub
+	gitOAuthBitbucket = connectsrv.Bitbucket
 	// gitOAuthJira is Jira Cloud (docs/log/80 §80.17). It is not a git host, so it sits
 	// oddly under a table called tenant_git_oauth — but what the table actually models
 	// is "an OAuth app this tenant registered, whose secret stays in the CP while the
@@ -45,10 +54,10 @@ const (
 	// authorization servers and the app registries are different (bitbucket.org's OAuth
 	// consumer vs an Atlassian 3LO app on developer.atlassian.com), so one client_id
 	// cannot authorize the other's scopes.
-	gitOAuthJira = "jira"
+	gitOAuthJira = connectsrv.Jira
 	// gitOAuthTeams is the tenant's Entra app for Microsoft Teams (ADR 0154), here for the same
 	// reason as Jira's. Its row also names the directory.
-	gitOAuthTeams = "teams"
+	gitOAuthTeams = teamssignin.Provider
 )
 
 // gitOAuthProviders is the closed set, in display order.
@@ -127,13 +136,6 @@ func (m *manager) gitOAuthConfigured(ctx context.Context, tenantID, provider str
 	return ok && err == nil
 }
 
-// scopeGroupJiraSoftware is the Jira Software scopes (boards, sprints, epics) on a Jira app.
-const scopeGroupJiraSoftware = "jira_software"
-
-// scopeGroupConfluence is the Confluence scopes on a Jira app: the same Atlassian authorization
-// then also serves the Confluence CLI.
-const scopeGroupConfluence = "confluence"
-
 // scopeGroupTeamsPost lets sessions post to Teams (ADR 0154 decision 3). Off by default.
 const scopeGroupTeamsPost = "teams_post"
 
@@ -159,7 +161,7 @@ const scopeGroupTeamsChats = store.TeamsGroupChats
 // request naming a scope the app was not given in the developer console, and that would
 // break connecting for every member of a tenant whose administrator has not added it yet.
 var gitOAuthScopeGroupsFor = map[string][]string{
-	gitOAuthJira:  {scopeGroupJiraSoftware, scopeGroupConfluence},
+	gitOAuthJira:  {connectsrv.GroupJiraSoftware, connectsrv.GroupConfluence},
 	gitOAuthTeams: {scopeGroupTeamsPost, scopeGroupTeamsUnattended, scopeGroupTeamsFiles, scopeGroupTeamsMentions, scopeGroupTeamsChats},
 }
 
@@ -190,4 +192,106 @@ func (m *manager) gitOAuthScopeGroups(ctx context.Context, tenantID, provider st
 		return nil, err
 	}
 	return parseScopeGroups(provider, row.ScopeGroups), nil
+}
+
+// cpConnect is the Control Plane as the connections of Bitbucket, Jira and GitHub see it.
+type cpConnect struct{ c config }
+
+var _ connectsrv.CP = cpConnect{}
+
+func (c config) connections() connectsrv.API { return connectsrv.New(cpConnect{c}) }
+
+func (d cpConnect) Store() store.Store               { return d.c.mgr.store }
+func (d cpConnect) AgentClient() *http.Client        { return agentHTTPClient }
+func (d cpConnect) TenantSel(r *http.Request) string { return tenantSel(r) }
+func (d cpConnect) Member(r *http.Request) (store.Identity, store.MembershipView, *connectsrv.APIError) {
+	id := d.c.mgr.resolveIdentity(r)
+	if id.key == "" {
+		return store.Identity{}, store.MembershipView{}, &connectsrv.APIError{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "no gateway identity"}
+	}
+	ident, mv, aerr := d.c.mgr.resolveMembership(r.Context(), id.key, id.email, tenantSel(r))
+	return ident, mv, connectErr(aerr)
+}
+func (d cpConnect) Caller(r *http.Request) (store.Identity, *connectsrv.APIError) {
+	ident, aerr := d.c.mgr.identityFor(r.Context(), r)
+	return ident, connectErr(aerr)
+}
+func (d cpConnect) CallbackCaller(r *http.Request) (store.Identity, bool) {
+	return d.c.callbackCaller(r)
+}
+func (d cpConnect) BrowserWorkspace(ctx context.Context, identityID, membershipID string) (agentsignin.Workspace, *connectsrv.APIError) {
+	res, aerr := d.c.mgr.resolveByMembershipBrowser(ctx, identityID, membershipID)
+	if aerr != nil {
+		return agentsignin.Workspace{}, connectErr(aerr)
+	}
+	return signInWorkspace(res), nil
+}
+func (d cpConnect) WorkspaceOf(ctx context.Context, userKey, tenantSel string) (runtime.Runtime, *connectsrv.APIError) {
+	rt, aerr := d.c.mgr.resolve(ctx, userKey, "", tenantSel)
+	return rt, connectErr(aerr)
+}
+func (d cpConnect) App(ctx context.Context, tenantID, provider string) (string, string, bool, error) {
+	return d.c.mgr.gitOAuthApp(ctx, tenantID, provider)
+}
+func (d cpConnect) ScopeGroups(ctx context.Context, tenantID, provider string) ([]string, error) {
+	return d.c.mgr.gitOAuthScopeGroups(ctx, tenantID, provider)
+}
+func (d cpConnect) GitHubApp(ctx context.Context, tenantID string) (githubapp.App, bool, error) {
+	return d.c.mgr.githubOAuthApp(ctx, tenantID)
+}
+func (d cpConnect) RedirectURI(provider string) string { return d.c.mgr.gitOAuthRedirectURI(provider) }
+
+// connectErr is e in internal/connectsrv's error type. A nil e has to come out as nil.
+func connectErr(e *apiError) *connectsrv.APIError {
+	if e == nil {
+		return nil
+	}
+	return &connectsrv.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
+// teamsApp is the tenant's Entra app.
+func (m *manager) teamsApp(ctx context.Context, tenantID string) (teamsauth.App, bool, error) {
+	// One read, so a save meanwhile cannot pair a secret with another app's directory or scopes.
+	row, found, err := m.store.GetTenantGitOAuth(ctx, tenantID, gitOAuthTeams)
+	if err != nil || !found || row.ClientID == "" || !teamsauth.ValidDirectoryID(row.DirectoryID) {
+		return teamsauth.App{}, false, err
+	}
+	secret, err := m.openGitOAuthSecret(ctx, row)
+	if err != nil {
+		return teamsauth.App{}, false, err
+	}
+	groups := parseScopeGroups(gitOAuthTeams, row.ScopeGroups)
+	return teamsauth.App{ClientID: row.ClientID, Secret: secret, SecretRev: row.SecretRev, DirectoryID: row.DirectoryID,
+		Post: slices.Contains(groups, scopeGroupTeamsPost), Mentions: slices.Contains(groups, scopeGroupTeamsMentions),
+		Files: slices.Contains(groups, scopeGroupTeamsFiles), Chats: slices.Contains(groups, scopeGroupTeamsChats),
+		Unattended: store.TeamsUnattendedAllowed(row)}, true, nil
+}
+
+// cpTeams is the Control Plane as the Teams sign-in sees it.
+type cpTeams struct{ c config }
+
+var _ teamssignin.CP = cpTeams{}
+
+func (c config) teams() teamssignin.API { return teamssignin.New(cpTeams{c}) }
+
+func (d cpTeams) Store() store.Store        { return d.c.mgr.store }
+func (d cpTeams) AgentClient() *http.Client { return agentHTTPClient }
+func (d cpTeams) App(ctx context.Context, tenantID string) (teamsauth.App, bool, error) {
+	return d.c.mgr.teamsApp(ctx, tenantID)
+}
+func (d cpTeams) RedirectURI() string                                   { return d.c.mgr.gitOAuthRedirectURI(gitOAuthTeams) }
+func (d cpTeams) CallbackCaller(r *http.Request) (store.Identity, bool) { return d.c.callbackCaller(r) }
+func (d cpTeams) Workspace(ctx context.Context, identityID, membershipID string) (agentsignin.Workspace, bool) {
+	return mcpSignInAdapter{d.c}.Workspace(ctx, identityID, membershipID)
+}
+func (d cpTeams) Lock(membershipID string) func() { return d.c.mgr.lockTeams(membershipID) }
+func (d cpTeams) SignMember(ws agentsignin.Workspace, method, path string, body []byte) (string, string, error) {
+	// Only what memberOriginSign reads: the IDs of the workspace, its membership and the identity. A
+	// claim taken from another field would be signed empty here.
+	res := &resolved{rt: ws.RT, ws: store.Workspace{ID: ws.ID, MembershipID: ws.MV.MembershipID}, ident: ws.Ident, mv: ws.MV}
+	mark, aerr := d.c.mgr.memberOriginSign(res, method, path, "", body, time.Now())
+	if aerr != nil {
+		return "", "", errors.New(aerr.message)
+	}
+	return memberOriginHeader, mark, nil
 }

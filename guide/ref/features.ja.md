@@ -15,6 +15,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 |---|---|---|---|
 | セッションの起動（エージェント、モデル、推論の強さ、開始モード）| メンバー | ワークスペース操作バー → はじめる | [セッションを始める](../user/sessions/start.ja.md) |
 | スペースでのセッション起動（リポジトリを使わない作業用の `~/spaces` 配下の専用フォルダ。「はじめる」から直接起動） | メンバー | ワークスペース操作バー → はじめる → スペースで始める | [スペースで作業を始める](../user/sessions/spaces.ja.md) |
+| プロジェクト（そこから起動したセッションに渡す、共通の指示とリポジトリの一覧） | メンバー | ワークスペース操作バー → はじめる → プロジェクトで始める | [プロジェクトでセッションに共通の指示を渡す](../user/sessions/projects.ja.md) |
 | 新規 Git ワークツリーでのセッション起動 | メンバー | 「作業を始める」ダイアログ | [Git ワークツリーで並行して作業する](../user/sessions/worktrees.ja.md) |
 | チャットミラー（実行中のエージェントの監視と操作） | メンバー | メイン領域 | [セッションに返事をする](../user/sessions/reply.ja.md) |
 | 質問、プラン、権限確認への応答 | メンバー | ミラー | [セッションに返事をする](../user/sessions/reply.ja.md)。どのエージェントが尋ねるかは [agents.md](agents.ja.md) |
@@ -57,7 +58,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | サインイン済みの `gh`・`bkt`・`glab`・`tea` をセッションで使う | メンバー | どのセッションでも | [GitHub の CLI を使う](../user/integrations/github-cli.ja.md)、[Bitbucket の CLI を使う](../user/integrations/bitbucket-cli.ja.md)、[GitLab と Gitea の CLI を使う](../user/integrations/gitlab-gitea-cli.ja.md)。サインイン済みの CLI の一覧は [コマンド](cli/README.ja.md#cli-の認証) |
 | サインイン済みの `jira` をセッションで使う | メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md) |
 | サインイン済みの `confluence`（Jira の接続）をセッションで使う | メンバー | どのセッションでも | [Confluence を使う](../user/integrations/confluence.ja.md) |
-| Microsoft Teams のチャネルとチャットを読み、確認のうえで投稿・送信・返信する | メンバー | 設定 → チャット連携、そのあとどのセッションでも | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
+| Microsoft Teams のチャネルとチャットを読み、確認のうえで投稿・送信・返信する | メンバー | 設定 → 接続 → Microsoft Teams、そのあとどのセッションでも | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
 | Teams のチャネルでの自分へのメンションを、セッションにウォッチさせる。返信はカードで確認するか、一度許可すればカードなし（Claude Code のターミナル（CLI）） | メンバー | Teams のツールを使えるセッションに頼む。カードなしの返信にはテナント設定での許可が必要 | [Microsoft Teams を使う](../user/integrations/teams.ja.md#チャネルでのメンションをウォッチさせる) |
 | スケジュールが Teams のチャネルまたはスレッド 1 つに、確認なしで投稿することを許可する（Claude Code のターミナル（CLI）） | メンバー | スケジュール → 詳細・編集 | [Microsoft Teams を使う](../user/integrations/teams.ja.md#スケジュールに自動で投稿させる) |
 | Jira コメントの編集と削除（`jira issue comment edit` / `delete`）| メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md#エージェントに頼む) |
@@ -103,13 +104,14 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | 「応答なし」バッジ（起動中のワークスペースで Agent が応答しない場合の表示） | メンバー | ワークスペースの電源ボタンの横 | [ワークスペースが起動しない・止まった](../user/troubleshooting/workspace.ja.md#電源ボタンの横に応答なしと出る) |
 | 推論エンジンの稼働状況（チャット用と画像生成用のピル） | メンバー | 画面最上部のバー | [lcpp を使う](../user/agents/lcpp.ja.md) |
 | アシスタントチャット | メンバー | アシスタント | [アシスタントに質問する](../user/chat/assistant.ja.md) |
-| チャットブリッジ（Discord / Slack）| メンバー | 設定 → チャット連携 | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
+| アシスタントの毎日のまとめ・日中のメッセージと「やること」（対応待ちの内容を確認し、その場で開始・回答） | メンバー | アシスタント → アシスタント | [対応待ちの内容を確認する](../user/chat/assistant.ja.md#対応待ちの内容を確認する) |
+| チャットブリッジ（Discord / Slack）| メンバー | 設定 → 接続 → Slack・Discord | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
 | 返信候補 | メンバー | ミラーの入力欄 | [セッションに返事をする](../user/sessions/reply.ja.md#返信サジェストを使う) |
 | 削除ロック | メンバー | セッションの ⋯ メニュー | [終わったセッションを片付ける](../user/sessions/cleanup.ja.md#削除ロックをかける) |
 | クリーンアップとごみ箱 | メンバー | クリーンアップ | [終わったセッションを片付ける](../user/sessions/cleanup.ja.md#まとめて片付けるクリーンアップ) |
 | キーボード操作 | メンバー | 設定 → キー操作 | [キーボードとコマンドパレットで操作する](../user/start/shortcuts.ja.md) |
 | 音声読み上げ | メンバー | 設定 → 読み上げ | [読み上げを使う](../user/settings/read-aloud.ja.md) |
-| 各エージェントのスキルの読み取り専用表示（個人用は設定、リポジトリ用はプロジェクトツリー → スキル…） | メンバー | 設定 → スキル、リポジトリのメニュー → スキル… | [手元の Claude Code の設定を持ち込む](../user/agents/bring-claude-setup.ja.md#スキルの確認) |
+| 各エージェントのスキルの読み取り専用表示（個人用は設定、リポジトリ用は左ペイン → スキル…） | メンバー | 設定 → スキル、リポジトリのメニュー → スキル… | [手元の Claude Code の設定を持ち込む](../user/agents/bring-claude-setup.ja.md#スキルの確認) |
 
 ## 個人設定
 
@@ -117,22 +119,22 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 
 | 機能 | 必要なロール | Console 上の場所 |
 |---|---|---|
-| エージェントの接続（ログイン、API キー、接続先） | メンバー | モデルの認証情報 |
-| エージェントの動作設定（起動時のデフォルト値、除外モデル、エージェント別の設定項目） | メンバー | エージェント |
+| エージェントの接続（ログイン、API キー、接続先） | メンバー | エージェント → 各エージェントのページ、または「共有のキーと提供元」のページ |
+| エージェントの動作設定（起動時のデフォルト値、除外モデル、エージェント別の設定項目） | メンバー | エージェント → 各エージェントのページ |
 | エージェントへの指示 | メンバー | エージェントへの指示 |
 | Agent Fleet のメモリ管理（エージェント間で共有） | メンバー | エージェントメモリ（[エージェントのメモリを見る・直す](../user/memory/overview.ja.md)） |
 | エージェント自身のメモリのバージョン管理 | メンバー | メモリのスナップショット（[スナップショットでメモリを戻す](../user/memory/snapshots.ja.md)） |
 | 外部エージェントからの Agent Fleet メモリの利用（デフォルトではオフ）| メンバー | エージェントメモリ → 設定（[外部のエージェントからメモリを使う](../user/memory/external.ja.md)） |
 | Muse Code の contributor モード（デフォルトではオフ）| メンバー | エージェント → Muse Code → 動作（[Muse Code を接続する](../user/agents/muse.ja.md#動作設定)）
-| Git ホスティングの接続 | メンバー | Git ホスティング |
+| Git ホスティングの接続 | メンバー | 接続 |
 | 内部リポジトリ | メンバー | 内部リポジトリ |
-| AWS プロファイルと SSM | メンバー | AWS プロファイル/SSM（[AWS SSO を使う](../user/integrations/aws-sso.ja.md)、[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md)） |
+| AWS プロファイルと SSM | メンバー | AWS プロファイル / SSM ホスト（[AWS SSO を使う](../user/integrations/aws-sso.ja.md)、[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md)） |
 | Google Cloud のプロファイル | メンバー | Google Cloud（[Google Cloud を使う](../user/integrations/gcloud.ja.md)） |
-| 連携サーバーとトークン | メンバー | MCP サーバー（セッションで使う） / 外部からのアクセス → MCP トークン・接続アプリ |
-| MCP カタログでサーバーを探して追加（有効な場合） | メンバー | MCP サーバー（セッションで使う） → MCP カタログから追加（[MCP カタログから追加する](../user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)） |
-| リモート MCP クライアントの OAuth 接続（デプロイメントで有効な場合。サインイン、接続済みアプリと最近の呼び出しの確認） | メンバー | 外部からのアクセス → MCP トークン・接続アプリ（[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md)）
+| 連携サーバーとトークン | メンバー | MCP サーバー / 外部からのアクセス → MCP トークン |
+| MCP カタログでサーバーを探して追加（有効な場合） | メンバー | MCP サーバー → MCP カタログから追加（[MCP カタログから追加する](../user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)） |
+| リモート MCP クライアントの OAuth 接続（デプロイメントで有効な場合。サインイン、接続済みアプリと最近の呼び出しの確認） | メンバー | 外部からのアクセス → 接続済みアプリ（[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md)）
 | `/mcp` 経由の入力を示す「MCP 経由」バッジ | メンバー | ミラーの入力の吹き出し（[外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md#セッションに届く指示の見え方)）
-| OAuth が必要な登録済み MCP サーバーへのサインイン（初回サインイン、再サインイン、追加権限の承認） | メンバー | MCP サーバー（セッションで使う） → 認証 → OAuth（[セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md#oauth-のサーバーにサインインする)）
+| OAuth が必要な登録済み MCP サーバーへのサインイン（初回サインイン、再サインイン、追加権限の承認） | メンバー | MCP サーバー → 認証 → OAuth（[セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md#oauth-のサーバーにサインインする)）
 | 課題管理の接続 | メンバー | 課題管理 |
 | 使用量 | メンバー | エージェント使用量 |
 | 利用枠ボード（利用上限に対する自身の利用状況の共有と、他のメンバーから共有された利用状況の確認） | メンバー | 利用枠ボード |
@@ -188,7 +190,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | AWS KMS による保存時のキーと、ホームごとの専用キー | デプロイメント管理者 | スタックのパラメータ → シェル | [保存時のキーを AWS KMS にする](../operate/keys/kms.ja.md)・[ホームごとにキーを分ける](../operate/keys/home-keys.ja.md) |
 | このデプロイメントの色とラベル（見た目）| デプロイメント管理者（super_admin）| 管理 → 見た目 | [複数のデプロイメントを見分ける](../operate/run/deployment-label.ja.md) |
 | 使わない間のデプロイメントの一時停止 | デプロイメント管理者 | シェル | [アイドル停止と強制停止を使う](../operate/run/idle-stop.ja.md#デプロイメントを一時停止する) |
-| 監視連携 | デプロイメント管理者 | 設定 → 運用・監視 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
+| 監視連携 | デプロイメント管理者 | 設定 → 接続 → 運用と監視 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
 | スロットのプールとインスタンス種別 | デプロイメント管理者 | 管理 | [deploy-targets.md](deploy-targets.ja.md) |
 | 起動テンプレート変更後のスロットの入れ替え | デプロイメント管理者（super_admin）| 管理 → スロット | [スロットを入れ替える・止める](../operate/aws-ecs/slot-maintenance.ja.md#古いスロット) |
 | 動かなくなったスロットの強制停止 | デプロイメント管理者（super_admin）| 管理 → スロット → 停止（強制）| [スロットを入れ替える・止める](../operate/aws-ecs/slot-maintenance.ja.md#応答しないスロットを止める) |

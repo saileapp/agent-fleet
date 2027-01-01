@@ -5,6 +5,7 @@ import { assertBody, getTenantSsh, putTenantSsh, type SshView } from "./tenantAp
 import { useT } from "../../../lib/i18n/index.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export function TenantSSHView({ slug }: { slug: string }) {
   const tr = useT();
@@ -30,6 +31,7 @@ export function TenantSSHView({ slug }: { slug: string }) {
     });
     return () => { current = false; };
   }, [slug, tr]);
+  useReportDirty(!!view && enabled !== view.enabled);
   const save = async () => {
     if (!enabled) {
       const ok = await confirm({
@@ -62,7 +64,7 @@ export function TenantSSHView({ slug }: { slug: string }) {
   if (!view || !view.served) return null;
   return (
     <section className="admin-panel" style={{ marginTop: 12 }}>
-      <div className="admin-fgroup">
+      <div className="admin-fgroup" data-settings-item="tenant.network.ssh">
         <h4>{tr("tenant.ssh_title")}</h4>
         <label className="admin-check">
           <input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => setEnabled(e.target.checked)} />

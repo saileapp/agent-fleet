@@ -17,18 +17,20 @@
 //      retroactively changed. lcpp is the exception: it has no file (delivery "prompt", no
 //      path), and its harness re-reads the text every turn, which its row's wording says.
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { errText, isTransientErr } from "../../../core/api/client.ts";
 import { assertBody } from "../workspace/workspaceApi.ts";
-import { getUserNotePreview, getUserNotes, putUserNotes } from "./personalApi.ts";
+import { editUserNotes, getUserNotePreview, getUserNotes, type UserNotesEdit } from "./personalApi.ts";
 import { useRetryLoad } from "../../../lib/retryLoad.ts";
 import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
+import { holdScope, useScopeSwitches } from "../../../core/store/tenant.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { Button } from "../../../ui/Button.tsx";
 import { EmptyState } from "../../../ui/EmptyState.tsx";
 import { agentOf } from "../../../agents/registry.ts";
 import { OnOff, Row } from "../parts/controls.tsx";
 import { useT, tMaybe } from "../../../lib/i18n/index.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 interface Target {
   kind: string;
@@ -48,11 +50,19 @@ export interface Payload {
   path: string;
   targets: Target[];
   fleet_bytes: number;
+  /** A save the Agent could not finish and did not apply; its content is kept there. */
+  kept_save?: string;
 }
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).byteLength;
 
 export function InstructionsTab() {
+  // Another tenant's or member's instructions start over: the draft was typed over these ones.
+  const switches = useScopeSwitches((s) => s.n);
+  return <Instructions key={switches} />;
+}
+
+function Instructions() {
   const tr = useT();
   const toast = useToast();
   const wsState = useWorkspaceStore((s) => s.state);
@@ -61,8 +71,13 @@ export function InstructionsTab() {
 
   const [data, setData] = useState<Payload | null>(null);
   const [err, setErr] = useState("");
-  const [draft, setDraft] = useState<string | null>(null);
+  // `base` is the saved text the draft was typed over: the value the member saw, which the save names.
+  const [draft, setDraft] = useState<{ text: string; base: string } | null>(null);
+  // The saved text a save was refused over, shown beside the draft.
+  const [changedTo, setChangedTo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // One save at a time: an earlier one's answer arriving last would show its older state.
+  const saving = useRef(false);
   // The actually-read file currently being peeked at. null = closed.
   const [peek, setPeek] = useState<{
     kind: string;
@@ -88,31 +103,65 @@ export function InstructionsTab() {
   );
   useRetryLoad(load, [running]);
 
-  const text = draft ?? data?.text ?? "";
+  const text = draft?.text ?? data?.text ?? "";
   const bytes = utf8Bytes(text);
   const max = data?.max_bytes ?? 8192;
   const over = bytes > max;
-  const dirty = draft !== null && draft !== (data?.text ?? "");
+  const dirty = draft !== null && draft.text !== (data?.text ?? "");
+  useReportDirty(dirty);
 
-  const put = async (body: Record<string, unknown>, okMsg?: string) => {
+  const discard = () => {
+    setDraft(null);
+    setChangedTo(null);
+  };
+  // Typed back to what the draft started from is no draft: the tab shows the saved text again.
+  const type = (v: string) => {
+    const base = draft?.base ?? data?.text ?? "";
+    if (v === base) discard();
+    else setDraft({ text: v, base });
+  };
+
+  // Returns the saved state, or the current one with `conflict` set; null when neither is known.
+  const put = async (edit: UserNotesEdit, okMsg?: string): Promise<{ now: Payload; conflict: boolean } | null> => {
+    if (saving.current) return null;
+    saving.current = true;
     setBusy(true);
+    const held = holdScope();
     try {
-      const res = await putUserNotes(body);
+      const res = await editUserNotes(edit, held);
       if (res?.error) {
         toast(errText(res.error));
-        return false;
+        if ((res.error as { code?: string }).code !== "instructions_conflict" || !held()) return null;
+        const now = await getUserNotes();
+        if (!now || now.error || !held()) return null;
+        setData(now);
+        return { now, conflict: true };
       }
+      assertBody(res);
+      if (!held()) return null;
       setData(res);
       if (okMsg) toast(okMsg, { kind: "success" });
-      return true;
+      return { now: res, conflict: false };
+    } catch {
+      toast(tr("instr.save_unknown"), { kind: "warn" });
+      return null;
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
 
   const save = async () => {
-    if (over) return;
-    if (await put({ text }, tr("instr.saved"))) setDraft(null);
+    if (over || !draft) return;
+    const sent = draft;
+    const r = await put({ text: { was: sent.base, now: sent.text } }, tr("instr.saved"));
+    if (!r) return;
+    // Either way the next save goes over the text just read; what was typed meanwhile stays.
+    const done = !r.conflict;
+    setDraft((cur) =>
+      !cur || (done && cur.text === sent.text) || cur.text === r.now.text ? null : { text: cur.text, base: r.now.text },
+    );
+    setChangedTo(done ? null : r.now.text);
   };
 
   const openPeek = async (kind: string) => {
@@ -151,11 +200,12 @@ export function InstructionsTab() {
     <div className="instr-tab">
       <p className="ds-hint">{tr("instr.intro")}</p>
       {err && <div className="form-err">{err}</div>}
+      {data?.kept_save && <div className="form-err">{tr("instr.kept_save", { path: data.kept_save })}</div>}
 
-      <Row label={tr("instr.enabled")}>
+      <Row data-settings-item="instructions.enabled" label={tr("instr.enabled")}>
         <OnOff
           value={data?.enabled ?? true}
-          onChange={(v) => void put({ enabled: v })}
+          onChange={(v) => data && void put({ enabled: { was: data.enabled, now: v } })}
         />
       </Row>
 
@@ -163,13 +213,15 @@ export function InstructionsTab() {
         {tr("instr.body_label")}
       </label>
       <textarea {...NO_AUTOFILL}
+        data-settings-item="instructions.text"
         id="instr-body"
         className="instr-editor"
         spellCheck={false}
         rows={12}
         value={text}
+        readOnly={busy}
         placeholder={tr("instr.placeholder")}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => type(e.target.value)}
       />
       <div className="instr-meta">
         <span className={over ? "instr-over" : ""}>
@@ -178,39 +230,49 @@ export function InstructionsTab() {
         {/* The limit exists for cost, not truncation: say that it is a fixed cost added to
             every session. */}
         <span>{tr("instr.cost_hint")}</span>
-        <span className="instr-actions">
+        <span className="instr-actions" data-settings-item="instructions.text">
           <Button disabled={!dirty || over || busy} onClick={() => void save()}>
             {tr("common.save")}
           </Button>
           <Button
             variant="ghost"
-            disabled={!dirty}
-            onClick={() => setDraft(null)}
+            disabled={!dirty || busy}
+            onClick={discard}
           >
             {tr("common.cancel")}
           </Button>
         </span>
       </div>
       {over && <div className="form-err">{tr("instr.too_large")}</div>}
+      {dirty && changedTo !== null && (
+        <div className="instr-peek instr-conflict" role="alert">
+          <div className="instr-peek-head">
+            <span>{tr("instr.conflict_text")}</span>
+          </div>
+          <pre className="instr-peek-body">{changedTo || tr("instr.conflict_empty")}</pre>
+        </div>
+      )}
 
       <h4 className="ds-title">{tr("instr.targets_head")}</h4>
       <p className="ds-hint">{tr("instr.new_sessions_only")}</p>
-      <table className="instr-targets">
-        <tbody>
+      {/* Explicit roles: the narrow layout restyles the rows with display: block / flex, which
+          drops the native table semantics in some browsers. */}
+      <table className="instr-targets" role="table" data-settings-item="instructions.targets">
+        <tbody role="rowgroup">
           {(data?.targets ?? []).map((t) => (
-            <tr key={t.kind} className={t.supported ? "" : "instr-unsupported"}>
-              <td className="instr-kind">
+            <tr role="row" key={t.kind} className={t.supported ? "" : "instr-unsupported"}>
+              <td role="cell" className="instr-kind">
                 <span
                   className={`codicon codicon-${agentOf(t.kind).icon}`}
                   aria-hidden="true"
                 />
                 {agentOf(t.kind).label}
               </td>
-              <td>
+              <td role="cell">
                 {t.supported ? (
                   <OnOff
                     value={t.on}
-                    onChange={(v) => void put({ targets: { [t.kind]: v } })}
+                    onChange={(v) => void put({ targets: { [t.kind]: { was: t.on, now: v } } })}
                   />
                 ) : (
                   <span className="instr-badge">
@@ -218,7 +280,7 @@ export function InstructionsTab() {
                   </span>
                 )}
               </td>
-              <td className="instr-where">
+              <td role="cell" className="instr-where">
                 {t.supported && (
                   <>
                     <span className="instr-delivery">
@@ -228,7 +290,7 @@ export function InstructionsTab() {
                   </>
                 )}
               </td>
-              <td className="instr-state">
+              <td role="cell" className="instr-state">
                 {t.supported &&
                   (t.error ? (
                     <span className="instr-fail">
@@ -242,7 +304,7 @@ export function InstructionsTab() {
                     </span>
                   ))}
               </td>
-              <td>
+              <td role="cell">
                 {t.supported && (
                   <Button variant="ghost" onClick={() => void openPeek(t.kind)}>
                     {t.path ? tr("instr.peek") : tr("instr.peek_prompt")}
@@ -254,11 +316,13 @@ export function InstructionsTab() {
         </tbody>
       </table>
 
-      <h4 className="ds-title">{tr("instr.fleet_head")}</h4>
-      <p className="ds-hint">{tr("instr.fleet_hint")}</p>
-      <Button variant="ghost" onClick={() => void openPeek("fleet")}>
-        {tr("instr.fleet_view")}
-      </Button>
+      <div data-settings-item="instructions.fleet">
+        <h4 className="ds-title">{tr("instr.fleet_head")}</h4>
+        <p className="ds-hint">{tr("instr.fleet_hint")}</p>
+        <Button variant="ghost" onClick={() => void openPeek("fleet")}>
+          {tr("instr.fleet_view")}
+        </Button>
+      </div>
 
       {peek && (
         <div className="instr-peek">

@@ -174,6 +174,7 @@ type Taken struct {
 	phase     entryPhase
 	held      bool
 	cancelled bool
+	parked    bool // a pause came before CommitDurableStart, which let it wait
 }
 
 // ID is the entry's id (its ClientMessageID).
@@ -258,6 +259,7 @@ func (q *TurnQueue) Accept(in TurnInput) (id string, dup bool) {
 		}
 	}
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	q.holdInput(&q.queue[len(q.queue)-1])
 	q.noteAccepted(in)
 	return in.ClientMessageID, false
@@ -274,6 +276,7 @@ func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 		return id, true
 	}
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	if q.at == LedgerAtTake {
 		if q.recorded == nil {
 			q.recorded = map[string]bool{}
@@ -291,7 +294,7 @@ func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 // order to the queue rather than to how long a guard lasts.
 func (q *TurnQueue) adoptHeld() {
 	for _, hp := range loadHeld(q.name) {
-		if hp.Unconfirmed == nil && !hp.steering {
+		if hp.Unconfirmed == nil && !hp.steering && !heldBack(q.name, hp) {
 			q.acceptRestored(restoredInput(hp))
 		}
 	}
@@ -341,6 +344,16 @@ func (out *InterruptOutcome) noteCancellation(c inputCancellation) {
 
 // cancelInput separates a durable cancellation from a failure to clean it up.
 func (q *TurnQueue) cancelInput(in TurnInput, reason string) inputCancellation {
+	forgetRun(q.name, in.RunAt)
+	c := q.cancelStored(in, reason)
+	if c.removed || c.marked {
+		Withdrawn.Add(q.name, in.ClientMessageID)
+		NoteInputNotTaken(q.name, in, reason != DropDeliveryUnconfirmed)
+	}
+	return c
+}
+
+func (q *TurnQueue) cancelStored(in TurnInput, reason string) inputCancellation {
 	if q.persistAll {
 		if !in.onDisk {
 			if q.ledger == nil || q.ledger.Record(q.name, in.ClientMessageID) != nil {
@@ -377,6 +390,7 @@ func (q *TurnQueue) cancelInput(in TurnInput, reason string) inputCancellation {
 func (q *TurnQueue) AcceptRecorded(in TurnInput) string {
 	in.ClientMessageID = NormalizeMsgID(in.ClientMessageID)
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	q.holdInput(&q.queue[len(q.queue)-1])
 	return in.ClientMessageID
 }
@@ -396,6 +410,7 @@ func (q *TurnQueue) AcceptOutside(in TurnInput) (id string, dup bool) {
 	if q.ledger != nil && q.ledger.SeenOrRecord(q.name, in.ClientMessageID) {
 		return in.ClientMessageID, true
 	}
+	NotePrompt(q.name, in.RunAt)
 	q.noteAccepted(in)
 	return in.ClientMessageID, false
 }
@@ -434,6 +449,46 @@ func (q *TurnQueue) StopPending() bool { return q.stopPending }
 // Episode reports whether a stop episode is open (the next stop is a second stop).
 func (q *TurnQueue) Episode() bool { return q.episode }
 
+// heldBack says that in must not become a turn now (HeldBack). What nobody could resend waits from
+// when it was queued; the rest is not kept, so for it only a pause in force counts.
+func (q *TurnQueue) heldBack(in TurnInput) bool {
+	if in.Origin.IsMember() {
+		return false
+	}
+	at := in.queuedAt
+	if !isHeld(in) || at.IsZero() {
+		at = q.now()
+	}
+	if HeldBack(q.name, at) {
+		return true
+	}
+	// Asked last: a pause that comes and is taken up in between is then still seen.
+	over, err := q.runOver(in)
+	return over || err != nil
+}
+
+// HeldBackNow is heldBack for a driver that has waited with an input it reserved. Under the lock.
+func (q *TurnQueue) HeldBackNow(in TurnInput) bool { return q.heldBack(in) }
+
+func (q *TurnQueue) runOver(in TurnInput) (bool, error) {
+	began := runBegan(in.RunAt, in.queuedAt)
+	if !isRun(in.Origin.Kind) || began.IsZero() {
+		return false, nil
+	}
+	return RunOver(q.name, began)
+}
+
+// letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld, unless it is the
+// prompt of a run that is over.
+func (q *TurnQueue) letWait(in TurnInput) {
+	if over, _ := q.runOver(in); over && q.releaseInput(in) {
+		in.onDisk = false
+		dropQueued(q.name, in, DropPaused)
+	}
+	delete(q.recorded, in.ClientMessageID)
+	q.noteDropped(in)
+}
+
 // Take moves the first entry out of the queue as cancellable. nil when the queue is empty or
 // an entry is already taken (one at a time). On LedgerAtTake, a resend is recorded and dropped
 // here, as the drivers did before.
@@ -449,6 +504,10 @@ func (q *TurnQueue) Take() *Taken {
 		q.queue = q.queue[1:]
 		if q.persistAll && heldCancelPending(q.name, in.ClientMessageID) {
 			delete(q.recorded, in.ClientMessageID)
+			continue
+		}
+		if q.heldBack(in) {
+			q.letWait(in)
 			continue
 		}
 		if q.recorded[in.ClientMessageID] {
@@ -492,13 +551,17 @@ func (q *TurnQueue) Hold(t *Taken, held bool) (redirect bool) {
 }
 
 // Commit is the pump's last act under the lock before it hands t to the runtime. false: a stop
-// or a removal cancelled t (or t is stale), or a drop claimed its held file (an archive racing a
+// or a removal cancelled t (or t is stale), a pause came while t waited, or a drop claimed its held file (an archive racing a
 // Resume) and reported it as not run; the pump must not send it.
 func (q *TurnQueue) Commit(t *Taken) bool {
-	if t != q.head {
+	if t == nil || t != q.head {
 		return false
 	}
-	if !q.releaseInput(t.In) {
+	held := q.heldBack(t.In)
+	if held {
+		q.letWait(t.In)
+	}
+	if held || !q.releaseInput(t.In) {
 		q.head, q.stopPending, q.pendingFirst = nil, false, false
 		q.maybeEndEpisode()
 		return false
@@ -506,6 +569,61 @@ func (q *TurnQueue) Commit(t *Taken) bool {
 	t.phase = phaseCommitted
 	t.In.onDisk = false
 	return true
+}
+
+// CommitKeeping is Commit for a driver that still waits before it writes the input: the held file
+// stays until Claim, so a restart or a pause in that wait finds the input. The opening task of a
+// spawned session gets a file here for the same reason.
+func (q *TurnQueue) CommitKeeping(t *Taken) bool {
+	if t == nil || t != q.head {
+		return false
+	}
+	// Before the pause is asked about: one stored since Take must find the file.
+	if t.In.Origin.Kind == OriginSpawn && !t.In.onDisk {
+		t.In.kept = true
+		if t.In.queuedAt.IsZero() {
+			t.In.queuedAt = q.now()
+		}
+		t.In.onDisk = putHeld(q.name, t.In)
+	}
+	held := q.heldBack(t.In)
+	if held {
+		q.letWait(t.In)
+	}
+	if held || t.In.onDisk && !heldExists(q.name, t.ID()) {
+		q.head, q.stopPending, q.pendingFirst = nil, false, false
+		q.maybeEndEpisode()
+		return false
+	}
+	t.phase = phaseCommitted
+	return true
+}
+
+// Claim takes the file of a t from CommitKeeping, as the last act before its input is written.
+// judge, nil for yes, is asked once nothing is left to wait for; when it says no the file stays.
+// gone: a drop reported the input as not run, and it must not be written. It is safe without the
+// driver's lock.
+func (q *TurnQueue) Claim(t *Taken, judge func() bool) (write, gone bool) {
+	if !t.In.onDisk {
+		return judge == nil || judge(), false
+	}
+	return claimHeldIf(q.name, t.ID(), judge)
+}
+
+// Unsend takes back a t from CommitKeeping that was never written because it is held back by now.
+// It waits as one Commit refused; stopped, a stop of the member's, cancels it instead.
+func (q *TurnQueue) Unsend(t *Taken, stopped bool) {
+	if t != q.head || t.phase != phaseCommitted {
+		return
+	}
+	q.head, q.stopPending, q.pendingFirst = nil, false, false
+	if stopped {
+		var out InterruptOutcome
+		q.cancelForStop(&out, t.In, DiscardFirstStop)
+	} else {
+		q.letWait(t.In)
+	}
+	q.maybeEndEpisode()
 }
 
 // SaveUnconfirmedStart keeps a committed input in the spool until its driver can check history.
@@ -519,6 +637,13 @@ func (q *TurnQueue) SaveUnconfirmedStart(t *Taken, start *UnconfirmedStart) {
 // rename. A crash must leave either the queued input or its receipt candidate.
 func (q *TurnQueue) CommitDurableStart(t *Taken, start *UnconfirmedStart) bool {
 	if t == nil || t != q.head || t.phase != phaseTaken || !q.persistAll || !t.In.onDisk {
+		return false
+	}
+	if q.heldBack(t.In) {
+		q.letWait(t.In)
+		t.parked = true
+		q.head, q.stopPending, q.pendingFirst = nil, false, false
+		q.maybeEndEpisode()
 		return false
 	}
 	if !replaceHeldStart(q.name, t.In, start) {
@@ -535,13 +660,14 @@ func (q *TurnQueue) RefuseDurableStart(t *Taken, start *UnconfirmedStart) {
 }
 
 // RequeueDurableStart restores the ordinary spool state when no bytes could
-// have been written. Once the write begins, only receipt or refusal can do so.
+// have been written. Once the write begins, only receipt or refusal can do so. cancelled also covers
+// an input that a pause holds: it is out of the queue, and what is behind it goes on.
 func (q *TurnQueue) RequeueDurableStart(t *Taken) (requeued, cancelled bool, err error) {
 	if t == nil {
 		return false, false, nil
 	}
 	if t != q.head {
-		return false, t.cancelled, nil
+		return false, t.cancelled || t.parked, nil
 	}
 	if q.stopPending {
 		// No bytes were written. A pending stop must cancel the saved
@@ -640,6 +766,19 @@ func (q *TurnQueue) Settle(t *Taken) {
 	q.maybeEndEpisode()
 }
 
+// Drop settles t as lost: the runtime never had it, and nothing sends it again. A t that a stop,
+// a removal or a teardown took already is left as they recorded it.
+func (q *TurnQueue) Drop(t *Taken) {
+	if t != q.head {
+		return
+	}
+	q.noteDropped(t.In)
+	q.Settle(t)
+}
+
+// HeadHeld reports whether the head waits behind another turn (Hold).
+func (q *TurnQueue) HeadHeld() bool { return q.head != nil && q.head.held }
+
 // Requeue puts t back at the head of the queue as cancellable: the runtime went away before it
 // received t (muse's msp.ErrClosed). A t with a stop pending is not put back — the stop was
 // aimed at it — and Requeue reports false; the caller settles it as cancelled.
@@ -649,6 +788,7 @@ func (q *TurnQueue) Requeue(t *Taken) bool {
 	}
 	q.head = nil
 	if q.stopPending {
+		q.noteDropped(t.In)
 		q.stopPending, q.pendingFirst = false, false
 		q.maybeEndEpisode()
 		return false
@@ -856,11 +996,28 @@ func (q *TurnQueue) dropQueued(id string) {
 // Held inputs (peer, operator, scheduled) keep their files: DeliverHeld hands them to the
 // session's next start (#1255, #1257).
 func (q *TurnQueue) DropAll() {
+	for _, in := range q.queue {
+		// A steer under way may already have reached the runtime.
+		if in.ClientMessageID != q.steering {
+			q.noteDropped(in)
+		}
+	}
 	q.queue = nil
 	if h := q.head; h != nil && h.phase == phaseTaken {
+		q.noteDropped(h.In)
 		q.head = nil
 	}
 	q.episode = false
+}
+
+// noteDropped records in as lost without running. An input with a file waits for the next start;
+// the file is looked for as well, since a write reported as failed can have left one.
+func (q *TurnQueue) noteDropped(in TurnInput) {
+	forgetRun(q.name, in.RunAt)
+	if !in.onDisk && !heldExists(q.name, in.ClientMessageID) {
+		Withdrawn.Add(q.name, in.ClientMessageID)
+		NoteInputNotTaken(q.name, in, true)
+	}
 }
 
 // DismissDiscard drops a kept discard once the member restored or dismissed it. false when it

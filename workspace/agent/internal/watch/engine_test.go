@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 type fakeSource struct {
@@ -90,6 +92,7 @@ type fakeSink struct {
 	gone      map[string]bool
 	told      []string
 	notices   []string
+	cards     []transcript.NoticeEvent
 	asked     map[string]int
 	forgot    []string
 	injectErr error
@@ -129,6 +132,7 @@ func (f *fakeSink) Inject(sub Subscription, evs []Event) error {
 	for _, ev := range evs {
 		f.told = append(f.told, sub.Owner+":"+ev.Type+":"+ev.Version)
 		f.notices = append(f.notices, Notice(sub, ev))
+		f.cards = append(f.cards, Card(sub, ev))
 	}
 	return nil
 }
@@ -453,7 +457,9 @@ func TestEngineDoesNotHoldItsLockWhileTheSinkWorks(t *testing.T) {
 }
 
 func TestOnlyTheNewestUndeliveredStatePerTypeIsKept(t *testing.T) {
-	src := &fakeSource{events: []Event{ev("pr.checks.completed", "v1")}, hint: Hint{After: time.Minute}}
+	older := ev("pr.checks.completed", "v1")
+	older.At = time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC) // long before it is seen
+	src := &fakeSource{events: []Event{older}, hint: Hint{After: time.Minute}}
 	sink := &fakeSink{answer: Wait}
 	e, _, c := newTestEngine(src, sink)
 	ctx := context.Background()
@@ -461,14 +467,23 @@ func TestOnlyTheNewestUndeliveredStatePerTypeIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Tick(ctx)
-	src.events = []Event{ev("pr.checks.completed", "v2")}
+	first := c.now()
+	newer := ev("pr.checks.completed", "v2")
+	newer.At = older.At.Add(2 * time.Minute)
+	src.events = []Event{newer}
 	c.add(2 * time.Minute)
 	e.Tick(ctx)
+	if at, ok := e.WaitsSince("a"); !ok || !at.Equal(first) {
+		t.Errorf("waits since %v %v, want %v: the newer state replaced one that waited", at, ok, first)
+	}
 	sink.answer = Ready
 	e.Tick(ctx)
 	e.Tick(ctx)
 	if strings.Join(sink.told, ",") != "a:pr.checks.completed:v2" {
 		t.Fatalf("told = %v, want only the newest state", sink.told)
+	}
+	if _, ok := e.WaitsSince("a"); ok {
+		t.Error("something waits after the delivery")
 	}
 	if p := e.state.Subs[0].Pending; len(p) != 0 {
 		t.Fatalf("pending left: %v", p)
@@ -652,6 +667,7 @@ func TestAGoneSubjectEndsItsWatchWithAReasonAfterConfirmation(t *testing.T) {
 	if !strings.Contains(sink.notices[0], "This watch has ended: the run was deleted") || !strings.Contains(sink.notices[0], "This watch has ended; call watch again") {
 		t.Fatalf("notice = %s", sink.notices[0])
 	}
+	wantCardJSON(t, sink.cards, `{"source":"fake","type":"watch.ended"}`)
 	if len(e.List("a")) != 0 {
 		t.Fatal("the watch is still listed after its ending was told, even though it was a deadline watch")
 	}

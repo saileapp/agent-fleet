@@ -54,6 +54,10 @@ export const getTenantWatchSources = (slug: string): Promise<Reply<EnabledReply>
   rawApi(`api/admin/tenants/${T(slug)}/watch-sources`);
 export const putTenantWatchSources = (slug: string, enabled: boolean): Promise<Reply<EnabledReply> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/watch-sources`, "PUT", { enabled });
+export const getTenantAssistantSources = (slug: string): Promise<Reply<EnabledReply> | null> =>
+  rawApi(`api/admin/tenants/${T(slug)}/assistant-sources`);
+export const putTenantAssistantSources = (slug: string, enabled: boolean): Promise<Reply<EnabledReply> | null> =>
+  rawApiJSON(`api/admin/tenants/${T(slug)}/assistant-sources`, "PUT", { enabled });
 export const getTenantMemoQueues = (slug: string): Promise<Reply<EnabledReply> | null> =>
   rawApi(`api/admin/tenants/${T(slug)}/memo-queues`);
 export const putTenantMemoQueues = (slug: string, enabled: boolean): Promise<Reply<EnabledReply> | null> =>
@@ -93,7 +97,7 @@ export const putTenantNetwork = (slug: string, allowedCidrs: string): Promise<Re
 
 export const getTenantMachine = (slug: string): Promise<Reply<MachineView> | null> =>
   rawApi(`api/admin/tenants/${T(slug)}/slot-class`);
-export const putTenantMachine = (slug: string, slotClass: string): Promise<Reply<Ack> | null> =>
+export const putTenantMachine = (slug: string, slotClass: string): Promise<Reply<{ slot_class?: string }> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/slot-class`, "PUT", { slot_class: slotClass });
 
 export const getTenantBoost = (slug: string): Promise<Reply<BoostPolicy> | null> =>
@@ -132,7 +136,7 @@ export const getAllIdps = (): Promise<Reply<IdpListReply> | null> => rawApi("api
 export const getDeploymentProviders = (): Promise<Reply<{ providers?: DeployProvider[] }> | null> =>
   rawApi("api/admin/providers");
 /** Creates the method when `id` is empty, updates it otherwise. */
-export const saveTenantIdp = (slug: string, id: string | undefined, body: object): Promise<Reply<Ack> | null> =>
+export const saveTenantIdp = (slug: string, id: string | undefined, body: object): Promise<Reply<TenantIdP> | null> =>
   id
     ? rawApiJSON(`api/admin/tenants/${T(slug)}/idp/${encodeURIComponent(id)}`, "PUT", body)
     : rawApiJSON(`api/admin/tenants/${T(slug)}/idp`, "POST", body);
@@ -206,6 +210,8 @@ export type UserLimitsReply = {
   slot_class_effective?: string;
   memo_run_limit?: number;
   memo_run_limit_effective?: number;
+  /** The memory in bytes the next start gets, after the tenant cap and the deployment ceiling. */
+  mem_effective?: number;
   home_resize?: HomeResize | null;
 };
 export const putUserLimits = (body: object): Promise<Reply<UserLimitsReply> | null> =>

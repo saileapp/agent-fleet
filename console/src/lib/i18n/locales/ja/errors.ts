@@ -96,6 +96,7 @@ export const errors = {
   "err.queued_steer_unavailable": "実行中のターンにこのレポートを届けられませんでした。",
   "err.already_started": "すでに始まっているため、取り戻せません。",
   "err.not_queued": "もうキューにありません。",
+  "err.input_withdrawn": "このメッセージは取り消されたか破棄されていたため、再送していません。",
   "err.not_managed": "この操作はマネージドのセッションでだけ使えます。",
   "err.missing_id": "ID が指定されていません。",
   "err.question_pending":
@@ -104,12 +105,13 @@ export const errors = {
     "エージェントがプランの承認待ちです。プランカード（ないときは端末）から承認・却下してから送信してください（テキストは承認ダイアログに取り込まれ、そのまま承認になります）。",
   "err.permission_pending": "メッセージを送る前に、ターミナルで許可リクエストの内容を確認して回答してください。",
   "err.connector_sign_in_pending": "メッセージを送る前に、ターミナルで claude.ai コネクターのサインインを選択してください。",
+  "err.agy_setup_pending": "メッセージを送る前に、ターミナルで Antigravity CLI の初回設定（配色と利用規約）に回答してください。",
   "err.interaction_pending":
     "エージェントが対話中のプロンプトを表示しています。カード（ないときは端末）から回答してから送信してください。",
   "err.auth_expired":
-    "このワークスペースの Claude のログインが期限切れです。再認証（アカウントメニュー > 設定 > 接続 > モデルの認証情報）してから送信してください（この状態で送るとターミナルは文字を受け取りますが、ターンは一つも始まりません）。",
+    "このワークスペースの Claude のログインが期限切れです。再認証（アカウントメニュー > 設定 > エージェント > Claude Code）してから送信してください（この状態で送るとターミナルは文字を受け取りますが、ターンは一つも始まりません）。",
   "err.auth_expired_kind":
-    "このワークスペースの {agent} のログインが期限切れです。再認証（アカウントメニュー > 設定 > 接続 > モデルの認証情報）してから送信してください。",
+    "このワークスペースの {agent} のログインが期限切れです。再認証（アカウントメニュー > 設定 > エージェント > {agent}）してから送信してください。",
   "err.codex_releasing":
     "codex がまだこの会話を手放していません（停止から通常 1 分ほど）。少し待ってからもう一度お試しください。",
   "err.driver_switching": "実行方式を切り替えています。切り替えが終わってからもう一度お試しください。",
@@ -136,6 +138,10 @@ export const errors = {
   "err.plan_changed": "いま承認待ちの計画は、このカードの計画ではないため、何も送信していません。承認待ちの計画を確認してください。",
   "err.composer_not_ready": "Claude の入力欄が使える状態になっていません。端末を確認してから送り直してください。",
   "err.composer_not_empty": "端末の入力欄に下書きが残っています。端末で消すか送信してから送り直してください。",
+  "err.rate_limit_modal":
+    "端末で利用上限メニューが開いているため、何も送信していません。端末で選択してから送り直してください。",
+  "err.agents_view":
+    "端末がバックグラウンドエージェントかエージェント一覧を表示しているため、何も送信していません。端末でメインの会話に戻してから送り直してください。",
   "err.send_cancelled": "メッセージの送信前にリクエストが終了しました。",
   "err.session_starting": "CLI がまだ起動中か、モデルのプロバイダーが未設定のため、送信していません。少し待ってから送り直してください。",
   "err.copilot_sign_in": "Copilot がサインインできていないか、モデル一覧を取得できないため、送信していません。GitHub 接続と Copilot のプランを確認し、端末の入力欄に文面が残っていればコピーして控えてから、セッションを停止して再開してください。",
@@ -161,7 +167,7 @@ export const errors = {
   // runtime_err.go と対）。何のログインが要るかは kind ごとに違うので、詳細は
   // errDetail() がサーバの message を併記して伝える。
   "err.agent_not_connected":
-    "このエージェントにログインしていないため起動できませんでした。設定 > モデルの認証情報 から接続してください。",
+    "このエージェントにログインしていないため起動できませんでした。設定 > エージェント のそのエージェントのページから接続してください。",
   // An unsupported opencode (1.x) was found. Waiting never fixes it (paired with runtime_err.go
   // on the Agent). errDetail() does not append the server's bilingual message for this code.
   "err.agent_unsupported_version":
@@ -202,6 +208,10 @@ export const errors = {
   "err.unsupported_media_type": "JSON形式のリクエストだけを受け付けます",
   "err.denied": "このファイルは操作できません",
   "err.not_file": "対象の通常ファイルが見つかりません",
+  "err.prefs_conflict": "この設定は、先に別の場所で変更されました。",
+  "err.instructions_conflict": "この指示は先に別の場所で変更されたので、今の変更は保存していません。",
+  "err.instructions_unreadable": "保存した指示を読み取れないため、何も保存していません。~/.config/agent-fleet の user-notes.json と user-notes.pending.json を確認してください。",
+  "err.scope_changed": "テナントかアカウントが切り替わったため、保存していません。",
   "err.revision_conflict": "ファイルが読み込み後に変更されています",
   "err.too_large": "ファイルまたはリクエストが大きすぎます",
   "err.binary_not_supported": "バイナリまたは未対応の文字コードのファイルは編集できません",
@@ -324,7 +334,7 @@ export const errors = {
   "err.mcp_kind_unknown": "未知のエージェント種別です",
   "err.mcp_timeout_range": "タイムアウトは 1000〜120000 ミリ秒で指定してください",
   "err.mcp_headers_unreadable": "保存済みのヘッダを復号できません。すべてのヘッダ値を再入力してください",
-  // egress 許可リストの申請（docs/log/48 §9 / control-plane/egress_member.go）
+  // egress 許可リストの申請（docs/log/48 §9 / control-plane/internal/egresssrv/member.go）
   "err.egress_entry_invalid":
     "許可リストにはホスト名か .suffix.example.com の形式を指定してください（スキーム・ポート・パスは使えません）",
   "err.egress_entry_too_broad": "TLD 全体（.com など）は申請できません。ドメイン単位で指定してください",
@@ -332,6 +342,19 @@ export const errors = {
   "err.egress_policy_unavailable": "egress の許可リストを読み込めませんでした。しばらくしてからもう一度お試しください",
   "err.mcp_tenant_bridge_off": "テナント配布はこの環境では利用できません（CP の公開 URL/トークンが設定されていません）",
   "err.mcp_tenant_fetch_failed": "テナント配布を取得できませんでした",
+  "err.assistant_answer_stale": "表示したあとに質問が変わったか、もう待っていないため、回答は送りませんでした。いまの内容を確かめてください。",
+  "err.assistant_answer_refused": "セッションが回答を受け付けなかったため、回答できませんでした。セッションを開いて確かめてください。",
+  "err.assistant_answer_given": "この質問は、ここで先に回答が押されています。いまの状態を確かめてください。",
+  "err.assistant_answer_stopped": "ワークスペースが起動していないため、回答は送りませんでした。起動してからもう一度お試しください。",
+  "err.assistant_start_stale": "表示したあとに状況が変わったため、開始しませんでした。いまの内容を確かめてください。",
+  "err.assistant_draft_lapsed": "下書きのもとになった内容が変わったため、開始しませんでした。アシスタントから開き直してください。",
+  "err.assistant_wake_unavailable": "このデプロイでは時刻でのワークスペース起動が無効です。",
+  "err.assistant_wake_unsupported": "ワークスペースを更新（停止して起動）してから許可してください。",
+  "err.assistant_wake_not_told": "先にアシスタントを一度開いてください。最初の案内が表示されるまで、自動では何も書きません。",
+  "err.assistant_wake_workspace": "初めて許可するときは、ワークスペースを起動してください。",
+  "err.assistant_wake_not_held": "ワークスペースが動いている間に変更してください。",
+  "err.assistant_start_in_progress": "すでに開始の処理中です。",
+  "err.assistant_start_unknown": "開始できたかどうか分かりません。セッションの一覧を確かめてください。",
   "err.assistant_not_found": "アシスタントが見つかりません",
   "err.assistant_builtin_readonly_edit": "ビルトインは編集できません",
   "err.assistant_builtin_readonly_delete": "ビルトインは削除できません",
@@ -398,7 +421,7 @@ export const errors = {
   "err.memory_too_large": "ファイルが大きすぎます",
   "err.memory_not_found": "そのメモリはありません",
   "err.memory_conflict": "メモリが先に更新されています。読み直してからやり直してください",
-  "err.memory_no_project": "このセッションには作業ディレクトリがないため、プロジェクトのメモリを使えません",
+  "err.memory_no_project": "このセッションには作業ディレクトリがないため、リポジトリのメモリを使えません",
   "err.memory_disabled": "Agent Fleet のメモリは設定でオフになっています（設定 → エージェントメモリ → 設定）",
   "err.tenant_idp_link_claim_required":
     "このデプロイメントには、同じ発行元のサインイン方法がすでにあります。この発行元はアプリ登録ごとに同じ人へ違う subject を割り当てるため、" +
@@ -651,5 +674,42 @@ export const errors = {
   "err.catalog_pin_unconfirmed": "このサーバーの今のサインイン先を Agent Fleet のサーバーで確認できなかったため、サインインを使いませんでした。少し待ってからもう一度お試しください。",
   "err.catalog_pin_moved": "管理者がこのサーバーのサインイン先を変更しました。テナントのサーバー一覧を更新してから、もう一度サインインしてください。",
   "err.not_catalog_server": "このサーバーは MCP カタログから追加したものではありません。",
+  "err.signed_in_as_other": "この画面は {user} として開いていますが、このブラウザは別のユーザーでサインインし直されたため、保存していません。{user} でサインインし直すと保存できます。別のユーザーで続けるときは、必要な内容をコピーしてから再読み込みしてください。",
   "err.catalog_ref_lost": "このサーバーのカタログの記録が失われました。サーバーを削除して、カタログからもう一度追加してください。",
+  // Projects (ADR 0158): projectx/http.go on the Agent.
+  "err.project_not_found": "このプロジェクトはもうありません。",
+  "err.project_changed": "開いたあとに、このプロジェクトが別の場所で変更されました。書いた内容をコピーしてから、開き直してください。",
+  "err.project_bad_name": "プロジェクトの名前は 1 行、80 文字までで入れてください。",
+  "err.project_bad_instructions": "指示に、制御文字など、セッションに送れない文字が入っています。",
+  "err.project_instructions_too_large": "指示が 16 KiB を超えています。",
+  "err.project_too_many_repos": "1 つのプロジェクトに載せられるリポジトリは 50 件までです。",
+  "err.too_many_projects": "プロジェクトが多すぎます。使わないものを削除してください。",
+  "err.project_repo_bad_folder": "リポジトリのフォルダではありません。",
+  "err.project_repo_twice": "このリポジトリが 2 回載っています。",
+  "err.project_repo_missing": "このフォルダにリポジトリがありません。",
+  "err.project_repo_worktree": "Git ワークツリーです。元のリポジトリを載せてください。",
+  "err.project_repo_no_answer": "リポジトリを読めないか、時間がかかりすぎました。もう一度試してください。",
+  "err.project_repo_no_id": "あとで同じリポジトリだと確かめる手がかりがありません。先にコミットを作り、リモートを設定してください。",
+  "err.projects_unavailable": "保存されたプロジェクトを読めませんでした。何も変更していません。",
+  "err.projects_busy": "保存の順番が来ませんでした。何も変更していません。もう一度試してください。",
+  "err.project_paused": "このプロジェクトは一時停止中です。一時停止を解除してから、もう一度お試しください。",
+  "err.held_back": "このセッションには、受け取りを待っている古いメッセージがあります。",
+  "err.nothing_held": "このセッションを待っているものは、もうありません。",
+  "err.project_launch_only": "プロジェクトのセッションは、プロジェクトの画面から起動してください。",
+  "err.project_kind_refused": "シェルはプロジェクトから起動できません。",
+  "err.project_repo_not_listed": "このリポジトリはプロジェクトの一覧にありません。",
+  "err.project_repo_not_usable": "このフォルダの中身が、プロジェクトに登録したリポジトリと一致しません。プロジェクトを編集して結び直してください。",
+  "err.project_prompt_not_stored": "最初の依頼を保存できなかったため、何も送っていません。",
+  "err.project_prompt_not_found": "送るはずの最初の依頼が見つかりません。",
+  "err.project_prompt_sent": "最初の依頼はすでに 1 回送られています。",
+  "err.project_prompt_busy": "最初の依頼を送っている途中か、セッションを引っ越している途中です。",
+  "err.project_prompt_bad_file": "添付ファイルが見つかりません。もう一度追加してください。",
+  "err.project_coordinator": "このセッションはプロジェクトのまとめ役か、まとめ役として起動したものです。代わりに、プロジェクトから新しいまとめ役を起動してください。",
+  "err.coordinator_kind_refused": "このエージェントは、この実行方式ではまとめ役にできません。",
+  "err.coordinator_task_required": "まとめ役の起動には最初の依頼が必要です。入力してください。",
+  "err.coordinator_task_command": "まとめ役は、スラッシュコマンドでは起動できません。最初の依頼を文章で書いてください。",
+  "err.coordinator_steering_off": "まとめ役は自分でセッションを起動しますが、その機能が設定でオフになっています。",
+  "err.coordinator_launching": "このプロジェクトのまとめ役は起動の途中です。最初の依頼が送られるまで待ってください。",
+  "err.coordinator_changed": "このプロジェクトのまとめ役は、別のセッションに替わっています。プロジェクトを確かめてから、もう一度試してください。",
+  "err.coordinator_not_recorded": "新しいまとめ役を記録できなかったため、依頼は送っていません。プロジェクトのまとめ役は変わっていません。",
 };

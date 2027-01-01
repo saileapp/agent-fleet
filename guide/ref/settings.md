@@ -19,17 +19,30 @@ Tenant limits constrain personal settings. Deployment limits constrain tenant se
 
 ## Personal settings
 
-Open **Settings** from the account menu in the top bar. The navigation contains four groups.
+Open **Settings** from the account menu in the top bar. It fills the window, and "**Back to work**" returns to what you left: terminals and running answers go on behind it, and text you had not sent is still there. The bar at the top holds the scopes, and each scope has its own list of tabs.
 
-| Group | Tabs |
-|---|---|
-| Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
-| Connections | Model credentials, Agents, Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
-| Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
-| Workspace | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| Scope | Group | Tabs |
+|---|---|---|
+| General | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
+| General | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| Agents | | Connection status |
+| Agents | Agents in use, Other agents | one tab per agent |
+| Agents | Shared keys and providers | one tab per provider your organisation allows |
+| Connections | | Add a connection: the services that are not connected yet, in the same groups |
+| Connections | Git | One page each: GitHub, Bitbucket, GitLab / Gitea / Forgejo, Subversion, Default commit identity |
+| Connections | Chat and issues | One page each: Slack, Discord, Microsoft Teams (where the tenant offers it), Jira / Confluence |
+| Connections | Operations and monitoring | One page each: PagerDuty, Grafana, Zabbix, Amazon CloudWatch, Agent Toolkit for AWS |
+| Connections | Cloud | AWS profiles, SSM hosts, Google Cloud |
+| Connections | Tools | MCP servers |
+| Connections | Access from outside | MCP tokens, Connected apps (where the deployment supports MCP OAuth), Workspace SSH (where the deployment serves it) |
+| Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
 
-- It remembers the tab you opened last and reopens there.
-- On a phone it opens as a list, then the tab. Back returns to the list; back again closes it.
+The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. **Tenant** holds the [Tenant settings](#tenant-settings), and **Deployment** holds [Admin](#admin). **Reports** is also an item of the account menu.
+
+- It remembers the tab you opened last and reopens there. Each scope also remembers its own.
+- Going to another tab, tenant or member, or back to work, with input that is not saved asks first.
+- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them.
+- On a phone it opens as a list below the scopes, then the tab. Back returns to the list; back again closes it.
 - Some tabs need the workspace running, because the setting itself lives inside the workspace. While it is stopped the tab says so and offers a "Start workspace" button.
 - See [Where settings are saved](../user/settings/display.md#where-it-is-saved) for browser-local settings and settings that apply on another computer.
 
@@ -50,16 +63,20 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | Agent memory | Agent Fleet's own shared memory, in four views: Memories (browse, search, create, edit, pin, forget, unforget, purge), Changes (the change list, with revert and forget), Import & export (a hub of cards: import from Claude Code, muse or a memory bundle, write back to Claude Code, project move) and Settings (the sessions' switch with the sync status, outside access) | [Read and correct agent memory](../user/memory/overview.md) |
 | Memory snapshots | version management of each agent kind's own memory, in three views: History (with Restore this point; the Agent Fleet memory writes are hidden unless you ask), Targets (the roots, codex memories, automatic snapshots) and Export & import | [Restore memory from a snapshot](../user/memory/snapshots.md) |
 | About | the deployment version and image, the Console's build, and a link that opens the third-party licence notices in a Markdown pane | [Where the licences are](../user/security/licenses.md) |
-| Model credentials | every agent's sign-in, API keys and endpoint, grouped by destination (Anthropic, OpenAI, opencode.ai, Google, Meta, GitHub/Cursor/Grok Build/Kiro, Other providers, Amazon Bedrock, Self-hosted), each with who can use it ("Usable by"); provider API keys on their providers' cards; marked AWS profiles and the deployment's engine read-only: Claude, Codex, Cursor, Grok Build, GitHub Copilot, Kiro, Antigravity, OpenCode (account, keys, billing), your own llama-server connection, Muse Code; removing stored credentials your organisation's policy does not allow | [Choose an agent](../user/agents/choose.md#connect), [Handle credentials safely](../user/security/credentials.md) |
-| Agents | each agent's on/off, default route and "Runs on", and its behaviour: launch defaults (model, effort, start mode, tool permissions), models to exclude, thinking and streaming display, auto-resume, Remote Control, notifications, idle compaction, the 400K auto-compact window, RTK, Muse Code contributor mode, llama.cpp on / off, Kiro and Muse Code install and update | [Choose an agent](../user/agents/choose.md#choose-the-behavior) |
-| Git hosting | GitHub, Bitbucket, GitLab, Gitea and Forgejo connections, Subversion credentials and commit identities | [Connect a Git service](../user/code/connect-git.md) |
-| Ops & monitoring | monitoring integrations | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
-| Issue tracker | Jira and the other work-item sources | [Connect an issue tracker](../user/integrations/issue-tracker.md) |
-| Chat | Discord / Slack bridge | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
-| MCP servers (used by sessions) | integration servers available to your agents, and catalog search and setup where enabled | [Add an MCP server to your sessions](../user/integrations/mcp-servers.md) |
-| AWS profiles/SSM | AWS profiles and remote login targets | [Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md) |
+| Connection status | logins that have expired; a diagram of which agent can use which model provider; a table of the agents with whether each is ready, needs attention, is not connected or is off, what it can use now and what is left of its subscription; removing stored credentials your organisation's policy does not allow, and resetting your own switches | [Choose an agent](../user/agents/choose.md#connect) |
+| Claude Code, Codex, OpenCode, Antigravity, GitHub Copilot, Pi, Cursor, Grok Build, Kiro, Muse Code, llama.cpp | one tab per agent your organisation allows, those in use first: on/off, install and update (Grok Build, Kiro, Muse Code), its own sign-in (for OpenCode also the billing choice and the keys only it uses, for llama.cpp your own server), the model providers it can use with who pays and whether each is ready, and its behaviour: default route, launch defaults (model, effort, start mode, tool permissions), models to exclude, thinking and streaming display, auto-resume, Remote Control, notifications, idle compaction, the 400K auto-compact window, RTK, Muse Code contributor mode | [Choose an agent](../user/agents/choose.md#choose-the-behavior), [Handle credentials safely](../user/security/credentials.md) |
+| Anthropic API key, OpenAI API key, Gemini API key, Amazon Bedrock, This deployment's engine | one tab per key or connection that several agents can use, with who pays and a read-only list of the agents that can use it. A key is saved and removed here; the AWS profiles marked as a model route and the deployment's engine are only shown | [Choose an agent](../user/agents/choose.md#connect), [Handle credentials safely](../user/security/credentials.md) |
+| GitHub, Bitbucket, GitLab / Gitea / Forgejo, Subversion, Default commit identity | the connection or the credentials, its commit identity, and the identity for repositories with no other | [Connect a Git service](../user/code/connect-git.md) |
+| PagerDuty, Grafana, Zabbix, Amazon CloudWatch, Agent Toolkit for AWS | the connections of each monitoring tool | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
+| Jira / Confluence | the Jira connection that feeds the Issue tracker view, and its site | [Connect an issue tracker](../user/integrations/issue-tracker.md) |
+| Slack, Discord | the chat bridge, and what it posts | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
+| Microsoft Teams | your sign-in to Microsoft; absent where the tenant has no app for it | [Use Microsoft Teams](../user/integrations/teams.md) |
+| MCP servers | integration servers available to your agents, and catalog search and setup where enabled | [Add an MCP server to your sessions](../user/integrations/mcp-servers.md) |
+| AWS profiles | the profiles that `af-aws-exec`, SSM hosts and the AWS connections sign in with | [Use AWS SSO](../user/integrations/aws-sso.md) |
+| SSM hosts | EC2 instances to log in to through Session Manager | [Log in to EC2 with SSM](../user/integrations/aws-ssm.md) |
 | Google Cloud | Google Cloud profiles that `af-gcloud-exec` runs commands with | [Use Google Cloud](../user/integrations/gcloud.md) |
-| MCP tokens & apps | tokens for driving your sessions from outside and, with the Agent memory setting, for using your Agent Fleet memory from an outside agent | [Drive your workspace from an external Claude](../user/outside/external-claude.md), [Connect a remote MCP client by signing in](../user/outside/oauth-client.md) |
+| MCP tokens | tokens for driving your sessions from outside and, with the Agent memory setting, for using your Agent Fleet memory from an outside agent | [Drive your workspace from an external Claude](../user/outside/external-claude.md) |
+| Connected apps | the apps that connected to your workspace by signing in, each with its recent calls and a revoke button | [Connect a remote MCP client by signing in](../user/outside/oauth-client.md) |
 | Workspace SSH | the install command for `af-ssh-helper`, and the computers you signed in with it, each with a revoke button; whether SSH keeps your workspace awake, with renew and stop buttons, and the host key, with an approval when it changed; absent where the deployment does not serve Workspace SSH | [Connect to your workspace over SSH](../user/workspace/ssh.md), [Update, sign out and manage your SSH devices](../user/workspace/ssh-devices.md) |
 | Agent usage | your token spend, by feature, agent and model | [Check prices and usage](../user/agents/usage.md#token-usage-breakdown) |
 | Subscription usage | how much of each subscription window you had left over time, per agent | [See how your own limits moved over time](../user/team/usage-limits.md#see-how-your-own-limits-moved-over-time) |
@@ -80,7 +97,7 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 |---|---|
 | Immediately | Display, keys, speech, notifications; adding and removing connections; the stopped-session archive period (on the next session-list refresh); start at sign-in and automatic image refresh on Toolchains |
 | From the next session you start | Agent behaviour settings, agent instructions, session-to-session messaging, starting sessions from sessions, past-session search (turning it off also refuses running sessions' searches at once), Agent Fleet memory (likewise), image generation, MCP servers |
-| From the next chat message | Assistant settings; ops & monitoring connections (when used from an assistant) |
+| From the next chat message | Assistant settings; operations and monitoring connections (when used from an assistant) |
 | After stopping and starting the workspace | Toolchains (time zone, language versions); Machine (a size or class your admin changed) |
 
 ### Find a settings tab
@@ -99,21 +116,21 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | Stop AI from writing titles or reply suggestions | AI assistance (per-feature on/off) |
 | Run only the assistance on a cheap model | AI assistance (priority, models) |
 | I keep typing the same preamble | Agent instructions |
-| Sign in to Claude / Codex | Model credentials |
-| Stop a model that bills extra from being picked | Agents (models to exclude) |
+| Sign in to Claude / Codex | Agents → Claude Code / Codex |
+| Stop a model that bills extra from being picked | Agents → the agent (models to exclude) |
 | Keep stopped sessions in the list longer, or out of it sooner | Sessions (archive stopped sessions after) |
 | Let sessions talk to each other | Sessions (session-to-session messaging) |
 | Stop sessions from searching past conversations | Sessions (past-session search) |
 | Let agents share what they learn across kinds | Agent memory (Settings) |
 | Let a session see what the other sessions are doing | Nothing to set: every session can ([Let a session see the fleet](../user/fleet/fleet-visibility.md)) |
 | Have a session leave you a note about what it noticed | Nothing to set: every session can ([Let a session see the fleet](../user/fleet/fleet-visibility.md)) |
-| Clone a private repository | Git hosting |
-| Get help investigating an incident | Ops & monitoring |
-| Start work from a ticket or an issue | Issue tracker |
-| Follow progress while away from the desk | Chat |
-| Let the AI use an in-house tool | MCP servers (used by sessions) |
-| Drive it from the Claude on my laptop | Outside access → MCP tokens & apps |
-| Connect to my workspace over SSH, or sign a lost computer out | Outside access → Workspace SSH |
+| Clone a private repository | Connections → GitHub, or the service that hosts it |
+| Get help investigating an incident | Connections → Operations and monitoring |
+| Start work from a ticket or an issue | Connections → Jira / Confluence |
+| Follow progress while away from the desk | Connections → Slack or Discord |
+| Let the AI use an in-house tool | MCP servers |
+| Drive it from the Claude on my laptop | Connections → MCP tokens |
+| Connect to my workspace over SSH, or sign a lost computer out | Connections → Workspace SSH |
 | Find out what the tokens went on | Agent usage |
 | Find out what my workspace costs to run | Cloud cost |
 | I want to know when my workspace was actually running | Running time |
@@ -121,13 +138,15 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | Change the Java / Node version | Toolchains |
 | Run a test suite that needs a database | Databases |
 | Show the app you are building to someone | Preview subdomains |
-| Get into another server | AWS profiles/SSM |
+| Get into another server | SSM hosts |
 | Run commands in my Google Cloud projects | Google Cloud |
 | Keep code that cannot leave the building | Internal repos |
 | Take my settings to another environment | Export / import |
 | The environment is broken | Danger zone |
 
 ## Tenant settings
+
+They are the scope **Tenant** of **Settings**; **Tenant settings** in the account menu opens it directly. The top bar always names the tenant whose settings are shown. If you administer more than one, choose another there.
 
 | Tab | Settings |
 |---|---|
@@ -145,6 +164,7 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | MCP call counts | tool calls each member sent to the distributed servers, by day and server, with closure and coverage ([Read the MCP call counts](../admin/mcp-distribute.md#read-the-mcp-call-counts)) |
 | Branch naming rules | the tenant's default for naming new branches and choosing their base, per repository pattern (a JSON list); members' workspaces pick it up within five minutes. Advice only: a name that does not follow it gets a warning, never a refusal |
 | Watch sources | whether members may mark their own MCP servers as watch sources. Block (default) refuses the setting and stops every source in the tenant ([Allow MCP servers as watch sources](../admin/watch-sources.md)) |
+| Assistant sources | whether the Assistant may read MCP servers members saved as its sources. Block is the default ([Allow MCP servers as sources of the Assistant](../admin/assistant-sources.md)) |
 | Memo auto-run | whether members may give a memo category auto-run settings. Block (default) refuses new settings; settings that already exist stay and can still be read and removed. Turn it on only after every Control Plane of the deployment runs the version that has this tab, and the Console is updated. Workspaces need the updated Agent, so members restart them before runs start by themselves ([Allow memo auto-run](../admin/defaults/memo-auto-run.md)) |
 | External memory access | whether members may use their Agent Fleet memory from an agent outside Agent Fleet through `/mcp` or the memory-only `/mcp/memory`. Allow (default) lets members opt in; Block withholds the memory tools from the whole tenant ([Allow memory use from outside](../admin/memory-outside.md)) |
 | Member defaults | the agent the first-run card names in its "Connect an agent" step (Claude, Codex, opencode, Cursor, Grok Build, Copilot, Kiro, Muse, or none). Members read it whenever the Console loads. It names, never restricts: connecting any other agent completes the step ([Set member defaults](../admin/defaults/members.md)) |
@@ -153,9 +173,9 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | Cloud cost | the tenant's cloud spend, per member, only where the deployment runs on AWS ([Read running time and cloud cost](../admin/usage.md#read-cloud-cost)) |
 | Inference engine models | opens the model catalogue to add models to the self-hosted engines (only where the deployment administrator granted the tenant model ingest; enabling a model stays with the deployment administrator) |
 
-## Admin modal
+## Admin
 
-The shield-icon **Admin** item appears only for deployment administrators. See [Roles](roles.md). The navigation contains **Tenants**, **Deployment**, and **Across tenants**.
+The scope **Deployment** of **Settings**, for deployment administrators only ([Roles](roles.md)). The shield-icon **Admin** item of the account menu opens it directly. Its list of tabs contains **Tenants**, **Deployment**, and **Across tenants**.
 
 - **Slots** is available on `ecs-ec2`.
 - **Inference engines** and **API tokens** are available where the Control Plane serves the engine panel.
@@ -200,7 +220,7 @@ Set environment variables before starting the Control Plane. This section lists 
 | `AF_GITHUB_WEBHOOK_SECRET` | The webhook secret of this deployment's GitHub App. Set, the Control Plane accepts the App's deliveries at `/webhooks/github` (set the App's webhook URL to `<PUBLIC_BASE_URL>/webhooks/github`) and uses them only to tell running workspaces to check a public repository's pull request sooner; unset, that endpoint does not exist and watches rely on polling alone. Deliveries about private repositories are ignored on this path. Nothing of a delivery is passed on. |
 | `AF_WEB_PUSH`, `AF_WEB_PUSH_VAPID_PRIVATE_KEY`, `AF_WEB_PUSH_SUBJECT`, `AF_WEB_PUSH_ENDPOINT_HOSTS`, `AF_NOTIFICATION_DRAIN_INTERVAL` | Web Push to members' phones and computers. Only `true` turns it on, and then the VAPID private key and a `mailto:` or `https:` contact are required; with either missing or malformed the Control Plane logs a warning and runs without it. Off by default ([Switch on Web Push](../operate/run/web-push.md)). |
 | `AF_SSH`, `AF_SSH_HELPER_MIN`, `AF_SSH_HELPER_LATEST`, `AF_SSH_HELPER_INSTALL_URL` | Workspace SSH. `AF_SSH=1` serves the sign-in, devices and relay, and needs an `https` `PUBLIC_BASE_URL`; each tenant must also opt in. `AF_SSH_HELPER_MIN` (normally unset) refuses older helpers and `AF_SSH_HELPER_LATEST` only announces the newest one; `AF_SSH_HELPER_INSTALL_URL` (normally unset) is the mirror address the Console's install command uses, and has no template line ([Turn on Workspace SSH](../operate/secure/workspace-ssh.md), [Workspace SSH reference](workspace-ssh.md#environment-variables)). |
-| `AF_MCP_OAUTH_TRUSTED_HOSTS` | The client hosts or `https://host/path` URL prefixes MCP OAuth trusts, comma-separated (a bare host means any path); the default is `https://claude.ai/api/mcp/auth_callback`, `claude.com` and `chatgpt.com`, and `none` leaves loopback clients only. A list saved in the Admin modal (**MCP sign-in hosts**) wins over this variable ([Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust)). |
+| `AF_MCP_OAUTH_TRUSTED_HOSTS` | The client hosts or `https://host/path` URL prefixes MCP OAuth trusts, comma-separated (a bare host means any path); the default is `https://claude.ai/api/mcp/auth_callback`, `claude.com` and `chatgpt.com`, and `none` leaves loopback clients only. A list saved under **Admin → Deployment → MCP sign-in hosts** wins over this variable ([Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust)). |
 | `AF_MCP_CATALOG`, `AF_MCP_CATALOG_REGISTRY_URL` | The MCP catalog members search and add servers from, with mcporigin's verdicts as badges. On by default, also on a deployment upgraded from a version that had it off: unset or empty, `1`, `true`, `on` and `yes` turn it on, `0`, `false`, `off` and `no` turn it off (spaces around the value and letter case do not matter), and any other value leaves it off with a startup warning, so a typo never opens it. `AF_MCP_CATALOG_REGISTRY_URL` reads another registry in place of the official one; mcporigin judges only the official one, so its servers show as Not judged ([Configure MCP connections and OAuth](../operate/secure/mcp.md#the-mcp-catalog)). |
 | `AF_MCP_CATALOG_FEATURED` | The featured list's own switch (tenant administrators apply mcporigin's shortlist above the catalog search). On by default, read like `AF_MCP_CATALOG`: unset or empty, `1`, `true`, `on` and `yes` turn it on, `0`, `false`, `off` and `no` turn it off, and any other value leaves it off with a startup warning. Off, the Control Plane does not fetch the shortlist, does not read ahead the Registry versions it lists and applies nothing automatically; members see no featured list, and **Check for a newer list now** is refused. The rest of the catalog keeps working. `AF_MCP_CATALOG` off wins over it. On ECS, `update.sh --mcp-catalog-featured off` ([Configure MCP connections and OAuth](../operate/secure/mcp.md#the-mcp-catalog)). |
 | `AF_MCP_CATALOG_VERIFY` | Verifies the signed mcporigin shortlist manifest by default. Set `off` to accept shortlist publications without signature verification. Any other value requires verification. This switch applies only to the shortlist. |

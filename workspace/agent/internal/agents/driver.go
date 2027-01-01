@@ -37,15 +37,24 @@ type TurnInput struct {
 	// that is dropped before it runs can be recorded against that run (heldpeers.go). Empty
 	// for every other origin, and for a Control Plane that does not send it.
 	Schedule ScheduleRef
+	// RunAt is when the scheduled run of this input began, by the Agent's clock. It can be well before
+	// the input is queued. Zero when the Control Plane does not name it.
+	RunAt time.Time
 	// Instr is the instruction-ledger row an operator or scheduled input fulfils (chatx), so a
 	// held input is found by its row whatever id the driver gives it, and a drop names the row.
 	// Empty for input that owes no report.
 	Instr string
+	// OwnTurn keeps the input out of a running turn: it waits in the queue for one of its own. For an
+	// input whose outcome somebody waits for, because a steer without a clear answer has none and is
+	// repeated from the queue.
+	OwnTurn bool
 
 	// queuedAt is when a held input was first queued, kept across a restart (heldpeers.go).
 	queuedAt time.Time
 	// restored marks a held input DeliverHeld sends again after a restart.
 	restored bool
+	// kept marks an input held whatever its origin says (TurnQueue.CommitKeeping).
+	kept bool
 	// onDisk: the input's held file was written. Whoever removes it first owns the input: the
 	// queue's Commit (it runs) or a drop (it is reported as not run), never both.
 	onDisk bool
@@ -131,7 +140,10 @@ type Interaction struct {
 	// still says something true.
 	Prompt    string
 	Questions []transcript.Question // Kind == InteractionQuestion
-	Approval  *ApprovalRequest      // Kind == InteractionApproval
+	// Permission marks a question that really asks whether a tool may run: the runtime lists its own
+	// options for that, so it cannot be an InteractionApproval, and an answer can grant more than once.
+	Permission bool
+	Approval   *ApprovalRequest // Kind == InteractionApproval
 }
 
 // ApprovalRequest is what the member is being asked to allow, for an Interaction of kind
@@ -188,6 +200,9 @@ type InteractionReply struct {
 	Decision Decision            `json:"decision"`
 	Scope    Scope               `json:"scope,omitempty"`
 	Answers  []InteractionAnswer `json:"answers,omitempty"`
+	// Strict: a prompt that somebody else settled first is ErrInteractionNotPending also where the
+	// driver otherwise reports success, for a caller that records which answer was given.
+	Strict bool `json:"-"`
 }
 
 // TurnState is a state of the turn state machine (§4). It is projected onto the existing
@@ -283,6 +298,18 @@ type TerminalResponder interface {
 // answered, cancelled, or forgotten by the runtime). Drivers wrap it with the id; the respond
 // handler maps it to the interaction_not_pending code, which the Console words per language.
 var ErrInteractionNotPending = errors.New("interaction is not pending")
+
+// ErrReplyNotTaken: the reply did not reach the runtime, or the runtime refused it, so nothing was
+// answered. An error with neither this nor ErrInteractionNotPending says nothing about that.
+var ErrReplyNotTaken = errors.New("the runtime did not take the reply")
+
+type replyNotTaken struct{ error }
+
+func (e replyNotTaken) Unwrap() error        { return e.error }
+func (e replyNotTaken) Is(target error) bool { return target == ErrReplyNotTaken }
+
+// ReplyNotTaken marks err as ErrReplyNotTaken and keeps its message, which the member reads.
+func ReplyNotTaken(err error) error { return replyNotTaken{err} }
 
 // ErrTerminalRespond: this Terminal slot has no API route for its pending Interaction.
 var ErrTerminalRespond = errors.New("this terminal session cannot be answered by id")

@@ -11,21 +11,31 @@ const notice = (payload: Record<string, unknown>): FleetNotification => ({
 
 describe("clicking a client secret notice", () => {
   it("opens that tenant's integration apps on the app's card", async () => {
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
     const r = await openNotificationTarget(notice({ tenantSlug: "sales", provider: "teams", state: "soon", expiresOn: "2027-01-10" }), false);
     expect(r.opened).toBe(true);
     const st = useSettingsUI.getState();
-    expect(st.tenantOpen).toBe(true);
+    expect([st.settingsOpen, st.settingsArea]).toEqual([true, "tenant"]);
     expect(st.tenantSection).toBe("git-oauth");
     expect(st.tenantSlugTarget).toEqual({ slug: "sales" });
     expect(st.tenantAppTarget).toEqual({ slug: "sales", provider: "teams" });
-    st.closeTenantSettings();
+    st.closeSettings();
     expect(useSettingsUI.getState().tenantAppTarget).toBeNull();
+  });
+
+  it("about a sign-in method opens the tenant's sign-in methods on its row", async () => {
+    const n = { ...notice({ tenantSlug: "sales", state: "soon" }), kind: "signin-secret-expiry", target: { type: "signin-method", id: "idp1" } };
+    expect((await openNotificationTarget(n, false)).opened).toBe(true);
+    const st = useSettingsUI.getState();
+    expect(st.tenantSection).toBe("signin");
+    expect(st.tenantSlugTarget).toEqual({ slug: "sales" });
+    expect(st.tenantAppTarget).toEqual({ slug: "sales", provider: "idp1" });
+    st.closeSettings();
   });
 
   it("without a tenant has nowhere to go", async () => {
     const r = await openNotificationTarget(notice({}), false);
     expect(r.opened).toBe(false);
-    expect(useSettingsUI.getState().tenantOpen).toBe(false);
+    expect(useSettingsUI.getState().settingsOpen).toBe(false);
   });
 });

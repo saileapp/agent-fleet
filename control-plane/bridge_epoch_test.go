@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sessionlimitsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
 
 // bridgeFamilies is every per-membership bridge token the CP injects, with the env name it
@@ -32,7 +35,7 @@ func bridgeFamilies() []struct {
 		verify func([]byte, string) (string, bool)
 	}{
 		{"AF_MEMO_TOKEN", memosrv.SignKey, memosrv.VerifyToken},
-		{"AF_SCHEDULE_TOKEN", scheduleSignKey, verifyScheduleToken},
+		{"AF_SCHEDULE_TOKEN", schedsrv.SignKey, schedsrv.VerifyToken},
 		{"AF_MCP_TOKEN", mcpsrv.MCPSignKey, mcpsrv.VerifyMCPToken},
 		{"AF_DOCS_TOKEN", docsSignKey, verifyDocsToken},
 		{"AF_ENGINE_ISSUE_TOKEN", engineSignKey, verifyEngineIssueToken},
@@ -40,8 +43,10 @@ func bridgeFamilies() []struct {
 		{"AF_AWS_PROFILES_TOKEN", awsProfilesSignKey, verifyAWSProfilesToken},
 		{"AF_GCP_PROFILES_TOKEN", gcpProfilesSignKey, verifyGCPProfilesToken},
 		{"AF_BRANCH_RULES_TOKEN", branchRulesSignKey, verifyBranchRulesToken},
+		{assistfacts.EnvToken, assistfacts.SignKey, assistfacts.VerifyToken},
 		{"AF_WATCH_TOKEN", watchingress.SignKey, watchingress.VerifyToken},
 		{"AF_ROUTE_POLICY_TOKEN", routepolicysrv.SignKey, routepolicysrv.VerifyToken},
+		{sessionlimitsrv.EnvToken, sessionlimitsrv.SignKey, sessionlimitsrv.VerifyToken},
 		// Only injected with AF_PROVIDED_ROUTES=1; the rotation test switches it on.
 		{"AF_ROUTE_ISSUE_TOKEN", routegateway.SignKey, routegateway.VerifyIssueToken},
 	}
@@ -305,16 +310,16 @@ func TestEngineSessionTokenDiesWithTheEpoch(t *testing.T) {
 	st, mgr, victim, tn := destroyFixture(t, &envRecordingFactory{})
 	mgr.master32 = []byte("master-key-for-bridge-tests-00000")
 	memID := membershipIDOf(t, st, victim, tn)
-	g := engineGateway{mgr: mgr, reg: &engineRegistry{signKey: engineSignKey(mgr.tokenSigningRoot())}}
+	g := testEngineGateway(t, mgr, &engineRegistry{SignKey: engineSignKey(mgr.tokenSigningRoot())})
 	epoch, _ := mgr.bridgeEpoch(ctx, memID)
-	tok := mintEngineSessionToken(bridgeKeyAt(g.reg.signKey, epoch), memID, "s1", "llm", timeNowPlus())
-	if c, ok := g.verifyEngineSession(ctx, tok, timeNow()); !ok || c.MembershipID != memID {
+	tok := mintEngineSessionToken(bridgeKeyAt(g.Reg.SignKey, epoch), memID, "s1", "llm", timeNowPlus())
+	if c, ok := g.VerifySession(ctx, tok, timeNow()); !ok || c.MembershipID != memID {
 		t.Fatal("a session token of the current epoch must verify")
 	}
 	if _, _, err := mgr.rotateBridgeTokens(ctx, memID); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := g.verifyEngineSession(ctx, tok, timeNow()); ok {
+	if _, ok := g.VerifySession(ctx, tok, timeNow()); ok {
 		t.Fatal("a session token of the earlier epoch still verifies after a rotation")
 	}
 }
@@ -328,7 +333,7 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, reg, a := issueTokenFixture(t)
 	mem := issueTokenMember(t, st, "acme", "borrow-bot", "member")
-	g := engineGateway{mgr: mgr, reg: reg}
+	g := testEngineGateway(t, mgr, reg)
 	fetch := func() string {
 		t.Helper()
 		rec, out := callIssueToken(a, `{"tenant_slug":"acme","user_key":"borrow-bot"}`)
@@ -341,8 +346,16 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 	accepted := func(tok string) bool {
 		req := httptest.NewRequest("POST", "/internal/engine/token", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
-		_, _, aerr := g.issuerMembership(req)
-		return aerr == nil
+		mv, key, aerr := g.IssuerMembership(req)
+		if aerr != nil {
+			return false
+		}
+		// What an accepted token buys has to verify too: the key handed back is of its epoch.
+		sess := mintEngineSessionToken(key, mv.MembershipID, "s1", "llm", timeNowPlus())
+		if _, ok := g.VerifySession(ctx, sess, timeNow()); !ok {
+			t.Error("the session token bought with an accepted token does not verify")
+		}
+		return true
 	}
 	first := fetch()
 	if !accepted(first) {
@@ -373,7 +386,7 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 }
 
 // rotatingBody advances the epoch on the first Read, i.e. after the issuing token authenticated
-// and while issueSessionToken reads its request body.
+// and while IssueSessionToken reads its request body.
 type rotatingBody struct {
 	io.Reader
 	before func()
@@ -390,25 +403,25 @@ func (b *rotatingBody) Read(p []byte) (int, error) {
 
 func (b *rotatingBody) Close() error { return nil }
 
-// issueSessionToken signs the session token under the epoch the issuing token verified under. A
+// IssueSessionToken signs the session token under the epoch the issuing token verified under. A
 // rotation while the body is read must leave the token dead (or the request refused), never
 // buy a token that verifies under the new epoch with a credential that was just revoked.
 func TestEngineSessionMintAcrossARotationIsDead(t *testing.T) {
 	g, mids := engineTenantGateFixture(t)
 	mid := mids["allowed"]
-	issuing := mintEngineIssueToken(g.reg.signKey, mid)
+	issuing := mintEngineIssueToken(g.Reg.SignKey, mid)
 	req := httptest.NewRequest(http.MethodPost, "/internal/engine/token", nil)
 	req.Header.Set("Authorization", "Bearer "+issuing)
 	req.Body = &rotatingBody{
 		Reader: strings.NewReader(`{"session":"s1","key":"llm"}`),
 		before: func() {
-			if _, _, err := g.mgr.rotateBridgeTokens(context.Background(), mid); err != nil {
+			if _, _, err := g.Host.(engineGatewayCP).m.rotateBridgeTokens(context.Background(), mid); err != nil {
 				t.Fatal(err)
 			}
 		},
 	}
 	rec := httptest.NewRecorder()
-	g.issueSessionToken(rec, req)
+	g.IssueSessionToken(rec, req)
 	if rec.Code == http.StatusUnauthorized {
 		return
 	}
@@ -420,7 +433,7 @@ func TestEngineSessionMintAcrossARotationIsDead(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok, _ := out["token"].(string)
-	if _, ok := g.verifyEngineSession(context.Background(), tok, time.Now()); ok {
+	if _, ok := g.VerifySession(context.Background(), tok, time.Now()); ok {
 		t.Fatal("a revoked issuing token bought a session token that verifies under the new epoch")
 	}
 }

@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,22 +11,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/providedroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/routegateway"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sessionlimitsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslistener"
 )
 
 // What a removed member's still-running workspace can reach (issue #1087). The workspace
-// holds one bearer token per Agent → CP route family, and workspaceRoutes is the list of
+// holds one bearer token per Agent → CP route family, and wslistener.Routes is the list of
 // every route it calls. Each one must refuse the token of a membership that was removed —
 // on the very next request, with no restart and no token rotation — and accept it again
 // once the person is re-invited.
 //
-// The table is driven by workspaceRoutes itself, so a route added there without a sample
+// The table is driven by wslistener.Routes itself, so a route added there without a sample
 // here fails the test rather than going unchecked.
 func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	setRouteSwitches(t, allRouteSwitches(t)...)
@@ -56,7 +61,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		conns: newConnRegistry(), master32: []byte("master-key-member-removal-0000000"),
 		publicBaseURL: "https://af.example", rtFactory: &stopRecordingFactory{},
 	}
-	cfg := config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{},
+	cfg := config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egresssrv.AuditDedup{},
 		publicBaseURL: "https://af.example"}
 	mux := buildMux(cfg)
 	h := workspaceListenerHandler(mux, mgr)
@@ -98,6 +103,8 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	}{
 		{"/internal/docs", bearer(func() string { return mintDocsToken(k(docsSignKey(master)), mem.ID) })},
 		{"/internal/branch-rules", bearer(func() string { return mintBranchRulesToken(k(branchRulesSignKey(master)), mem.ID) })},
+		{"/internal/assistant-", bearer(func() string { return assistfacts.MintToken(k(assistfacts.SignKey(master)), mem.ID) })},
+		{"/internal/session-limit", bearer(func() string { return sessionlimitsrv.MintToken(k(sessionlimitsrv.SignKey(master)), mem.ID) })},
 		{"/internal/route-policy", bearer(func() string { return routepolicysrv.MintToken(k(routepolicysrv.SignKey(master)), mem.ID) })},
 		{"/internal/watch-", bearer(func() string { return watchingress.MintToken(k(watchingress.SignKey(master)), mem.ID) })},
 		{"/internal/mcp-servers", bearer(func() string { return mcpsrv.MintMCPToken(k(mcpsrv.MCPSignKey(master)), mem.ID) })},
@@ -107,8 +114,8 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"/internal/memo-categories", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
 		{"/internal/memo-deliveries", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
 		{"/internal/memo-queues", bearer(func() string { return memosrv.MintToken(k(memosrv.SignKey(master)), mem.ID) })},
-		{"/internal/schedules", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
-		{"/internal/wakes", bearer(func() string { return mintScheduleToken(k(scheduleSignKey(master)), mem.ID) })},
+		{"/internal/schedules", bearer(func() string { return schedsrv.MintToken(k(schedsrv.SignKey(master)), mem.ID) })},
+		{"/internal/wakes", bearer(func() string { return schedsrv.MintToken(k(schedsrv.SignKey(master)), mem.ID) })},
 		{"/internal/git-oauth/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},
 		{"/internal/teams/", bearer(func() string { return mintGitOAuthToken(k(gitOAuthSignKey(master)), mem.ID) })},
 		{"/internal/engine/", bearer(func() string { return mintEngineIssueToken(k(engineSignKey(master)), mem.ID) })},
@@ -122,11 +129,14 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 				Route: providedroutes.RouteDeployment, Binding: prSrc.Binding(), Expires: time.Now().Add(time.Hour)})
 		})},
 	}
-	// One request per workspaceRoutes pattern, as the Agent sends it.
+	// One request per wslistener.Routes pattern, as the Agent sends it.
 	samples := []struct{ method, path string }{
 		{"GET", "/internal/docs"},
 		{"GET", "/internal/branch-rules"},
+		{"GET", "/internal/assistant-facts"},
+		{"POST", "/internal/assistant-switches"},
 		{"GET", "/internal/route-policy"},
+		{"GET", "/internal/session-limit"},
 		{"PUT", "/internal/watch-subjects"},
 		{"POST", "/internal/watch-reads"},
 		{"GET", "/internal/watch-hooks"},
@@ -245,9 +255,9 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	ep = 2 // removal and re-activation: two advances
 	phase("restored member, tokens minted after the re-activation", false)
 
-	for p := range workspaceRoutes {
+	for p := range wslistener.Routes {
 		if !covered[p] {
-			t.Errorf("workspaceRoutes pattern %q has no sample here: add the Agent's request for it", p)
+			t.Errorf("wslistener.Routes pattern %q has no sample here: add the Agent's request for it", p)
 		}
 	}
 }
@@ -384,7 +394,17 @@ func TestRemoveMembershipDoesNotWaitForASlowStop(t *testing.T) {
 
 	start := time.Now()
 	w := callRemoveMembership(mgr, `{"tenant_slug":"sales","user_key":"leaver-acme-co-jp"}`)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"workspace_stop":"pending"`) {
+	pending := strings.Contains(w.Body.String(), `"workspace_stop":"pending"`)
+	release := sync.OnceFunc(func() { close(f.hold) })
+	// A failure below must not leave the held stop to write to a closed store. Its audit row
+	// is its last store write.
+	t.Cleanup(func() {
+		release()
+		if pending {
+			waitAudit(t, st, sales.ID, "membership.remove.stop_workspace", 1)
+		}
+	})
+	if w.Code != http.StatusOK || !pending {
 		t.Fatalf("remove: %d %s, want 200 with workspace_stop pending", w.Code, w.Body.String())
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -397,7 +417,7 @@ func TestRemoveMembershipDoesNotWaitForASlowStop(t *testing.T) {
 	if n := len(auditWith(t, st, sales.ID, "membership.remove.stop_workspace")); n != 0 {
 		t.Fatalf("stop outcome audited before the stop finished (%d rows)", n)
 	}
-	close(f.hold)
+	release()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		rows := auditWith(t, st, sales.ID, "membership.remove.stop_workspace")
@@ -453,12 +473,12 @@ func TestRemovedMemberSchedulesPauseAndResumeOnRestore(t *testing.T) {
 	}
 	stopsAfterRemoval := len(f.stops())
 
-	sc := newScheduler(st, newWakeFirer(mgr, 0, time.Second), time.Minute)
-	sc.tickAt(ctx, time.Now().UTC())
+	sc := schedsrv.New(st, schedsrv.NewWakeFirer(newScheduleCP(mgr), 0, time.Second), time.Minute)
+	sc.TickAt(ctx, time.Now().UTC())
 	got, _, _ := st.GetSchedule(ctx, "S-due")
-	if got.Enabled || got.LastStatus != statusMembershipInactive {
+	if got.Enabled || got.LastStatus != schedsrv.StatusMembershipInactive {
 		t.Fatalf("after a due slot while removed: enabled=%v last_status=%q, want paused with %s",
-			got.Enabled, got.LastStatus, statusMembershipInactive)
+			got.Enabled, got.LastStatus, schedsrv.StatusMembershipInactive)
 	}
 	if n := len(f.stops()); n != stopsAfterRemoval {
 		t.Errorf("the firer touched a runtime for a removed member")
@@ -601,7 +621,7 @@ func TestRestoreLeavesAnOwnerPauseFromTheSameSecond(t *testing.T) {
 	}
 	body := `{"tenant_slug":"sales","user_key":"leaver-acme-co-jp"}`
 	callRemoveMembership(mgr, body)
-	if held, err := st.HoldScheduleForRemoval(ctx, "S", now, now, statusMembershipInactive, now); err != nil || !held {
+	if held, err := st.HoldScheduleForRemoval(ctx, "S", now, now, schedsrv.StatusMembershipInactive, now); err != nil || !held {
 		t.Fatalf("hold: %v %v", held, err)
 	}
 	callAddMembership(mgr, body)
@@ -616,31 +636,6 @@ func TestRestoreLeavesAnOwnerPauseFromTheSameSecond(t *testing.T) {
 	callAddMembership(mgr, body)
 	if got, _, _ := st.GetSchedule(ctx, "S"); got.Enabled {
 		t.Error("a second restore resumed the schedule the owner had paused")
-	}
-}
-
-// The resume is conditional: an owner's pause between the restore's read and its write wins.
-func TestResumeHeldScheduleLosesToAnOwnerPause(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st, _, victim, sales, _ := twoTenantFixture(t, &stopRecordingFactory{})
-	mid := membershipIDOf(t, st, victim, sales)
-	now := store.NowTS()
-	_ = st.CreateSchedule(ctx, store.Schedule{ID: "S", MembershipID: mid, SpecKind: "interval", Spec: "3600",
-		TZ: "UTC", Enabled: true, NextRun: now, CreatedAt: now, UpdatedAt: now})
-	_ = st.SetMembershipStatus(ctx, mid, "inactive")
-	if held, _ := st.HoldScheduleForRemoval(ctx, "S", now, now, statusMembershipInactive, now); !held {
-		t.Fatal("not held")
-	}
-	read, _, _ := st.GetSchedule(ctx, "S") // the restore's read
-	if err := st.SetScheduleEnabled(ctx, "S", mid, false, "", now); err != nil {
-		t.Fatal(err) // the owner's pause lands in between
-	}
-	if ok, err := resumeHeldSchedule(ctx, st, read, time.Now().UTC()); err != nil || ok {
-		t.Fatalf("resume over an owner pause = %v %v, want no-op", ok, err)
-	}
-	if got, _, _ := st.GetSchedule(ctx, "S"); got.Enabled {
-		t.Error("the owner's pause was overwritten")
 	}
 }
 
@@ -676,8 +671,8 @@ func TestSchedulerPauseRacingARestore(t *testing.T) {
 	}
 	t.Run("restored before the pause is written", func(t *testing.T) {
 		st, _ := setup(t) // membership active: the firer's verdict is stale
-		sc := newScheduler(st, &fakeFirer{status: statusMembershipInactive}, time.Minute)
-		sc.tickAt(ctx, time.Now().UTC())
+		sc := schedsrv.New(st, &fakeFirer{status: schedsrv.StatusMembershipInactive}, time.Minute)
+		sc.TickAt(ctx, time.Now().UTC())
 		got, _, _ := st.GetSchedule(ctx, "S")
 		if !got.Enabled || got.HeldByRemoval {
 			t.Errorf("schedule = enabled %v held %v, want left enabled for the next tick", got.Enabled, got.HeldByRemoval)
@@ -687,8 +682,8 @@ func TestSchedulerPauseRacingARestore(t *testing.T) {
 		st, mid := setup(t)
 		_ = st.SetMembershipStatus(ctx, mid, "inactive")
 		racing := holdRacingStore{SQL: st, restore: func() { _ = st.SetMembershipStatus(ctx, mid, "active") }}
-		sc := newScheduler(racing, &fakeFirer{status: statusMembershipInactive}, time.Minute)
-		sc.tickAt(ctx, time.Now().UTC())
+		sc := schedsrv.New(racing, &fakeFirer{status: schedsrv.StatusMembershipInactive}, time.Minute)
+		sc.TickAt(ctx, time.Now().UTC())
 		got, _, _ := st.GetSchedule(ctx, "S")
 		if !got.Enabled || got.HeldByRemoval {
 			t.Errorf("schedule = enabled %v held %v, want resumed after the racing restore", got.Enabled, got.HeldByRemoval)
@@ -815,8 +810,11 @@ func TestSchedulerHoldDoesNotOverwriteAnOwnerPause(t *testing.T) {
 	if err := st.SetScheduleEnabled(ctx, "S", mid, false, "", store.NowTS()); err != nil {
 		t.Fatal(err)
 	}
-	sc := newScheduler(st, &fakeFirer{status: statusMembershipInactive}, time.Minute)
-	sc.fireOne(ctx, listed, time.Now().UTC())
+	firer := &fakeFirer{status: schedsrv.StatusMembershipInactive}
+	schedsrv.New(listedStore{st, listed}, firer, time.Minute).TickAt(ctx, time.Now().UTC())
+	if len(firer.fired) != 1 {
+		t.Fatalf("the stale row was fired %d times, want once", len(firer.fired))
+	}
 	if got, _, _ := st.GetSchedule(ctx, "S"); got.HeldByRemoval {
 		t.Fatal("the stale fire marked the owner-paused row as held by the removal")
 	}
@@ -852,23 +850,23 @@ func TestRemovedMembersEngineStreamEnds(t *testing.T) {
 	defer close(release)
 	g, mids := engineTenantGateFixture(t)
 	mid := mids["allowed"]
-	g.reg.byKey["llm"].def.URL = up.URL
+	g.Reg.ByKey["llm"].Def.URL = up.URL
 	req := httptest.NewRequest(http.MethodPost, "/engine/llm/v1/chat/completions", strings.NewReader(`{"stream":true}`))
 	req.SetPathValue("key", "llm")
 	req.SetPathValue("path", "chat/completions")
-	req.Header.Set("Authorization", "Bearer "+mintEngineSessionToken(g.reg.signKey, mid, "s1", "llm", time.Now().Add(time.Hour)))
+	req.Header.Set("Authorization", "Bearer "+mintEngineSessionToken(g.Reg.SignKey, mid, "s1", "llm", time.Now().Add(time.Hour)))
 	rec := httptest.NewRecorder()
 	done := make(chan struct{})
-	go func() { g.serve(rec, req); close(done) }()
+	go func() { g.Serve(rec, req); close(done) }()
 	select {
 	case <-opened:
 	case <-time.After(5 * time.Second):
 		t.Fatal("control: the stream never reached the engine")
 	}
-	if err := g.mgr.store.SetMembershipStatus(context.Background(), mid, "inactive"); err != nil {
+	if err := g.Host.(engineGatewayCP).m.store.SetMembershipStatus(context.Background(), mid, "inactive"); err != nil {
 		t.Fatal(err)
 	}
-	g.mgr.sweepRemovedMemberConns(context.Background())
+	g.Host.(engineGatewayCP).m.sweepRemovedMemberConns(context.Background())
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -876,6 +874,27 @@ func TestRemovedMembersEngineStreamEnds(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "after") {
 		t.Errorf("the stream delivered after the removal: %q", rec.Body.String())
+	}
+}
+
+// waitRemovalStops waits for the sweep's stops still in flight. runRemovedMemberSweep
+// returns without them, and they write to the store after Stop returns, so a test that held
+// one must wait before its cleanup closes the store and removes the database's directory.
+// Call it only once nothing can start another stop.
+func waitRemovalStops(t *testing.T, mgr *manager) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		busy := false
+		mgr.removalStops.Range(func(_, _ any) bool { busy = true; return false })
+		if !busy {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Error("a released removal stop never finished")
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -893,7 +912,12 @@ func TestConnectionSweepDoesNotWaitForAWorkspaceStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { mgr.runRemovedMemberSweep(ctx, 10*time.Millisecond); close(done) }()
-	defer func() { cancel(); close(f.hold); <-done }()
+	defer func() {
+		cancel()
+		close(f.hold)
+		<-done
+		waitRemovalStops(t, mgr)
+	}()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for { // until the first stop holds the sales workspace's lock and is stuck in Stop

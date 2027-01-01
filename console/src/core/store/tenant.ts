@@ -11,12 +11,41 @@ import type { Whoami, Tenant } from "../../types/app.ts";
 import { invalidateJiraProjects } from "../../features/workitems/jiraProjects.ts";
 import { confirmDirtyNavigation } from "../../features/editor/dirtyRegistry.ts";
 import { forgetPushOwner, recordPushOwner } from "../../features/push/pushOwner.ts";
+import { isTenantItemId } from "../../features/settings/items/linkUrl.ts";
 
 /** The scope a pending, scope-bound piece of UI state belongs to: the active tenant and the
  *  signed-in identity, named the way this store names it (email first, then user: the real
  *  whoami carries the email and no user key). A switch of either changes the string. */
 export function identityScope(s: { tenant: string; whoami: Whoami | null }): string {
-  return s.tenant + "|" + (s.whoami?.email || s.whoami?.user || "");
+  return s.tenant + "|" + memberOf(s);
+}
+
+/** How many times the tenant or the account was switched in this page. Work that answers late
+ *  compares the count it started with: the scope alone looks unchanged after a switch away and
+ *  back. An identity or a tenant that was not known yet and resolves is no switch. */
+export const useScopeSwitches = create<{ n: number }>(() => ({ n: 0 }));
+
+/** The signed-in member as this store names them, "" while unknown. */
+const memberOf = (s: { whoami: Whoami | null }): string => s.whoami?.email || s.whoami?.user || "";
+
+/** The member named last after nobody was: a new object each time, so work begun before can tell. */
+let named = { member: "" };
+
+/** Holds the scope some work begins in: the returned check says whether requests and the screen
+ *  still belong to it. The API client stamps a request with the tenant selected when it is SENT, so
+ *  whatever writes after a late answer asks this first. Unlike useScopeSwitches, a switch away and
+ *  back counts as the same scope, since a write then goes where it belongs. A member not known at the
+ *  start may become known: the first one named afterwards is the one the scope then belongs to. */
+export function holdScope(): () => boolean {
+  const { tenant, whoami } = useTenantStore.getState();
+  const sent = getTenant();
+  const member = memberOf({ whoami });
+  const before = named;
+  return () => {
+    const now = useTenantStore.getState();
+    if (now.tenant !== tenant || getTenant() !== sent) return false;
+    return memberOf(now) === (member || (named === before ? "" : named.member));
+  };
 }
 
 interface TenantStore {
@@ -75,9 +104,23 @@ export function setLandingTenantHint(slug: string): void {
 function tenantHintFromURL(): string {
   if (landingHint) return landingHint;
   try {
-    return new URLSearchParams(location.search).get("tenant") || "";
+    const q = new URLSearchParams(location.search);
+    // A link to a tenant's setting names whose settings to open; the member stays where they work.
+    return isTenantItemId(q.get("settings")) ? "" : q.get("tenant") || "";
   } catch {
     return "";
+  }
+}
+
+// A refused storage write (quota, private mode) must not reject init(): `resolved` would stay false
+// for good and every launch is held on it. Nor may it stop a switch half way. setTenant has moved
+// the request side before it throws, so the store follows it, and with it the screen and
+// useScopeSwitches.
+function persistTenant(slug: string): void {
+  try {
+    setTenant(slug);
+  } catch {
+    /* not remembered for the next load */
   }
 }
 
@@ -124,7 +167,7 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   set({ superAdmin: !!data.super_admin, tenants: list });
   if (list.length <= 1) {
     const slug = list[0] ? list[0].slug : "";
-    setTenant(slug);
+    persistTenant(slug);
     set({ tenant: slug, showPicker: false });
     return true;
   }
@@ -137,7 +180,7 @@ const loadTenants = async (set: (p: Partial<TenantStore>) => void, boot: boolean
   // regardless (ADR0043 decision 14).
   let cur = hint || getTenant();
   if (!list.some((t) => t.slug === cur)) cur = list[0].slug;
-  setTenant(cur);
+  persistTenant(cur);
   set({ tenant: cur, showPicker: true });
   return true;
 };
@@ -238,7 +281,7 @@ export const useTenantStore = create<TenantStore>((set) => ({
   async select(slug: string) {
     if (slug === getTenant()) return;
     if (!(await confirmDirtyNavigation("tenant"))) return;
-    setTenant(slug);
+    persistTenant(slug);
     set({ tenant: slug });
   },
 }));
@@ -248,7 +291,41 @@ export const useTenantStore = create<TenantStore>((set) => ({
  *  cannot learn: something that must stay tied to one workspace waits for this first. With
  *  `withinMs` the wait is given up after that long and answers false, leaving nothing subscribed. */
 export function tenantNamed(withinMs?: number): Promise<boolean> {
-  const named = (s: TenantStore) => !!s.tenant || s.resolved;
+  return storeHas((s) => !!s.tenant || s.resolved, withinMs);
+}
+
+/** Resolves once init() has answered who is signed in and under which tenant. What belongs to one
+ *  person waits for this: the answer changes the scope, and by the scope alone the same person would
+ *  look like another. `withinMs` as in tenantNamed. */
+export function memberKnown(withinMs?: number): Promise<boolean> {
+  return storeHas((s) => s.resolved, withinMs);
+}
+
+/** The member's name for what is kept under it, "" while nobody is named. Without a login (the dev
+ *  auth mode) the Control Plane names a fixed user. */
+export function memberName(): string {
+  const who = useTenantStore.getState().whoami;
+  return getUser() || (who?.auth_mode === "dev" && typeof who.resolved_user === "string" ? who.resolved_user : "");
+}
+
+/** Whose settings the prefs sync works on, as "tenant|user"; "" while nobody is named. */
+export function prefsOwner(): string {
+  const name = memberName();
+  return name ? `${getTenant()}|${name}` : "";
+}
+
+/** Calls `fn` when a late whoami says who this is. identityRev alone does not tell: it stays where
+ *  it is without a login, where the layout has no user in its key. Returns the stop function. */
+export function onPrefsOwnerKnown(fn: () => void): () => void {
+  let known = !!prefsOwner();
+  return useTenantStore.subscribe(() => {
+    const was = known;
+    known = !!prefsOwner();
+    if (known && !was) fn();
+  });
+}
+
+function storeHas(named: (s: TenantStore) => boolean, withinMs?: number): Promise<boolean> {
   if (named(useTenantStore.getState())) return Promise.resolve(true);
   return new Promise((done) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -263,6 +340,15 @@ export function tenantNamed(withinMs?: number): Promise<boolean> {
     if (withinMs !== undefined) timer = setTimeout(() => finish(false), withinMs);
   });
 }
+
+useTenantStore.subscribe((s, prev) => {
+  const was = memberOf(prev);
+  const now = memberOf(s);
+  if (!was && now) named = { member: now };
+  if ((s.tenant !== prev.tenant && (prev.tenant || prev.resolved)) || (was && was !== now)) {
+    useScopeSwitches.setState((c) => ({ n: c.n + 1 }));
+  }
+});
 
 // Per-member data cached outside this store must not outlive the member or tenant it was read for
 // (the Jira project keys: jiraProjects.ts).

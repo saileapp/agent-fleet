@@ -16,7 +16,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-
+	"github.com/k-k1/agent-fleet/control-plane/internal/relaypath"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/termreply"
 )
@@ -40,22 +41,7 @@ var agentRelayClient = newAgentClient(0, newAnswerTransport())
 // Agent's answer on a context the browser cannot cancel.
 const detachedAnswerBudget = 30 * time.Second
 
-// unsafeRelayPath reports whether a decoded request path (or path suffix) contains a
-// dot-dot / dot / interior-empty segment. The Agent target URL is built by string
-// concatenation, and the mux does not normalize %2e%2e%2f, so such a segment would be
-// re-interpreted on the Agent side and escape the CP's route allowlist.
-func unsafeRelayPath(path string) bool {
-	segs := strings.Split(path, "/")
-	for i, seg := range segs {
-		if seg == ".." || seg == "." {
-			return true
-		}
-		if seg == "" && i > 0 && i < len(segs)-1 {
-			return true // interior empty segment ("//")
-		}
-	}
-	return false
-}
+func unsafeRelayPath(path string) bool { return relaypath.Unsafe(path) }
 
 // relayTargetPath returns the escaped path suffix (the request path without its "/api"
 // prefix) to append to the Agent endpoint, and false when the request must be refused.
@@ -110,7 +96,7 @@ func unsafeEscapedRelayPath(esc string) bool {
 // The Control Plane never talks to tmux directly; it delegates to the Agent.
 func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolved) {
 	rt := res.rt
-	if err := scheduleDeleteGuard(r.Context(), a.mgr.store, res.mv.MembershipID, r); err != nil {
+	if err := schedsrv.DeleteGuard(r.Context(), a.mgr.store, res.mv.MembershipID, r); err != nil {
 		writeAPIErr(w, &apiError{http.StatusConflict, "schedule_in_use", err.Error()})
 		return
 	}
@@ -118,7 +104,8 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	// count as activity. Background GET polling (session list, workspace state)
 	// must NOT keep a workspace warm, or a left-open tab would defeat idle-stop —
 	// real presence is instead signalled by an attached terminal or a busy session.
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	relay, _ := relayFor(r)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !relay.passive {
 		if err := a.mgr.touchWorkspace(r.Context(), res.ws.ID); err != nil {
 			writeAPIErr(w, workspaceActivityAPIError(err))
 			return
@@ -143,7 +130,6 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 		defer u.Close() // the transport closes it too; this covers a request that never goes out
 	}
 	storedGate := auditGated(r)
-	relay, _ := relayFor(r)
 	answerAudit := relay.auditAnswer
 	reqCtx := r.Context()
 	if budget := relay.detachedBudget(); budget > 0 {

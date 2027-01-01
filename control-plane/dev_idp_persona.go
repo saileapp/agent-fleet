@@ -25,6 +25,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/consolepage"
+	"github.com/k-k1/agent-fleet/control-plane/internal/oauthwire"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -255,13 +257,13 @@ type devIdPAuthRequest struct {
 
 // devIdPIssueCode stores a code for the request and sends the browser back with it.
 func (a devIdPAPI) issueCode(w http.ResponseWriter, r *http.Request, cc devIdPClientCtx, ident store.Identity, membershipID string, req devIdPAuthRequest, profile devIdPProfile) {
-	code := "afdevcode-" + devIdPRandom(32)
+	code := "afdevcode-" + oauthwire.Random(32)
 	now := a.now()
 	fail := func(c, d string) {
 		a.redirectBack(w, r, req.redirectURI, req.state, url.Values{"error": {c}, "error_description": {d}})
 	}
 	err := a.mgr.store.InsertDevIdPGrant(r.Context(), store.DevIdPGrant{
-		Hash: devIdPHash(code), Kind: store.DevIdPGrantCode,
+		Hash: oauthwire.Hash(code), Kind: store.DevIdPGrantCode,
 		ClientID: cc.row.ClientID, WorkspaceID: cc.ws.ID, MembershipID: membershipID, IdentityID: ident.ID,
 		RedirectURI: req.redirectURI, Challenge: req.challenge, Nonce: req.nonce, Scope: req.scope,
 		Claims:    devIdPProfileJSON(devIdPScopedClaims(profile, req.scope)),
@@ -279,11 +281,11 @@ func (a devIdPAPI) issueCode(w http.ResponseWriter, r *http.Request, cc devIdPCl
 // as. The ticket is the CSRF token: it is random, bound to this member, only ever rendered into
 // this page, and the redirect target comes from the stored request, never from the form.
 func (a devIdPAPI) askConsent(w http.ResponseWriter, r *http.Request, cc devIdPClientCtx, ident store.Identity, membershipID string, req devIdPAuthRequest, personas []store.DevIdPPersona) {
-	ticket := "afdevask-" + devIdPRandom(32)
+	ticket := "afdevask-" + oauthwire.Random(32)
 	now := a.now()
 	st, _ := json.Marshal(map[string]string{"state": req.state})
 	err := a.mgr.store.InsertDevIdPGrant(r.Context(), store.DevIdPGrant{
-		Hash: devIdPHash(ticket), Kind: store.DevIdPGrantConsent,
+		Hash: oauthwire.Hash(ticket), Kind: store.DevIdPGrantConsent,
 		ClientID: cc.row.ClientID, WorkspaceID: cc.ws.ID, MembershipID: membershipID, IdentityID: ident.ID,
 		RedirectURI: req.redirectURI, Challenge: req.challenge, Nonce: req.nonce, Scope: req.scope,
 		Claims: string(st), ExpiresAt: now.Add(devIdPConsentTTL).Unix(),
@@ -316,7 +318,7 @@ func (a devIdPAPI) askConsent(w http.ResponseWriter, r *http.Request, cc devIdPC
 		pr := devIdPPersonaProfile(p)
 		data.Personas = append(data.Personas, row{ID: p.ID, Label: pr.Name, Email: pr.Email, Initial: initialOf(pr.Name)})
 	}
-	setDevIdPPageHeaders(w)
+	consolepage.SetHeaders(w)
 	_ = devIdPConsentTmpl.Execute(w, data)
 }
 
@@ -374,7 +376,7 @@ var devIdPConsentText = map[string]devIdPConsentStrings{
 }
 
 // The shell (header, tokens, card) is shared with the error pages: dev_idp_page.go.
-var devIdPConsentTmpl = template.Must(template.Must(devIdPShellTmpl.Clone()).New("consent").Parse(`<!doctype html>
+var devIdPConsentTmpl = template.Must(consolepage.Shell().New("consent").Parse(`<!doctype html>
 <html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.T.Title}}</title>
 <style>
@@ -436,22 +438,8 @@ func (a devIdPAPI) consentRefuse(w http.ResponseWriter, r *http.Request, status 
 // sameOrigin is the cross-site guard for the consent POST: a browser that sends Origin or
 // Sec-Fetch-Site must say it came from the Console origin itself. (The ticket is the real
 // defence; this refuses early and keeps the failure legible.)
-func (a devIdPAPI) sameOrigin(r *http.Request) bool { return sameConsoleOrigin(a.mgr.publicBaseURL, r) }
-
-// sameConsoleOrigin is sameOrigin for any page served on the Console origin.
-func sameConsoleOrigin(publicBaseURL string, r *http.Request) bool {
-	base, err := url.Parse(publicBaseURL)
-	if err != nil || base.Host == "" {
-		return false
-	}
-	want := base.Scheme + "://" + base.Host
-	if o := r.Header.Get("Origin"); o != "" && o != want {
-		return false
-	}
-	if sf := r.Header.Get("Sec-Fetch-Site"); sf != "" && sf != "same-origin" {
-		return false
-	}
-	return true
+func (a devIdPAPI) sameOrigin(r *http.Request) bool {
+	return consolepage.SameOrigin(a.mgr.publicBaseURL, r)
 }
 
 func (a devIdPAPI) consent(w http.ResponseWriter, r *http.Request) {
@@ -475,7 +463,7 @@ func (a devIdPAPI) consent(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "no gateway identity"})
 		return
 	}
-	g, ok, err := a.mgr.store.ConsumeDevIdPConsent(ctx, devIdPHash(ticket), a.now().Unix())
+	g, ok, err := a.mgr.store.ConsumeDevIdPConsent(ctx, oauthwire.Hash(ticket), a.now().Unix())
 	if err != nil {
 		log.Printf("dev idp: consume consent: %v", err)
 		a.consentRefuse(w, r, http.StatusInternalServerError, "store")

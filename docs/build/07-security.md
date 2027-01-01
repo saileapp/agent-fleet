@@ -138,7 +138,7 @@ The deployment's own model servers — llama.cpp, ComfyUI
 ([decisions/0071](../decisions/0071-self-hosted-inference-engines.md)) — are outside
 every workspace. **A workspace reaches one only through the CP's gateway** —
 `/engine/{key}/v1/*`, plus `GET /engine/{key}/props`, which the agent reads to learn
-the context window the running engine started with (`engine_gateway.go`):
+the context window the running engine started with (`internal/enginegw/gateway.go`):
 
 - llama-server has mutating endpoints, and ComfyUI has no authentication at all, so
   **who can reach the port is the access control**. On AWS the engine security group
@@ -437,9 +437,9 @@ data from a place they should not**.
   the person is. Including them would block every call from your own workspace.
 - **The rule also binds the places a session acts on a tenant without resolving a
   workspace** (#3450): PAT issuance (`POST /api/pat`), `tenantAdminFor`,
-  `anyTenantAdminFor` and `ingestAdminFor` run the same provider and network checks as
+  `anyTenantAdminFor` and `IngestAdminFor` run the same provider and network checks as
   request resolution (`checkTenantAdminAccess`). super_admin is exempt, as it is from the
-  network rule everywhere; `ingestAdminFor` is bound to the selected tenant (`X-AF-Tenant`)
+  network rule everywhere; `IngestAdminFor` is bound to the selected tenant (`X-AF-Tenant`)
   instead of scanning every membership for a grant. *Using* a PAT on `/mcp` stays exempt, as
   above; what bounds it is revocation (membership deactivation, an allowlist removal noticed
   on the token's next use) and the lifetime cap: the lower of `AF_PAT_MAX_DAYS` and the token's
@@ -518,13 +518,14 @@ hand-kept list drifts. The source of truth is the code, in three places:
 - the CP handlers that sign directly (`memberOriginSign` outside the relay path: work-item comment and merge,
   session handoff push);
 - on the Agent, the routes registered behind `memberorigin.Require` in `workspace/agent/routes.go`, plus the
-  conditional check on `PUT /env/ui-prefs` (`ui_prefs.go`), which asks for the mark only when a write turns a
-  member-decision switch on.
+  conditional check on `POST /env/ui-prefs/edit` (`ui_prefs.go`), which asks for the mark only when a write turns
+  a member-decision switch on. The Agent refuses `PUT /env/ui-prefs`.
 
 `workspace/agent/internal/memberorigin/signed_routes.txt` is the one checked-in list both modules are tested
 against (`TestSignedRoutesMatchRelayRows` in `control-plane`, `TestSignedRoutesMatchRequireRegistrations` in
 `workspace/agent`; the modules cannot import each other, so each checks the same file). A route signed on one
-side only fails one of the two tests.
+side only fails one of the two tests. The exception is marked `refused` in the list: the CP signs the route for
+older Agents, which still take it and ask for the mark, and this Agent answers 410 to every call.
 
 **When a new route needs the mark**: when the action is the member's own decision and a session must not be
 able to take it, because every session holds the same `AGENT_TOKEN` the relay uses. Typical cases are writes
@@ -589,9 +590,9 @@ their conversations elsewhere. Add the relay row with `sign` (or sign in the han
     `SECURITY.md` "Known residual risks").
   - **The mark protects routes, not files.** A session can write any file the Agent's uid can, so the
     store's files and other state files are not covered. `~/.config/agent-fleet/ui-prefs.json` is one: the
-    mark on `PUT /env/ui-prefs` guards the route, and a session that edits the file directly is not stopped
-    by it. The switch the route guards today is Muse Code's contributor mode (the background memory review's
-    switch went with the review, ADR 0130 decision 2); for it, the mark keeps a session from using the
+    mark on the routes that write it guards the routes, and a session that edits the file directly is not stopped
+    by it. The switches they guard are Muse Code's contributor mode, the memory consolidator, the scheduled
+    memory lint and the skill curator (`prefsNeedMark`); for them, the mark keeps a session from using the
     route, not from writing the file.
   - It is as strong as the CP's member authentication (nothing under `AUTH=dev`); a compromised CP is out of
     scope.
@@ -621,7 +622,7 @@ client secret is bound the same way to its issuer and client id.
 agent then writes the same store as `secrets.json`, unencrypted. That is the intent under
 `AUTH=dev` (which is itself opt-in outside native, above). Under any other `AUTH` the CP starts anyway but logs a `WARNING` at start-up and
 lists `plaintext_secrets` in `deployment_warnings` on a super_admin's `GET /api/admin/tenants`,
-which the Console's admin modal shows as a banner (`master_key_guard.go`). It warns rather
+which the Console shows as a banner in the Deployment settings (`master_key_guard.go`). It warns rather
 than refuses so that a deployment already running without a key is not stopped by an upgrade:
 setting the key later is not transparent. A running workspace keeps the environment it was
 started with, so it has no `AF_SECRET_KEY` until it is stopped and started again (`Start` on a
@@ -667,7 +668,7 @@ Policy: a **new** key derived from the master key is derived with HKDF-SHA256 (R
 | `af-git-token-sign/v1` | git HTTP token (`git_http.go`) |
 | `af-git-oauth-token-sign/v1` | Git OAuth bridge token (`git_oauth_bridge.go`) |
 | `af-memo-token-sign/v1` | memo token (`internal/memosrv/bridge.go`) |
-| `af-schedule-token-sign/v1` | schedule token (`schedule_bridge.go`) |
+| `af-schedule-token-sign/v1` | schedule token (`internal/schedsrv/bridge.go`) |
 | `af-mcp-token-sign/v1` | MCP token (`internal/mcpsrv/mcp_server_bridge.go`) |
 | `af-docs-token-sign/v1` | docs token (`docs_bridge.go`) |
 | `af-engine-token-sign/v1` | engine token (`engine_token.go`) |
@@ -743,7 +744,7 @@ Implemented:
   deployment-wide mode (`egress_mode`). **An AI may only propose; a human approves** —
   nothing is applied automatically. The served policy (`GET /internal/egress/policy`) also
   always carries the CP's own hosts, those of `PUBLIC_BASE_URL` and `AF_CP_INTERNAL_URL`
-  (`cpEgressHosts`), as exact hosts outside that table: a workspace reaches the public base
+  (`egresssrv.CPHosts`), as exact hosts outside that table: a workspace reaches the public base
   through the egress path (on the AWS gateway its 443 is intercepted whatever `NO_PROXY` says),
   so no allowlist edit may cut it off from its CP (#2742). The Admin list shows them as built-in.
   The entry is a whole host (any port or path), it lifts none of the gateway's port and

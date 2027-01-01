@@ -159,6 +159,16 @@ describe("sessions store", () => {
     });
   });
 
+  it("publishes the rows together with whose they are", () => {
+    const seen: (string | null)[] = [];
+    const off = useSessionsStore.subscribe((st, was) => void (st.sessions !== was.sessions && seen.push(st.owner)));
+    useSessionsStore.getState().applyList([row("sowner1", true)] as never, "a");
+    useSessionsStore.getState().applyList([row("sowner2", true)] as never, "b");
+    off();
+    expect(seen).toEqual(["a", "b"]);
+    useSessionsStore.setState({ owner: null });
+  });
+
   it("keeps the last known list when a refresh fails", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("ssko6g5", false)] }));
     await useSessionsStore.getState().refresh();
@@ -230,6 +240,18 @@ describe("sessions store", () => {
     releaseA(jsonResponse({ sessions: [row("s1", true)] }));
     await a;
     expect(useSessionsStore.getState().sessions.map((s) => s.alive)).toEqual([false]);
+  });
+
+  it("names the user in the reason when another one signed in", async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: { code: "signed_in_as_other", message: "x" } }), { status: 403 }));
+    const { setUser } = await import("../../core/api/client.ts");
+    setUser("first");
+    try {
+      await expect(useSessionsStore.getState().start("ssko6g5")).resolves.toBe(false);
+    } finally {
+      setUser("");
+    }
+    expect(toastMock.mock.calls[0][0]).toBe(tMaybe("err.signed_in_as_other", { user: "first" }));
   });
 
   it("reports a failed resume instead of swallowing it", async () => {

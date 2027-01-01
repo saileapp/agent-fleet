@@ -13,23 +13,11 @@ import { kindColorClasses } from "../../../lib/sessionkind.ts";
 
 // Colored 2-char badge per provider, matching the session kind badge colors so a
 // provider reads the same color wherever it appears. Agent abbreviations come from
-// the registry (single source — `short`); the git/ops providers below aren't agents.
+// the registry (single source — `short`); the cards below aren't agents.
 export const BADGE_SHORT: Record<string, string> = {
   ...Object.fromEntries(Object.values(AGENTS).map((a) => [a.id, a.short])),
-  github: "gh",
-  bitbucket: "bb",
-  pagerduty: "pd",
-  discord: "dc",
-  slack: "sl",
-  teams: "te",
-  grafana: "gf",
-  jira: "ji",
-  cloudwatch: "cw",
-  aws: "aw",
-  zabbix: "zb",
-  svn: "sv",
   internal: "ig",
-  // Model credentials cards with no brand of their own (ADR 0138 D16).
+  // Credential cards with no brand of their own (ADR 0138 D16).
   "provider-keys": "ky",
   "af-engine": "en",
 };
@@ -43,8 +31,7 @@ export const BADGE_SHORT: Record<string, string> = {
 // note `agy`, whose mark is "antigravity". A service's vendored file is named after the card's
 // own id, so the id IS the key and no table is needed.
 //
-// What stays a monogram: `svn` (the Subversion mark is unreadable at this size — see
-// lib/brandicons) and `internal` (internal repositories are not a brand).
+// What stays a monogram: `internal` (internal repositories are not a brand).
 const AGENT_BADGE: Record<string, string> = Object.fromEntries(
   Object.values(AGENTS)
     .filter((a) => a.icon.startsWith(BRAND_PREFIX))
@@ -140,7 +127,7 @@ export function ReauthButton({ onClick, disabled }: { onClick: () => void; disab
 export type ConnPhase = "ok" | "checking" | "failed";
 export const ConnChecking = createContext<ConnPhase>("ok");
 
-// CardNote is a line Model credentials adds under a card's head: its "Usable by" (ADR 0138 D6).
+// CardNote is a line under the head of a credential's card: its "Usable by" (ADR 0138 D6).
 // A context rather than a prop, so every card gets it without each one passing it along.
 export const CardNote = createContext<ReactNode>(null);
 
@@ -149,18 +136,21 @@ export function ProviderCard({
   name,
   status,
   children,
+  "data-settings-item": item,
 }: {
   id: string;
   name: string;
   status: ReactNode;
   children?: ReactNode;
+  /** The card's entry in the settings list (../items). */
+  "data-settings-item"?: string;
 }) {
-  const icon = id === "forge" ? "server" : badgeBrand(id);
+  const icon = badgeBrand(id);
   const phase = useContext(ConnChecking);
   const note = useContext(CardNote);
   const tr = useT();
   return (
-    <div className="p-card" data-settings-target={id}>
+    <div className="p-card" data-settings-target={id} data-settings-item={item}>
       <div className="p-head">
         <span className={"p-badge pb-" + id + " " + kindColorClasses(id, "p-badge")}>
           {icon ? <Icon name={icon} /> : BADGE_SHORT[id]}
@@ -200,12 +190,12 @@ export function Hint({ children }: { children: ReactNode }) {
 // not instance- or subdomain-specific (so PagerDuty / Grafana, whose pages are
 // relative to the user's instance, don't get one). Matches the .flow-link style the
 // cards already use, with the link-external icon from the WS-bar "manage" links.
-export function IssueLink({ url }: { url: string }) {
+export function IssueLink({ url, label }: { url: string; label?: string }) {
   const tr = useT();
   return (
     <a href={url} target="_blank" rel="noopener" className="flow-link p-issue">
       <Icon name="link-external" className="p-issue-ic" />
-      {tr("provider.issue_link")}
+      {label ?? tr("provider.issue_link")}
     </a>
   );
 }

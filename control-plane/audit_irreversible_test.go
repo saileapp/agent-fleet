@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -221,14 +222,14 @@ func TestEngineModelPurgeRefusesWithoutAnAuditRecord(t *testing.T) {
 		BaseModel: "flux1", Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/tmp.safetensors"}}}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
-	a.mgr.store = auditFailingStore{st, failEveryAudit}
+	e.Catalog.Invalidate()
+	a.Store = auditFailingStore{st, failEveryAudit}
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("DELETE", "/api/admin/engines/image/models/tmp-model?purge=1", nil)
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "tmp-model")
-	a.deleteModel(rec, r, store.Identity{ID: "u1"})
+	a.DeleteModel(rec, r, store.Identity{ID: "u1"})
 	wantAuditUnavailable(t, "purge", rec)
 	rows, err := st.ListEngineModels(t.Context(), "image")
 	if err != nil || len(rows) != 1 {
@@ -262,16 +263,16 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name       string
-		setup      func(a *engineAdminAPI, e *engineRuntimeState)
+		setup      func(a *engineadmin.Panel, e *engineRuntimeState)
 		wantStatus int
 		wantDetail string
 	}{
-		{"published", func(*engineAdminAPI, *engineRuntimeState) {}, http.StatusOK, "no ingest task"},
-		{"publish fails", func(_ *engineAdminAPI, e *engineRuntimeState) {
-			e.ssm, e.activeParam = failingSSMWriter{}, "/af/engines/image/active"
+		{"published", func(*engineadmin.Panel, *engineRuntimeState) {}, http.StatusOK, "no ingest task"},
+		{"publish fails", func(_ *engineadmin.Panel, e *engineRuntimeState) {
+			e.SSM, e.ActiveParam = failingSSMWriter{}, "/af/engines/image/active"
 		}, http.StatusBadGateway, "the active set was not published: "},
-		{"catalogue unreadable", func(a *engineAdminAPI, _ *engineRuntimeState) {
-			a.mgr.store = catalogUnreadableStore{a.mgr.store}
+		{"catalogue unreadable", func(a *engineadmin.Panel, _ *engineRuntimeState) {
+			a.Store = catalogUnreadableStore{a.Store}
 		}, http.StatusOK, "whether it had files is unknown"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -280,14 +281,14 @@ func TestEngineModelPurgeWritesOnePairWithTheAnsweredOutcome(t *testing.T) {
 				BaseModel: "flux1", Files: []store.EngineModelFile{{Flag: "--diffusion-model", S3Key: "image/diffusion_models/tmp.safetensors"}}}); err != nil {
 				t.Fatal(err)
 			}
-			e.catalog.invalidate()
+			e.Catalog.Invalidate()
 			c.setup(&a, e)
 
 			rec := httptest.NewRecorder()
 			r := httptest.NewRequest("DELETE", "/api/admin/engines/image/models/tmp-model?purge=1", nil)
 			r.SetPathValue("key", "image")
 			r.SetPathValue("id", "tmp-model")
-			a.deleteModel(rec, r, store.Identity{ID: "u1"})
+			a.DeleteModel(rec, r, store.Identity{ID: "u1"})
 			if rec.Code != c.wantStatus {
 				t.Fatalf("purge = %d %s, want %d", rec.Code, rec.Body.String(), c.wantStatus)
 			}

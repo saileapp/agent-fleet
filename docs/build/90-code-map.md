@@ -65,7 +65,7 @@ as its context (the root `.dockerignore`).
 | Concern | Where to start |
 |---|---|
 | Sign-in | `oauth.go` (the flow and the login session), `tenant_login.go` (per-tenant login rules), `oauth_link.go` (linking a second sign-in method). The IdP adapters and the registry of tenant-defined providers are `internal/auth` |
-| Git-provider and Jira OAuth | `oauth_bitbucket.go`, `oauth_github_device.go`, `oauth_jira.go`, `tenant_git_oauth*.go`, `git_oauth_bridge.go` ([08 §8.4.1](08-integrations.md#841-the-oauth-apps-belong-to-the-tenant)) |
+| Git-provider, Jira and Teams OAuth | `internal/connectsrv`, `internal/teamssignin`, `tenant_git_oauth*.go`, `git_oauth_bridge.go`, `internal/tokengrant`, `internal/githubapp` ([08 §8.4.1](08-integrations.md#841-the-oauth-apps-belong-to-the-tenant)) |
 | Tenants, identities, memberships | `resolver.go`, `manager.go`, `pat.go`, `system_tenant.go`. The tenant and membership HTTP layer is `internal/tenantsrv` |
 | Workspace lifecycle | `workspace_*.go`, `agent_client.go`, `agent_dial.go`. The runtime adapters (docker, native, ecs, ecs-ec2) are `internal/runtime` ([03 §3.3](03-control-plane.md#33-the-manager-and-the-runtime-abstraction)) |
 | Relaying to the agent | `proxy.go` (REST, the SSE stream, the terminal WebSocket), `preview*.go`, `browser.go`, `fs_file_proxy.go` |
@@ -73,17 +73,18 @@ as its context (the root `.dockerignore`).
 | Store | `internal/store`: `store.go` is the port (the `Store` union), each domain's row types, sub-interface and SQL sit together in `store_<domain>.go`, `store_sql.go` is the shared SQL, `store_sqlite.go` and `store_postgres.go` the dialects, each embedding its own migration directory ([06 §6.1](06-data.md#61-store-layout)) |
 | Keys | `custodian.go`, `dek.go` |
 | Internal git | `internal_git*.go`, `git_http.go`, `git_lfs*.go`, `git_gc.go` ([91](91-internal-git.md)) |
-| Egress | `egress*.go` ([03 §3.8](03-control-plane.md#38-the-cps-half-of-egress-control)) |
+| Egress | `internal/egresssrv` (seam: `egress_wiring.go`) ([03 §3.8](03-control-plane.md#38-the-cps-half-of-egress-control)) |
 | Endpoints the agent calls under `/internal/` | `*_bridge.go`, for example docs, memos, schedules and AWS profiles ([05 §5.2](05-api.md#52-the-internal-surface)) |
 | Audit, metrics, usage, cost | `audit.go` (the read side; the write side is `auditActionTarget`, from each relay row's `audit` in `relays_*.go`), `claude_audit.go`, `metrics.go`, `usage*.go`, `cloudcost.go`, `cost_*.go` |
-| Memos, notifications, schedules | `internal/memosrv` (its seam is `memo_wiring.go`), `notification.go`, `schedule*.go`, `scheduler*.go` ([03 §3.6](03-control-plane.md#36-the-memo-queue), [§3.7](03-control-plane.md#37-background-jobs)) |
+| Workspace SSH (sign-in, relay, devices) | `internal/sshsrv` (its seam is `ssh_wiring.go`) ([decisions/0152](../decisions/0152-workspace-ssh.md)) |
+| Memos, notifications, schedules | `internal/memosrv` (its seam is `memo_wiring.go`), `notification.go`, `internal/schedsrv` (its seam is `schedule_wiring.go`) ([03 §3.6](03-control-plane.md#36-the-memo-queue), [§3.7](03-control-plane.md#37-background-jobs)) |
 | What the renewed Assistant speaks from, the Control Plane's half | `internal/assistfacts` ([05](05-api.md)) |
-| MCP | `internal/mcpsrv` (the tool server at `/mcp` and the tenant's server distribution) and `mcp_wiring.go` ([03 §3.5](03-control-plane.md#35-the-mcp-server)) |
-| Self-hosted engines | `engines.go` and `engine_*.go`; the gateway a workspace calls is `engine_gateway.go` ([03 §3.9](03-control-plane.md#39-self-hosted-engines)) |
-| Text-to-speech | `tts*.go`, `enkana*.go` |
+| MCP | `internal/mcpsrv` (the tool server at `/mcp` and the tenant's server distribution), `internal/mcpoauth` (the OAuth server that signs clients in to `/mcp`), `internal/mcpsignin` (the sign-in to registered MCP servers) and their seam `mcp_wiring.go` ([03 §3.5](03-control-plane.md#35-the-mcp-server)) |
+| Self-hosted engines | `engines.go` and `engine_*.go`; the model catalogue is `internal/enginecatalog`, starting and stopping them on demand `internal/enginectl`, buying their GPU boxes `internal/enginefleet`, reading the engine table `internal/enginetable`, the job that takes a model in `internal/engineingest`, the accounts models are fetched with `internal/enginetoken`, reading Hugging Face and Civitai `internal/modelsource`, reading a model file's own header `internal/modelfile`, looking into the model bucket `internal/modelstore`, what a ComfyUI engine may be asked `internal/comfyguard`, calling an engine's own URL (health, loaded models, discovery) `internal/enginedial`, an engine as this process runs it, with the choice of its box and the table reload, `internal/enginerun`, and the admin panel `internal/engineadmin`, whose routes are mounted in `engine_admin_routes.go`; the gateway a workspace calls is `internal/enginegw`, mounted in `engines.go` ([03 §3.9](03-control-plane.md#39-self-hosted-engines)) |
+| Text-to-speech | `internal/ttssrv` (seam: `tts_wiring.go`) |
 | Sharing and handoff | `session_share*.go`, `session_handoff.go` |
-| Work items | `workitems*.go` |
-| The guide in containers | `workspace_docs.go` (staging) and `docs_bridge.go` (the pull path) |
+| Work items | `internal/workitemsrv` (seam: `workitems_wiring.go`) |
+| The guide in containers | `internal/guidestage` (staging) and `docs_bridge.go` (the pull path) |
 | Idle stop | `reaper.go` (with `connRegistry`), `internal/agentsession/activity.go`, `idle_forecast.go` |
 
 ## 90.4 `workspace/agent/`
@@ -100,11 +101,13 @@ package's files (and its `deps.go`, where it has one) say what it holds.
 | Sessions: lifecycle, tmux, driver switching, turns, IO, transcript, titles, spawn, peers | `internal/sessionx`. The session model (wire, metadata, the `Kind*` constants) is `internal/session`, and the live state store is `internal/status` |
 | One agent kind | `internal/agents/<kind>`, one package per kind, shell and ssm included. Kinds are registered in `internal/agentreg` (kind → Agent) and listed, capability-free, in `internal/kinds`, which the packages below the agent packages (bridge, mcpreg) can import. The shared interfaces are `internal/agents`. Adding a kind: [20](20-add-an-agent.md) and [04 §4.3](04-agent.md#43-the-pattern-for-integrating-a-kind) |
 | The managed-only kinds (`ManagedOnly` in `internal/agents`) | lcpp: `internal/harness` and its MCP client `internal/mcpc`. muse: `internal/msp` (the protocol) |
-| Chat and assistants | `internal/chatx`, `internal/assistants`; `assistants.go` embeds the built-in knowledge (`knowledge/af-usage.md`) |
+| Chat and assistants | `internal/chatx`, `internal/assistants`; `assistants.go` embeds the built-in knowledge (`knowledge/af-usage.md`, and `knowledge/settings-links.md`, generated by the Console) |
 | What the renewed Assistant speaks from (facts and extracts, no model) | `internal/assistfacts` ([04 §4.5](04-agent.md#45-chat-and-assistants-a-headless-cli)) |
+| The renewed Assistant's main conversation | `internal/assistmain`; its view is the Console's `features/assistant/` ([04 §4.5](04-agent.md#the-main-conversation)) |
 | Chat bridge | `internal/bridge`, `bridge_operator.go`, `connections_slack.go` |
 | Browser pane | `internal/browserx` ([04 §4.10](04-agent.md#410-the-browser-manager)) |
 | Agent memory | `internal/memoryx` |
+| The member's projects (ADR 0158): the definitions and whether a listed repository is still the one that was linked | `internal/projectx` |
 | Usage ledger | `internal/usagex`, `usage_*.go` |
 | Git and the filesystem | `internal/gitx`, `fs*.go`, `fetch_loop.go`, `cred_helper.go`, `connections.go`, `repo_jobs.go`, `worktree_*.go`, `svn*.go` |
 | MCP | `internal/mcpx` (the in-container `af` server, `workspace-agent mcp-stdio`, and the registry's REST face), `internal/mcpreg` (the registry and the per-CLI config writers), `internal/mcpproj` and `internal/projcfg` (a working copy's own project-scope files) |

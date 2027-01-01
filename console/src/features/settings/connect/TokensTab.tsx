@@ -1,26 +1,29 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useCallback, useEffect, useState } from "react";
-import { DirectionNote } from "../parts/DirectionNote.tsx";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { rel } from "../../../core/api/client.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
-import { assertBody } from "../workspace/workspaceApi.ts";
+import { usePageReads } from "./useAnswer.ts";
 import { Row } from "../parts/controls.tsx";
 import { fmtDate } from "./tokenDate.ts";
 import { endpointLabel } from "./tokenEndpoint.ts";
-import { ConnectedApps } from "./ConnectedApps.tsx";
+import { ConnectSection } from "./ConnectFrame.tsx";
+import type { ConnectLists } from "./connectLists.ts";
 import { createPat, deletePat, listPats, type PatIssued, type PatToken } from "./connectApi.ts";
 import { RecentCalls } from "./RecentCalls.tsx";
 import { TokenCapabilities } from "./TokenCapabilities.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 // TokensTab issues and revokes Personal Access Tokens for the MCP endpoint
 // (docs/decisions/0006, P3-6). A token carries the issuer's identity+membership;
 // role is resolved live at call time, scope is fixed here and capped at the
 // issuer's ceiling. The secret is shown exactly once.
 
-export function TokensTab() {
+/** `lists` is what the list of connections knows: the page tells it what it reads. It reads again when
+ *  `fresh` changes. */
+export function TokensTab({ lists, fresh }: { lists?: Pick<ConnectLists, "tokens">; fresh?: string } = {}) {
   const askConfirm = useConfirm();
   const toast = useToast();
   const tr = useT();
@@ -33,6 +36,8 @@ export function TokensTab() {
   const [scope, setScope] = useState("write");
   const [ttl, setTtl] = useState("90");
   const [endpoint, setEndpoint] = useState("mcp");
+  // Issuing a token clears the name and leaves the choices as they are for the next one.
+  const [issuedWith, setIssuedWith] = useState({ scope, ttl, endpoint });
   const [issued, setIssued] = useState<PatIssued | null>(null); // the once-shown secret
   const [busy, setBusy] = useState(false);
 
@@ -40,26 +45,37 @@ export function TokensTab() {
   // it is none of them. The selection falls back to 90 days, or to the cap when 90 is not offered.
   const ttlOptions = [90, 30, 365].filter((d) => d <= maxTtl);
   if (!ttlOptions.includes(maxTtl)) ttlOptions.push(maxTtl);
-  const ttlValue = ttlOptions.includes(parseInt(ttl, 10)) ? ttl : String(ttlOptions.includes(90) ? 90 : maxTtl);
+  const offeredTtl = (v: string) => (ttlOptions.includes(parseInt(v, 10)) ? v : String(ttlOptions.includes(90) ? 90 : maxTtl));
+  const ttlValue = offeredTtl(ttl);
+  useReportEdited([name, scope, ttlValue, endpoint], ["", issuedWith.scope, offeredTtl(issuedWith.ttl), issuedWith.endpoint]);
   const ttlLabel = (d: number) =>
     d === 90 ? tr("tokens.ttl_90") : d === 30 ? tr("tokens.ttl_30") : d === 365 ? tr("tokens.ttl_365") : tr("tokens.ttl_n", { n: d });
 
-  const load = useCallback(() => {
+  const report = lists?.tokens.set;
+  const held = useRef<PatToken[]>([]);
+  held.current = tokens ?? lists?.tokens.value ?? [];
+  const begin = usePageReads(lists?.tokens);
+  const load = useCallback((wrote = false) => {
+    const read = begin(wrote);
     setErr("");
     listPats()
       .then((res) => {
         if (res && !isOk(res)) {
-          setErr(res.error.message || tr("tokens.fetch_failed"));
+          if (read.failed()) setErr(res.error.message || tr("tokens.fetch_failed"));
           return;
         }
-        assertBody(res);
-        setTokens(res.tokens || []);
+        // A reply with no list must not read as "no tokens".
+        if (!Array.isArray(res?.tokens)) throw new Error("no list");
+        if (!read.ok(res.tokens)) return;
+        setTokens(res.tokens);
         if (res.ceiling) setCeiling(res.ceiling);
         if (res.max_ttl_days && res.max_ttl_days > 0) setMaxTtl(res.max_ttl_days);
       })
-      .catch(() => setErr(tr("tokens.load_failed")));
-  }, [tr]);
-  useEffect(load, [load]);
+      .catch(() => {
+        if (read.failed()) setErr(tr("tokens.load_failed"));
+      });
+  }, [tr, begin]);
+  useEffect(() => load(), [load, fresh]);
 
   const create = async () => {
     setBusy(true);
@@ -76,7 +92,16 @@ export function TokensTab() {
     }
     setIssued(res);
     setName("");
-    load();
+    setIssuedWith({ scope, ttl, endpoint });
+    // The new token is known without the read below. Were that to fail, the list would be in doubt while it is
+    // empty, and the page hidden with the value that is shown only once.
+    const { token: _secret, id, ...rest } = res ?? { token: "" };
+    if (id) {
+      const now = [...held.current.filter((x) => x.id !== id), { id, ...rest }];
+      setTokens(now);
+      report?.(now);
+    }
+    load(true);
   };
 
   const revoke = async (id: string) => {
@@ -88,7 +113,7 @@ export function TokensTab() {
     });
     if (!ok) return;
     await deletePat(id);
-    load();
+    load(true);
   };
 
   // The memory endpoint offers no admin tier, so leaving it selected would show one scope and
@@ -127,11 +152,10 @@ export function TokensTab() {
 
   return (
     <div className="display-settings">
-      <DirectionNote text="tokens.direction" linkLabel="tokens.direction_link" target="mcp" />
       <p className="muted ds-note">{tr("tokens.intro")}</p>
 
       {issued && (
-        <div className="pat-issued">
+        <div className="pat-issued" data-settings-item="tokens.issue">
           <div className="pat-issued-head">✅ {tr("tokens.issued_head")}</div>
           <p className="muted ds-note">{tr("tokens.session_warning")}</p>
           <code className="pat-secret">{issued.token}</code>
@@ -163,9 +187,54 @@ export function TokensTab() {
         </div>
       )}
 
+      {err && <p className="muted pad">{err}</p>}
+      {tokens?.length === 0 && <p className="muted ds-note">{tr("connpage.no_entries")}</p>}
+      {tokens && tokens.length > 0 && (
+        <div className="conn-table">
+          <table className="pat-table" data-settings-item="tokens.list">
+            <thead>
+              <tr>
+                <th>{tr("tokens.name")}</th>
+                <th>{tr("tokens.endpoint")}</th>
+                <th>{tr("tokens.scope")}</th>
+                <th>{tr("tokens.th_expiry")}</th>
+                <th>{tr("tokens.th_last_used")}</th>
+                <th />
+              </tr>
+            </thead>
+            {tokens.map((t) => (
+              <tbody key={t.id}>
+                <tr className={t.revoked ? "pat-revoked" : ""}>
+                  <td>{t.name || tr("tokens.unnamed")}</td>
+                  <td className="conn-wrap">{endpointLabel(tr, t.endpoint)}</td>
+                  <td>{t.scope}</td>
+                  <td>{fmtDate(t.expires_at) || tr("tokens.ttl_never")}</td>
+                  <td>{fmtDate(t.last_used_at) || "—"}</td>
+                  <td>
+                    {t.revoked ? (
+                      <span className="muted">{tr("tokens.revoked")}</span>
+                    ) : (
+                      <button type="button" className="btn-ghost" onClick={() => revoke(t.id)}>
+                        {tr("tokens.revoke")}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                {!t.revoked && (
+                  <tr>
+                    <td colSpan={6}><RecentCalls url={`api/pat/${encodeURIComponent(t.id)}/calls`} /></td>
+                  </tr>
+                )}
+              </tbody>
+            ))}
+          </table>
+        </div>
+      )}
+
+      <ConnectSection title="tokens.issue">
       <p className="muted ds-note">{tr("tokens.session_warning")}</p>
 
-      <div className="pat-form">
+      <div className="pat-form" data-settings-item="tokens.issue">
         <Row label={tr("tokens.name")}>
           <input {...NO_AUTOFILL}
             type="text"
@@ -222,50 +291,9 @@ export function TokensTab() {
         <code>{memoryURL}</code>
         {tr("tokens.mcp_memory_endpoint_post")}
       </p>
+      </ConnectSection>
 
       <TokenCapabilities />
-
-      {err && <p className="muted pad">{err}</p>}
-      {tokens && tokens.length > 0 && (
-        <table className="pat-table">
-          <thead>
-            <tr>
-              <th>{tr("tokens.name")}</th>
-              <th>{tr("tokens.endpoint")}</th>
-              <th>{tr("tokens.scope")}</th>
-              <th>{tr("tokens.th_expiry")}</th>
-              <th>{tr("tokens.th_last_used")}</th>
-              <th />
-            </tr>
-          </thead>
-          {tokens.map((t) => (
-            <tbody key={t.id}>
-              <tr className={t.revoked ? "pat-revoked" : ""}>
-                <td>{t.name || tr("tokens.unnamed")}</td>
-                <td>{endpointLabel(tr, t.endpoint)}</td>
-                <td>{t.scope}</td>
-                <td>{fmtDate(t.expires_at) || tr("tokens.ttl_never")}</td>
-                <td>{fmtDate(t.last_used_at) || "—"}</td>
-                <td>
-                  {t.revoked ? (
-                    <span className="muted">{tr("tokens.revoked")}</span>
-                  ) : (
-                    <button type="button" className="btn-ghost" onClick={() => revoke(t.id)}>
-                      {tr("tokens.revoke")}
-                    </button>
-                  )}
-                </td>
-              </tr>
-              {!t.revoked && (
-                <tr>
-                  <td colSpan={6}><RecentCalls url={`api/pat/${encodeURIComponent(t.id)}/calls`} /></td>
-                </tr>
-              )}
-            </tbody>
-          ))}
-        </table>
-      )}
-      <ConnectedApps />
     </div>
   );
 }

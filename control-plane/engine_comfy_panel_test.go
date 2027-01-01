@@ -9,52 +9,16 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginedial"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
-
-// comfyAuthStub is a ComfyUI that records the Authorization header of every health probe.
-type comfyAuthStub struct {
-	*httptest.Server
-	mu    sync.Mutex
-	auths []string
-}
-
-func newComfyAuthStub(t *testing.T) *comfyAuthStub {
-	t.Helper()
-	s := &comfyAuthStub{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.auths = append(s.auths, r.Header.Get("Authorization"))
-		s.mu.Unlock()
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	t.Cleanup(s.Close)
-	return s
-}
-
-func (s *comfyAuthStub) lastAuth(t *testing.T) string {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.auths) == 0 {
-		t.Fatalf("%s was never asked anything", s.URL)
-	}
-	return s.auths[len(s.auths)-1]
-}
-
-func (s *comfyAuthStub) calls() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.auths)
-}
 
 // comfyPanelManager is a manager with a store and a master key, so the key is really sealed.
 func comfyPanelManager(t *testing.T) (*manager, store.Store) {
@@ -79,25 +43,25 @@ func comfyPanelEnv(t *testing.T, kv map[string]string) {
 	}
 }
 
-func comfyPanelCall(t *testing.T, a engineAdminAPI, method, body string) (int, string) {
+func comfyPanelCall(t *testing.T, a engineadmin.Panel, method, body string) (int, string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(method, "/api/admin/engines/comfy-lan", strings.NewReader(body))
 	who := store.Identity{ID: "u-root"}
 	switch method {
 	case "GET":
-		writeJSON(rec, http.StatusOK, a.comfyLanStatus(r.Context()))
+		writeJSON(rec, http.StatusOK, a.ComfyLanStatus(r.Context()))
 	case "PUT":
-		a.putComfyLan(rec, r, who)
+		a.PutComfyLan(rec, r, who)
 	case "DELETE":
-		a.deleteComfyLan(rec, r, who)
+		a.DeleteComfyLan(rec, r, who)
 	}
 	return rec.Code, rec.Body.String()
 }
 
-func comfyStatusOf(t *testing.T, body string) engineComfyLanStatus {
+func comfyStatusOf(t *testing.T, body string) engineadmin.ComfyLanStatus {
 	t.Helper()
-	var s engineComfyLanStatus
+	var s engineadmin.ComfyLanStatus
 	if err := json.Unmarshal([]byte(body), &s); err != nil {
 		t.Fatalf("status %q: %v", body, err)
 	}
@@ -118,7 +82,7 @@ func TestEngineComfyURLValid(t *testing.T) {
 		"HTTP://192.0.2.20:8188/":        "HTTP://192.0.2.20:8188",
 		"http://[2001:db8::1]:8188/base": "http://[2001:db8::1]:8188/base",
 	} {
-		got, aerr := engineComfyURLValid(in)
+		got, aerr := engineadmin.ComfyURLValid(in)
 		if aerr != nil || got != want {
 			t.Errorf("engineComfyURLValid(%q) = %q, %v; want %q", in, got, aerr, want)
 		}
@@ -138,7 +102,7 @@ func TestEngineComfyURLValid(t *testing.T) {
 		"mailto:root@comfy.lan":       errCodeEngineComfyURLInvalid,
 		"http://h:8188 http://other/": errCodeEngineComfyURLInvalid,
 	} {
-		if _, aerr := engineComfyURLValid(in); aerr == nil || aerr.code != code {
+		if _, aerr := engineadmin.ComfyURLValid(in); aerr == nil || aerr.Code != code {
 			t.Errorf("engineComfyURLValid(%q) = %v, want %s", in, aerr, code)
 		}
 	}
@@ -155,36 +119,36 @@ func TestComfyPanelWinsOverEnvAtBootAndNeverGetsTheEnvKey(t *testing.T) {
 	})
 	mgr, _ := comfyPanelManager(t)
 	ctx := context.Background()
-	p := newEngineComfyPanel(mgr)
+	p := engineComfyPanelOf(mgr)
 
 	for _, tc := range []struct{ key, wantAuth string }{
 		{"panel-secret", "Bearer panel-secret"},
 		{"", ""},
 	} {
-		rec := engineComfyRecord{URL: panelSrv.URL, By: "u-root"}
+		rec := engineadmin.ComfyRecord{URL: panelSrv.URL, By: "u-root"}
 		if tc.key != "" {
-			var aerr *apiError
-			if rec.KeyEnc, rec.KeyRef, aerr = p.seal(ctx, tc.key); aerr != nil {
+			var aerr *engineadmin.APIError
+			if rec.KeyEnc, rec.KeyRef, aerr = p.Seal(ctx, tc.key); aerr != nil {
 				t.Fatalf("seal: %v", aerr)
 			}
 		}
-		if aerr := p.save(ctx, rec); aerr != nil {
+		if aerr := p.Save(ctx, rec); aerr != nil {
 			t.Fatalf("write: %v", aerr)
 		}
 		reg := newEngineRegistry(ctx, mgr)
-		e := reg.get("image")
-		if e == nil || e.def.URL != panelSrv.URL || e.def.Origin != engineOriginPanel {
+		e := reg.Get("image")
+		if e == nil || e.Def.URL != panelSrv.URL || e.Def.Origin != engineOriginPanel {
 			t.Fatalf("key %q: image row = %+v, want the panel's %s", tc.key, e, panelSrv.URL)
 		}
 		if !engineHealthy(ctx, e) {
 			t.Fatal("the panel's ComfyUI was not reached")
 		}
-		if got := panelSrv.lastAuth(t); got != tc.wantAuth {
+		if got := panelSrv.LastAuth(t); got != tc.wantAuth {
 			t.Errorf("panel key %q: the panel's host was sent Authorization %q, want %q", tc.key, got, tc.wantAuth)
 		}
 	}
-	if envSrv.calls() != 0 {
-		t.Errorf("the environment's host was asked %d time(s) while the panel holds the role", envSrv.calls())
+	if envSrv.Calls() != 0 {
+		t.Errorf("the environment's host was asked %d time(s) while the panel holds the role", envSrv.Calls())
 	}
 }
 
@@ -195,22 +159,22 @@ func TestComfyPanelFirstSaveOnACPWithNoEngines(t *testing.T) {
 	comfyPanelEnv(t, nil)
 	mgr, _ := comfyPanelManager(t)
 	reg := newEngineRegistry(context.Background(), mgr)
-	if reg == nil || reg.get("image") != nil {
+	if reg == nil || reg.Get("image") != nil {
 		t.Fatalf("registry = %+v, want an empty one", reg)
 	}
-	a := engineAdminAPI{memberAuth{mgr}, reg, mgr.store}
+	a := newEngineAdminAPI(mgr, reg, mgr.store)
 	if code, body := comfyPanelCall(t, a, "PUT", `{"url":"`+srv.URL+`/","key":"k1"}`); code != http.StatusOK {
 		t.Fatalf("PUT = %d %s", code, body)
 	}
-	e := reg.get("image")
-	if e == nil || e.def.URL != srv.URL || e.apiKey != "k1" || !e.def.External() {
+	e := reg.Get("image")
+	if e == nil || e.Def.URL != srv.URL || e.APIKey != "k1" || !e.Def.External() {
 		t.Fatalf("after the save the image row is %+v", e)
 	}
 	// Cleared with nothing to fall back to: the role goes away again.
 	if code, body := comfyPanelCall(t, a, "DELETE", ""); code != http.StatusOK {
 		t.Fatalf("DELETE = %d %s", code, body)
 	}
-	if reg.get("image") != nil {
+	if reg.Get("image") != nil {
 		t.Error("the image row outlived the panel value that was its only source")
 	}
 }
@@ -224,13 +188,13 @@ func TestComfyPanelSaveSwapsTheRowLiveAndClearFallsBackToEnv(t *testing.T) {
 	mgr, st := comfyPanelManager(t)
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 
-	before := reg.get("image")
-	if before == nil || before.def.URL != envSrv.URL || before.apiKey != "env-secret" {
+	before := reg.Get("image")
+	if before == nil || before.Def.URL != envSrv.URL || before.APIKey != "env-secret" {
 		t.Fatalf("boot row = %+v", before)
 	}
-	if !before.warm(ctx) {
+	if !before.Warm(ctx) {
 		t.Fatal("the environment's ComfyUI is up and warm() said otherwise")
 	}
 	if s := comfyStatusOf(t, mustOK(t, a, "GET", "")); s.Source != "env" || !s.Available || s.URL != envSrv.URL || !s.EnvKeySet {
@@ -243,28 +207,28 @@ func TestComfyPanelSaveSwapsTheRowLiveAndClearFallsBackToEnv(t *testing.T) {
 	downURL := down.URL
 	down.Close()
 	mustOK(t, a, "PUT", `{"url":"`+downURL+`"}`)
-	e := reg.get("image")
-	if e == nil || e == before || e.def.URL != downURL {
+	e := reg.Get("image")
+	if e == nil || e == before || e.Def.URL != downURL {
 		t.Fatalf("after PUT the row is not a fresh one for %s (same object: %v)", downURL, e == before)
 	}
-	if e.apiKey != "" {
-		t.Errorf("a panel URL saved without a key presents %q - the environment's key leaked onto it", e.apiKey)
+	if e.APIKey != "" {
+		t.Errorf("a panel URL saved without a key presents %q - the environment's key leaked onto it", e.APIKey)
 	}
-	if e.warm(ctx) {
+	if e.Warm(ctx) {
 		t.Error("warm() answered the old URL's cached health for the new one")
 	}
 
 	mustOK(t, a, "PUT", `{"url":"`+panelSrv.URL+`","key":"panel-secret"}`)
-	if !engineHealthy(ctx, reg.get("image")) || panelSrv.lastAuth(t) != "Bearer panel-secret" {
+	if !engineHealthy(ctx, reg.Get("image")) || panelSrv.LastAuth(t) != "Bearer panel-secret" {
 		t.Fatalf("the panel's host was not asked with the panel's key")
 	}
 	// Key kept when the form sends none, cleared on request.
 	mustOK(t, a, "PUT", `{"url":"`+panelSrv.URL+`"}`)
-	if got := reg.get("image").apiKey; got != "panel-secret" {
+	if got := reg.Get("image").APIKey; got != "panel-secret" {
 		t.Errorf("a save without a key dropped the stored one: %q", got)
 	}
 	s := comfyStatusOf(t, mustOK(t, a, "PUT", `{"url":"`+panelSrv.URL+`","clear_key":true}`))
-	if got := reg.get("image").apiKey; got != "" || s.PanelKeySet {
+	if got := reg.Get("image").APIKey; got != "" || s.PanelKeySet {
 		t.Errorf("clear_key left key %q / panel_key_set %v", got, s.PanelKeySet)
 	}
 	if s.Source != "panel" || s.URL != panelSrv.URL || s.UpdatedBy != "u-root" {
@@ -272,13 +236,13 @@ func TestComfyPanelSaveSwapsTheRowLiveAndClearFallsBackToEnv(t *testing.T) {
 	}
 
 	mustOK(t, a, "DELETE", "")
-	back := reg.get("image")
-	if back == nil || back.def.URL != envSrv.URL || back.apiKey != "env-secret" || back.def.Origin != engineOriginEnv {
+	back := reg.Get("image")
+	if back == nil || back.Def.URL != envSrv.URL || back.APIKey != "env-secret" || back.Def.Origin != engineOriginEnv {
 		t.Fatalf("after DELETE the row is %+v, want AF_COMFY_URL's with its key", back)
 	}
 }
 
-func mustOK(t *testing.T, a engineAdminAPI, method, body string) string {
+func mustOK(t *testing.T, a engineadmin.Panel, method, body string) string {
 	t.Helper()
 	code, out := comfyPanelCall(t, a, method, body)
 	if code != http.StatusOK {
@@ -295,7 +259,7 @@ func TestComfyPanelKeyNeverLeaves(t *testing.T) {
 	mgr, st := comfyPanelManager(t)
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	const secret = "s3cr3t-bearer-value"
 
 	put := mustOK(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"`+secret+`"}`)
@@ -308,7 +272,7 @@ func TestComfyPanelKeyNeverLeaves(t *testing.T) {
 	if s := comfyStatusOf(t, get); !s.PanelKeySet {
 		t.Errorf("GET does not say a key is set: %s", get)
 	}
-	raw, _ := st.GetSetting(ctx, engineComfySetting)
+	raw, _ := st.GetSetting(ctx, engineadmin.ComfySetting)
 	if !strings.Contains(raw, `"key_enc"`) || strings.Contains(raw, secret) {
 		t.Errorf("stored record = %q, want the key sealed", raw)
 	}
@@ -348,7 +312,7 @@ func TestComfyPanelRefusesABadURLBeforeStoringAnything(t *testing.T) {
 	mgr, st := comfyPanelManager(t)
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	for _, body := range []string{
 		`{"url":"http://admin:pw@192.0.2.20:8188","key":"k"}`,
 		`{"url":"ftp://192.0.2.20","key":"k"}`,
@@ -358,10 +322,10 @@ func TestComfyPanelRefusesABadURLBeforeStoringAnything(t *testing.T) {
 			t.Errorf("PUT %s = %d %s, want 400", body, code, out)
 		}
 	}
-	if v, _ := st.GetSetting(ctx, engineComfySetting); v != "" {
-		t.Errorf("%s = %q after refused saves", engineComfySetting, v)
+	if v, _ := st.GetSetting(ctx, engineadmin.ComfySetting); v != "" {
+		t.Errorf("%s = %q after refused saves", engineadmin.ComfySetting, v)
 	}
-	if reg.get("image") != nil {
+	if reg.Get("image") != nil {
 		t.Error("a refused save registered an image row")
 	}
 }
@@ -372,28 +336,28 @@ func TestComfyPanelDoesNotReplaceAManagedRow(t *testing.T) {
 	comfyPanelEnv(t, nil)
 	mgr, st := comfyPanelManager(t)
 	managed := &engineRuntimeState{
-		def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", Service: "af-image",
+		Def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", Service: "af-image",
 			URL: "http://image.af.internal:8188"},
-		ecs: &engineECS{key: "image"},
+		ECS: &engineECS{Key: "image"},
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": managed}}
-	reg.buildComfy = func(d engineDef) *engineRuntimeState { return &engineRuntimeState{def: d} }
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": managed}}
+	reg.BuildComfy = func(d engineDef) *engineRuntimeState { return &engineRuntimeState{Def: d} }
+	a := newEngineAdminAPI(mgr, reg, st)
 
 	code, body := comfyPanelCall(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"k"}`)
 	if code != http.StatusConflict || !strings.Contains(body, errCodeEngineComfyManaged) {
 		t.Fatalf("PUT over a managed row = %d %s, want 409 %s", code, body, errCodeEngineComfyManaged)
 	}
-	if reg.get("image") != managed {
+	if reg.Get("image") != managed {
 		t.Error("the managed row was replaced")
 	}
-	if v, _ := st.GetSetting(context.Background(), engineComfySetting); v != "" {
+	if v, _ := st.GetSetting(context.Background(), engineadmin.ComfySetting); v != "" {
 		t.Errorf("the refused URL was stored: %q", v)
 	}
 	if s := comfyStatusOf(t, mustOK(t, a, "GET", "")); s.Available || s.Source != "table" {
 		t.Errorf("status = %+v, want unavailable with source table", s)
 	}
-	if reg.applyComfyPanel("http://192.0.2.20:8188", "") || reg.get("image") != managed {
+	if reg.ApplyComfyPanel("http://192.0.2.20:8188", "") || reg.Get("image") != managed {
 		t.Error("applyComfyPanel replaced a managed row")
 	}
 }
@@ -425,7 +389,7 @@ func TestComfyPanelRoutesRefuseNonSuperAdmins(t *testing.T) {
 			}
 		}
 	}
-	if v, _ := st.GetSetting(ctx, engineComfySetting); v != "" {
+	if v, _ := st.GetSetting(ctx, engineadmin.ComfySetting); v != "" {
 		t.Fatalf("a refused caller stored %q", v)
 	}
 	if code := call("PUT", "root@acme.co.jp", body); code != http.StatusOK {
@@ -440,12 +404,12 @@ func TestComfyPanelStateIsOnTheEngineListForTheOperatorOnly(t *testing.T) {
 	comfyPanelEnv(t, nil)
 	mgr, st := comfyPanelManager(t)
 	reg := newEngineRegistry(context.Background(), mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	mustOK(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"s3cr3t"}`)
 	list := func(super bool) map[string]any {
 		rec := httptest.NewRecorder()
-		a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
-			engineIngestGrant{ident: store.Identity{ID: "u1"}, super: super})
+		a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
+			engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: super})
 		if strings.Contains(rec.Body.String(), "s3cr3t") {
 			t.Fatalf("the engine list carries the key: %s", rec.Body.String())
 		}
@@ -462,94 +426,6 @@ func TestComfyPanelStateIsOnTheEngineListForTheOperatorOnly(t *testing.T) {
 	}
 }
 
-// redirectStub answers every path with a 302 to target, except the health path, which is up.
-func redirectStub(t *testing.T, target string) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/system_stats" && !strings.Contains(r.URL.RawQuery, "hop") {
-			_, _ = w.Write([]byte(`{}`))
-			return
-		}
-		http.Redirect(w, r, target+r.URL.Path, http.StatusFound)
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-// A 302 from the panel's URL to the same host on another port must not carry the panel key
-// there: net/http copies Authorization onto such a hop, so the panel row's requests refuse it —
-// on the health probe and on the gateway's generation path alike. An environment row keeps
-// net/http's own rules (the hop is followed, as before).
-func TestComfyPanelKeyDoesNotFollowARedirectOffOrigin(t *testing.T) {
-	ctx := context.Background()
-	for _, tc := range []struct {
-		origin   string
-		wantSent bool
-	}{
-		{engineOriginPanel, false},
-		{engineOriginEnv, true},
-	} {
-		other := newComfyAuthStub(t)
-		up := redirectStub(t, other.URL)
-		e := &engineRuntimeState{def: engineComfyRow(up.URL, tc.origin), apiKey: "panel-probe-secret",
-			catalog: newEngineCatalog(nil, "image")}
-
-		// The health probe, sent to a path that redirects.
-		e.def.Health = "/system_stats?hop=1"
-		healthy := engineHealthy(ctx, e)
-		e.def.Health = "/system_stats"
-
-		// The gateway's generation path.
-		g := engineGateway{reg: &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}}
-		rec := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
-		r.SetPathValue("path", "prompt")
-		g.plain(rec, r, e, engineSessionClaims{Key: "image"}, testMembership(), []byte(`{}`))
-
-		sent := 0
-		other.mu.Lock()
-		for _, a := range other.auths {
-			if a == "Bearer panel-probe-secret" {
-				sent++
-			}
-		}
-		other.mu.Unlock()
-		if tc.wantSent {
-			if sent != 2 || !healthy || rec.Code != http.StatusOK {
-				t.Errorf("env row: key reached the redirect target %d time(s), healthy=%v, gateway=%d; want the hop followed as before",
-					sent, healthy, rec.Code)
-			}
-			continue
-		}
-		if sent != 0 || other.calls() != 0 {
-			t.Errorf("panel row: the redirect target was asked %d time(s), %d with the panel key", other.calls(), sent)
-		}
-		if healthy || rec.Code == http.StatusOK {
-			t.Errorf("panel row: an off-origin redirect counted as success (healthy=%v, gateway=%d)", healthy, rec.Code)
-		}
-	}
-}
-
-func TestEngineSameOrigin(t *testing.T) {
-	for _, tc := range []struct {
-		a, b string
-		same bool
-	}{
-		{"http://h:8188/x", "http://h:8188/y", true},
-		{"http://h/x", "http://H:80/y", true},
-		{"https://h/x", "https://h:443/y", true},
-		{"http://h:8188/x", "http://h:8189/x", false},
-		{"https://h/x", "http://h/x", false},
-		{"http://h/x", "http://a.h/x", false},
-	} {
-		a, _ := url.Parse(tc.a)
-		b, _ := url.Parse(tc.b)
-		if got := engineSameOrigin(a, b); got != tc.same {
-			t.Errorf("engineSameOrigin(%s, %s) = %v", tc.a, tc.b, got)
-		}
-	}
-}
-
 // failingSettings fails every write of the panel's row while fail is set.
 type failingSettings struct {
 	store.Store
@@ -557,7 +433,7 @@ type failingSettings struct {
 }
 
 func (f *failingSettings) SetSetting(ctx context.Context, k, v string) error {
-	if f.fail && k == engineComfySetting {
+	if f.fail && k == engineadmin.ComfySetting {
 		return errors.New("disk full")
 	}
 	return f.Store.SetSetting(ctx, k, v)
@@ -574,7 +450,7 @@ func TestComfyPanelFailedWriteKeepsThePreviousPair(t *testing.T) {
 	mgr.store = fs
 	ctx := context.Background()
 	reg := newEngineRegistry(ctx, mgr)
-	a := engineAdminAPI{memberAuth{mgr}, reg, fs}
+	a := newEngineAdminAPI(mgr, reg, fs)
 	mustOK(t, a, "PUT", `{"url":"`+oldSrv.URL+`","key":"key-a"}`)
 
 	fs.fail = true
@@ -588,19 +464,19 @@ func TestComfyPanelFailedWriteKeepsThePreviousPair(t *testing.T) {
 		}
 	}
 	fs.fail = false
-	if e := reg.get("image"); e == nil || e.def.URL != oldSrv.URL || e.apiKey != "key-a" {
-		t.Fatalf("after failed writes the registry serves %v", e != nil && e.def.URL == oldSrv.URL)
+	if e := reg.Get("image"); e == nil || e.Def.URL != oldSrv.URL || e.APIKey != "key-a" {
+		t.Fatalf("after failed writes the registry serves %v", e != nil && e.Def.URL == oldSrv.URL)
 	}
 	rebooted := newEngineRegistry(ctx, mgr)
-	e := rebooted.get("image")
-	if e == nil || !engineHealthy(ctx, e) {
+	e := rebooted.Get("image")
+	if e == nil || !enginedial.Healthy(ctx, e.Dial()) {
 		t.Fatal("after a reboot the previous panel URL is not served")
 	}
-	if got := oldSrv.lastAuth(t); got != "Bearer key-a" {
+	if got := oldSrv.LastAuth(t); got != "Bearer key-a" {
 		t.Errorf("the previous URL was sent %q after a reboot, want its own key", got)
 	}
-	if newSrv.calls() != 0 {
-		t.Errorf("the URL of a failed save was asked %d time(s)", newSrv.calls())
+	if newSrv.Calls() != 0 {
+		t.Errorf("the URL of a failed save was asked %d time(s)", newSrv.Calls())
 	}
 }
 
@@ -611,29 +487,29 @@ func TestComfyPanelSaveLosesToAManagedRowAdoptedMidway(t *testing.T) {
 	comfyPanelEnv(t, nil)
 	mgr, st := comfyPanelManager(t)
 	managed := &engineRuntimeState{
-		def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", Service: "af-image",
+		Def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", Service: "af-image",
 			URL: "http://image.af.internal:8188"},
-		ecs: &engineECS{key: "image"},
+		ECS: &engineECS{Key: "image"},
 	}
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
-	reg.build = func(engineDef) *engineRuntimeState { return managed }
-	reg.buildComfy = func(d engineDef) *engineRuntimeState {
-		// The reloader's adopt, landing between the save's managed check and its swap.
-		if !reg.adopt(managed.def) {
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}}
+	reg.Build = func(engineDef) *engineRuntimeState { return managed }
+	reg.BuildComfy = func(d engineDef) *engineRuntimeState {
+		// The reloader's Adopt, landing between the save's managed check and its swap.
+		if !reg.Adopt(managed.Def) {
 			t.Error("adopt refused the managed row")
 		}
-		return &engineRuntimeState{def: d}
+		return &engineRuntimeState{Def: d}
 	}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 
 	code, body := comfyPanelCall(t, a, "PUT", `{"url":"http://192.0.2.20:8188","key":"k"}`)
 	if code != http.StatusConflict || !strings.Contains(body, errCodeEngineComfyManaged) {
 		t.Fatalf("PUT racing an adopt = %d %s, want 409 %s", code, body, errCodeEngineComfyManaged)
 	}
-	if reg.get("image") != managed {
+	if reg.Get("image") != managed {
 		t.Error("the save overwrote a managed row adopted while it ran")
 	}
-	if v, _ := st.GetSetting(context.Background(), engineComfySetting); v != "" {
+	if v, _ := st.GetSetting(context.Background(), engineadmin.ComfySetting); v != "" {
 		t.Errorf("the refused save stayed in the store: %q", v)
 	}
 }

@@ -1,6 +1,6 @@
 package main
 
-// Repairing bytes that are in the bucket and in the wrong place (engine_file_move.go).
+// Repairing bytes that are in the bucket and in the wrong place (internal/engineadmin/file_move.go).
 //
 // The state every Anima and Krea 2 row on af-sandbox was in on 2026-09-15, read off the live
 // deployment: the family's own weights declared as "the whole checkpoint" and staged under
@@ -15,6 +15,11 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -34,58 +39,6 @@ func animaMisplacedRow() store.EngineModel {
 	}
 }
 
-func TestMainFileFixNamesTheRoleAndTheKeyTheLoaderReads(t *testing.T) {
-	fix, ok := engineMainFileFixFor("image", "anima", animaMisplacedRow())
-	if !ok {
-		t.Fatal("the af-sandbox row was not recognised as misplaced weights")
-	}
-	if fix.Flag != "--diffusion-model" {
-		t.Errorf("flag = %q, want the role anima's template reads", fix.Flag)
-	}
-	if fix.To != "image/diffusion_models/anima-aesthetic-v1.1.safetensors" {
-		// 🔴 FLAT. Keeping the repository's own `split_files/…` below the role directory is the
-		// second half of the same fault: the Agent names a file by its base name, so a key one
-		// directory deeper is as unreadable as one in `checkpoints/`.
-		t.Errorf("to = %q, want the role's directory and the base name", fix.To)
-	}
-	if fix.File.ArtifactIdentity == "" || fix.File.Source == "" || fix.File.Bytes == 0 {
-		t.Errorf("the move lost what is known about the bytes: %+v", fix.File)
-	}
-	if fix.File.Flag != "--diffusion-model" || fix.File.S3Key != fix.To {
-		t.Errorf("the declaration to write = %+v, want the new role at the new key", fix.File)
-	}
-
-	// And every row there is nothing to say about.
-	whole := store.EngineModel{Role: "image", ID: "sdxl", BaseModel: "sdxl",
-		Files: []store.EngineModelFile{{S3Key: "image/checkpoints/sd_xl_base_1.0.safetensors"}}}
-	if _, ok := engineMainFileFixFor("image", "sdxl", whole); ok {
-		t.Error("a family whose template READS a whole checkpoint was called misplaced")
-	}
-	ok2 := func(m store.EngineModel) bool {
-		_, ok := engineMainFileFixFor("image", "anima", m)
-		return ok
-	}
-	done := animaMisplacedRow()
-	done.Files[0] = store.EngineModelFile{Flag: "--diffusion-model",
-		S3Key: "image/diffusion_models/anima-aesthetic-v1.1.safetensors"}
-	if ok2(done) {
-		t.Error("a repaired row is still offered the repair")
-	}
-	both := animaMisplacedRow()
-	both.Files = append(both.Files, store.EngineModelFile{Flag: "--diffusion-model",
-		S3Key: "image/diffusion_models/other.safetensors"})
-	if ok2(both) {
-		// The slot is taken: whatever the unflagged file is, moving it there would give the row
-		// two files under one role and the last writer would decide what the loader gets.
-		t.Error("a row that already reads weights was offered a second set")
-	}
-	lora := animaMisplacedRow()
-	lora.Kind = "lora"
-	if ok2(lora) {
-		t.Error("an adapter was offered a checkpoint repair")
-	}
-}
-
 // 🔴 The whole complaint, end to end: "「不足ファイルを揃える」を押しても、全てが揃わない".
 // The parts are attached, the badge still reads `不足: --diffusion-model`, and the answer used
 // to be `none`. Now it is one server-side move, and the row is complete when it lands.
@@ -96,17 +49,17 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 		t.Fatal(err)
 	}
 	from := animaMisplacedRow().Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStoragePresent}}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
-	}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	press := func(body string) (int, map[string]any) {
 		t.Helper()
@@ -115,7 +68,7 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 			"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(body))
 		r.SetPathValue("key", "image")
 		r.SetPathValue("id", "anima-aesthetic-v1.1")
-		a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+		a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
@@ -124,18 +77,18 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	// badge named a part to take in and nothing said the row was holding it. 🔴 `main_file_fix`
 	// left the row with ADR 0085 P3 — where the bytes are is the ledger's fact — so the answer is
 	// 揃える's own dry run, and it names the key the loader reads.
-	if code, out := press(`{"check":true}`); code != http.StatusOK || out["action"] != engineCompleteMoving {
+	if code, out := press(`{"check":true}`); code != http.StatusOK || out["action"] != engineadmin.CompleteMoving {
 		t.Fatalf("the dry run = %d %v, want the move named before it is spent", code, out)
 	}
 	code, out := press(`{}`)
 	if code != http.StatusOK || out["action"] != "moving" {
 		t.Fatalf("complete = %d %v, want a move (and NOT a download of bytes this deployment owns)", code, out)
 	}
-	if len(ecsAPI.run) != 1 {
-		t.Fatalf("%d tasks started, want exactly the move", len(ecsAPI.run))
+	if len(ecsAPI.Run) != 1 {
+		t.Fatalf("%d tasks started, want exactly the move", len(ecsAPI.Run))
 	}
 	env := map[string]map[string]string{}
-	for _, c := range ecsAPI.run[0].Overrides.ContainerOverrides {
+	for _, c := range ecsAPI.Run[0].Overrides.ContainerOverrides {
 		kv := map[string]string{}
 		for _, pair := range c.Environment {
 			kv[aws.ToString(pair.Name)] = aws.ToString(pair.Value)
@@ -166,12 +119,25 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("jobs = %d (%v)", len(jobs), err)
 	}
-	var req engineIngestRequest
-	if err := json.Unmarshal([]byte(jobs[0].Spec), &req); err != nil {
-		t.Fatal(err)
+	land := func() store.EngineIngestJob {
+		t.Helper()
+		job := jobs[0]
+		if err := st.PutEngineIngestJob(ctx, job); err != nil { // as it was while the task ran
+			t.Fatal(err)
+		}
+		ecsAPI.Tasks = []ecstypes.Task{{
+			TaskArn: aws.String(job.TaskArn), LastStatus: aws.String("STOPPED"),
+			Containers: []ecstypes.Container{
+				{Name: aws.String("fetch"), ExitCode: aws.Int32(0)},
+				{Name: aws.String("upload"), ExitCode: aws.Int32(0)},
+			},
+		}}
+		reg.Ing.Reconcile(ctx)
+		got, _, _ := st.GetEngineIngestJob(ctx, job.ID)
+		return got
 	}
-	if err := reg.ing.install(ctx, req, jobs[0].ID); err != nil {
-		t.Fatalf("install: %v", err)
+	if got := land(); got.State != store.EngineIngestDone {
+		t.Fatalf("install: %+v", got)
 	}
 	rows, _ = st.ListEngineModels(ctx, "image")
 	moved := rows[0].Files[0]
@@ -188,8 +154,8 @@ func TestCompleteMovesMisplacedWeightsRatherThanDownloadingThemAgain(t *testing.
 		t.Errorf("the row is still refused for %v", got)
 	}
 	// And the reconciler seeing the same finished task twice is a no-op, not a failure.
-	if err := reg.ing.install(ctx, req, jobs[0].ID); err != nil {
-		t.Errorf("a second install of the same finished move failed: %v", err)
+	if got := land(); got.State != store.EngineIngestDone {
+		t.Errorf("a second install of the same finished move failed: %+v", got)
 	}
 }
 
@@ -205,17 +171,17 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := animaMisplacedRow().Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStoragePresent}}
-	ecsAPI := &fakeIngestECS{fail: "TaskDefinition is inactive"}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
+	ecsAPI := &fakeIngestECS{Refuse: "TaskDefinition is inactive"}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
-	}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	press := func() (int, string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -223,7 +189,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 			"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 		r.SetPathValue("key", "image")
 		r.SetPathValue("id", "anima-aesthetic-v1.1")
-		a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+		a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 		return rec.Code, rec.Body.String()
 	}
 	if code, body := press(); code != http.StatusBadGateway {
@@ -235,7 +201,7 @@ func TestCompleteRetriesAfterAnAttemptThatNeverStartedATask(t *testing.T) {
 	}
 
 	// The cause is fixed; the press has to work.
-	ecsAPI.fail = ""
+	ecsAPI.Refuse = ""
 	code, body := press()
 	if code != http.StatusOK || !strings.Contains(body, `"action":"moving"`) {
 		t.Fatalf("the retry = %d (%s), want the move to start", code, body)
@@ -258,27 +224,27 @@ func TestCompleteRefusesToMoveBytesAnotherRowDeclares(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := row.Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStoragePresent}}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Present}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
-	}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost,
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "anima-aesthetic-v1.1")
-	a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "anima-copy") {
 		t.Fatalf("moving shared bytes = %d (%s), want a refusal naming the other row", rec.Code, rec.Body.String())
 	}
-	if len(ecsAPI.run) != 0 {
+	if len(ecsAPI.Run) != 0 {
 		t.Error("the refusal still started a task")
 	}
 }
@@ -291,27 +257,27 @@ func TestCompleteRefusesToMoveBytesThatAreNotThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := animaMisplacedRow().Files[0].S3Key
-	head := &fakeEngineStorageHead{states: map[string]string{from: engineStorageMissing}}
+	head := &modelstoretest.Metadata{States: map[string]string{from: modelstore.Missing}}
 	ecsAPI := &fakeIngestECS{}
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
-		cluster: "c", ecs: ecsAPI, store: st, models: st, storage: newEngineStorage("models", head),
-	}
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}},
+		Cluster: "c", ECS: ecsAPI, Store: st, Models: st, Storage: modelstore.New("models", head),
+	})
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost,
 		"/api/admin/engines/image/models/anima-aesthetic-v1.1/complete", strings.NewReader(`{}`))
 	r.SetPathValue("key", "image")
 	r.SetPathValue("id", "anima-aesthetic-v1.1")
-	a.completeModel(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.CompleteModel(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "taken in again") {
 		t.Fatalf("moving absent bytes = %d (%s), want a refusal that says what to do", rec.Code, rec.Body.String())
 	}
-	if len(ecsAPI.run) != 0 {
+	if len(ecsAPI.Run) != 0 {
 		t.Error("the refusal still started a task")
 	}
 }
@@ -334,7 +300,7 @@ func TestIngestStagesWhereTheCPSaysWhateverTheRequestCarries(t *testing.T) {
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)
 	r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/image/ingest", strings.NewReader(body))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}

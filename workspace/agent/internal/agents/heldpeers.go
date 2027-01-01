@@ -58,6 +58,128 @@ const unconfirmedSteerExt = ".steering"
 
 var heldSeq atomic.Uint64
 
+// holdChanges and holdEpoch tell a driver whether what HeldBack answered still stands, where it may read
+// no file: the changes under way, and the number of those that are through.
+var (
+	holdChanges atomic.Int32
+	holdEpoch   atomic.Uint64
+)
+
+// ChangeHold is called before a change that HeldBack can answer differently after, and done once the
+// change is stored.
+func ChangeHold() (done func()) {
+	holdChanges.Add(1)
+	return func() {
+		holdEpoch.Add(1) // first, so that nobody sees neither
+		holdChanges.Add(-1)
+	}
+}
+
+// HoldMark is taken before HeldBack is asked.
+type HoldMark uint64
+
+func MarkHold() HoldMark { return HoldMark(holdEpoch.Load()) }
+
+// Stands says whether no change is under way and none came since the mark.
+func (m HoldMark) Stands() bool { return holdChanges.Load() == 0 && holdEpoch.Load() == uint64(m) }
+
+// HeldBack, when set, says that an input held for the session since then waits on: a pause of its
+// project holds it until the member takes it up (ADR 0158 decision 15). The member's own input is
+// not asked about. It runs under a driver's handle lock, so it must not block. Set once at boot.
+var HeldBack = func(session string, queuedAt time.Time) bool { return false }
+
+// RunOver, when set, says that a scheduled run that began then does not go on: its project was paused
+// since. No take-up brings it back. It is asked where HeldBack is; a prompt waits while this cannot
+// be found out.
+var RunOver = func(session string, began time.Time) (over bool, err error) { return false, nil }
+
+// runBegan is when the run of a prompt began, as far as is known.
+func runBegan(runAt, queuedAt time.Time) time.Time {
+	if runAt.IsZero() {
+		return queuedAt
+	}
+	return runAt
+}
+
+func isRun(kind string) bool { return kind == OriginSchedule || kind == OriginScheduleManual }
+
+// heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped, and one
+// of which that cannot be found out waits.
+func heldBack(name string, hp heldPeer) bool {
+	held := hp.held() && HeldBack(name, hp.QueuedAt)
+	over, err := dropOverRun(name, hp) // asked last, as in TurnQueue.heldBack
+	return held || over || err != nil
+}
+
+// dropOverRun says whether hp's run is over, and drops it then. An error means that it may still be there.
+func dropOverRun(name string, hp heldPeer) (over bool, err error) {
+	if hp.Unconfirmed != nil || hp.steering || !isRun(hp.origin()) {
+		return false, nil
+	}
+	if over, err := RunOver(name, runBegan(hp.RunAt, hp.QueuedAt)); err != nil || !over {
+		return false, err
+	}
+	claimed, err := claimQueued(name, hp.ID)
+	if claimed {
+		Withdrawn.Add(name, hp.ID)
+		reportDropped(heldDropOf(name, hp, DropPaused))
+	}
+	return true, err
+}
+
+// claimQueued claims an input that no driver has begun to hand over. From then on the driver settles
+// what became of it, which the caller may have read too early to know.
+func claimQueued(name, id string) (bool, error) {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	current, _, err := readHeldStart(name, id)
+	if os.IsNotExist(err) || err == nil && current.Unconfirmed != nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return claimHeldLocked(name, id)
+}
+
+// DropOverRuns drops the scheduled prompts held for the session whose runs are over. An error means
+// that some may be left.
+func DropOverRuns(name string) error {
+	held, err := readSpool(heldSubdir, name, "")
+	errs := []error{err}
+	for _, hp := range held {
+		_, err := dropOverRun(name, hp)
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// HeldBackWaiting reports whether the session has an input that HeldBack holds. A scheduled one does not
+// count: the pause that holds it has ended its run.
+func HeldBackWaiting(name string) bool {
+	for _, hp := range loadHeld(name) {
+		if waitsForMember(hp) && heldBack(name, hp) {
+			return true
+		}
+	}
+	return false
+}
+
+// OldestHoldable is when the oldest input came that HeldBackWaiting would ask HeldBack about, ok false
+// for none. It leaves the asking to a caller that knows the pauses already.
+func OldestHoldable(name string) (since time.Time, ok bool) {
+	for _, hp := range loadHeld(name) { // oldest first
+		if waitsForMember(hp) && hp.held() {
+			return hp.QueuedAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func waitsForMember(hp heldPeer) bool {
+	return hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin())
+}
+
 // heldClaimMu serializes claims against in-place durable state changes.
 var heldClaimMu sync.Mutex
 
@@ -75,6 +197,7 @@ type heldPeer struct {
 	// Origin is the input's Origin.Kind; empty is a peer message.
 	Origin   string      `json:"origin,omitempty"`
 	Schedule ScheduleRef `json:"schedule,omitempty"`
+	RunAt    time.Time   `json:"runAt,omitzero"` // TurnInput.RunAt
 	Instr    string      `json:"instr,omitempty"`
 	// Auto: see PendingPeer.Auto.
 	Auto bool `json:"auto,omitempty"`
@@ -83,6 +206,7 @@ type heldPeer struct {
 	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
 	steering    bool
 	declined    bool
+	Kept        bool `json:"kept,omitempty"`
 }
 
 func (hp heldPeer) origin() string {
@@ -121,7 +245,9 @@ func isHeldOrigin(kind string) bool {
 	return false
 }
 
-func isHeld(in TurnInput) bool { return isHeldOrigin(in.Origin.Kind) }
+func isHeld(in TurnInput) bool { return in.kept || isHeldOrigin(in.Origin.Kind) }
+
+func (hp heldPeer) held() bool { return hp.Kept || isHeldOrigin(hp.origin()) }
 
 // Reasons a held input goes without running (HeldDrop.Reason).
 const (
@@ -130,10 +256,11 @@ const (
 	DropRecreated = "recreated"
 	DropTerminal  = "switched-to-terminal"
 	DropGone      = "session-gone"
-	DropDiscarded = "discarded" // a second stop or the discard-queue stop
-	DropStopped   = "stopped"   // a first stop caught it before it started
-	DropRemoved   = "removed"   // the member removed it from the queue
-	DropWithdrawn = "withdrawn" // the operator's stop_session withdrew its instructions
+	DropDiscarded = "discarded"      // a second stop or the discard-queue stop
+	DropStopped   = "stopped"        // a first stop caught it before it started
+	DropRemoved   = "removed"        // the member removed it from the queue
+	DropPaused    = "project_paused" // the project was paused before a scheduled prompt started
+	DropWithdrawn = "withdrawn"      // the operator's stop_session withdrew its instructions
 	// DropDeliveryUnconfirmed abandons a retry whose original delivery is still unknown.
 	DropDeliveryUnconfirmed = "delivery_unconfirmed"
 )
@@ -145,6 +272,7 @@ type HeldDrop struct {
 	Instr    string // TurnInput.Instr
 	Origin   string
 	Schedule ScheduleRef
+	RunAt    time.Time // TurnInput.RunAt
 	QueuedAt time.Time
 	Reason   string
 }
@@ -156,6 +284,7 @@ type HeldDrop struct {
 var OnHeldDropped func(HeldDrop)
 
 func reportDropped(d HeldDrop) {
+	forgetRun(d.Session, d.RunAt)
 	if d.Origin == OriginPeer || d.Origin == "" {
 		return
 	}
@@ -172,7 +301,7 @@ func dropQueued(name string, in TurnInput, reason string) {
 		return
 	}
 	reportDropped(HeldDrop{Session: name, ID: in.ClientMessageID, Instr: in.Instr, Origin: in.Origin.Kind,
-		Schedule: in.Schedule, QueuedAt: in.queuedAt, Reason: reason})
+		Schedule: in.Schedule, RunAt: in.RunAt, QueuedAt: in.queuedAt, Reason: reason})
 }
 
 // putHeld writes in's file and reports whether it did. Caller holds the driver's handle lock.
@@ -258,7 +387,7 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	hp := heldPeer{
 		ID: in.ClientMessageID, Prompt: in.Prompt, Attachments: in.Attachments,
 		From: in.Origin.From, QueuedAt: in.queuedAt, Seq: heldSeq.Add(1),
-		Origin: origin, Schedule: in.Schedule, Instr: in.Instr, Unconfirmed: start,
+		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start, Kept: in.kept,
 	}
 	path := heldFile(name, in.ClientMessageID)
 	if start != nil {
@@ -291,6 +420,18 @@ func saveHeldPeer(path string, hp heldPeer) error {
 func claimHeld(name, id string) bool {
 	claimed, _ := takeHeld(name, id)
 	return claimed
+}
+
+// claimHeldIf is claimHeld for a caller whose own condition must hold after the wait for the other
+// claims, right before the file goes.
+func claimHeldIf(name, id string, judge func() bool) (claimed, gone bool) {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	if judge != nil && !judge() {
+		return false, false
+	}
+	claimed, _ = claimHeldLocked(name, id)
+	return claimed, !claimed
 }
 
 func takeHeld(name, id string) (bool, error) {
@@ -416,15 +557,25 @@ func loadHeld(name string) []heldPeer { return loadSpool(heldSubdir, name) }
 func loadSpool(sub, name string) []heldPeer { return loadSpoolFiles(sub, name, "") }
 
 func loadSpoolFiles(sub, name, suffix string) []heldPeer {
+	held, _ := readSpool(sub, name, suffix)
+	return held
+}
+
+// readSpool returns what could be read, and an error when that may not be all.
+func readSpool(sub, name, suffix string) ([]heldPeer, error) {
 	if !heldName(name) {
-		return nil
+		return nil, nil
 	}
 	dir := spoolDir(sub, name)
 	ents, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []heldPeer
+	var unread error
 	for _, e := range ents {
 		n := e.Name()
 		unconfirmed := sub == heldSubdir && strings.HasSuffix(n, unconfirmedStartExt)
@@ -435,6 +586,9 @@ func loadSpoolFiles(sub, name, suffix string) []heldPeer {
 		}
 		b, err := os.ReadFile(filepath.Join(dir, n))
 		if err != nil {
+			if !os.IsNotExist(err) {
+				unread = err
+			}
 			continue
 		}
 		var hp heldPeer
@@ -456,7 +610,34 @@ func loadSpoolFiles(sub, name, suffix string) []heldPeer {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	return out, unread
+}
+
+// QueuedInput reports whether anything is saved for name that it has not been given: a held input
+// or a peer message waiting for it. It reads the directories only, so that a file which cannot be
+// read or decoded counts as input rather than being dropped, and an error when a directory cannot
+// be listed.
+func QueuedInput(name string) (bool, error) {
+	if !heldName(name) {
+		return false, nil
+	}
+	for _, sub := range []string{heldSubdir, pendingSubdir} {
+		ents, err := os.ReadDir(spoolDir(sub, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, e := range ents {
+			n := e.Name()
+			if !e.IsDir() && !strings.HasPrefix(n, ".") && (strings.HasSuffix(n, ".json") ||
+				strings.HasSuffix(n, unconfirmedStartExt) || strings.HasSuffix(n, unconfirmedSteerExt)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // HeldCount is the number of inputs held for session name.
@@ -519,8 +700,12 @@ func cancelDurableHeld(name, id, reason string, ledger *MsgLedger, unsent bool) 
 	heldClaimMu.Unlock()
 	if err != nil {
 		log.Printf("held input: %s: cancel %s: %v", name, id, err)
+		if hp.cancelPending() {
+			Withdrawn.Add(name, id)
+		}
 		return hp, false, ErrQueueStorage
 	}
+	Withdrawn.Add(name, id)
 	reportDropped(heldDropOf(name, hp, reason))
 	return hp, true, nil
 }
@@ -594,6 +779,7 @@ func dropHeld(name, reason string, purge bool) {
 		if !claimed {
 			continue // handed to the runtime meanwhile: it runs, and is not reported
 		}
+		Withdrawn.Add(name, hp.ID)
 		if hp.origin() == OriginPeer {
 			log.Printf("held peer message: %s: dropped %s from %s queued %s (%s)",
 				name, hp.ID, hp.From, hp.QueuedAt.Format(time.RFC3339), reason)
@@ -645,7 +831,7 @@ func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
 	} else if hp.Unconfirmed != nil && hp.Unconfirmed.Refusal == "" {
 		reason = DropDeliveryUnconfirmed
 	}
-	return HeldDrop{Session: name, ID: hp.ID, Instr: hp.Instr, Origin: hp.origin(), Schedule: hp.Schedule,
+	return HeldDrop{Session: name, ID: hp.ID, Instr: hp.Instr, Origin: hp.origin(), Schedule: hp.Schedule, RunAt: hp.RunAt,
 		QueuedAt: hp.QueuedAt, Reason: reason}
 }
 
@@ -665,7 +851,7 @@ func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
 // turn like any failed start; the rest carry on, ahead of the caller's input.
 func DeliverHeld(name string, h ThreadHandle) {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed != nil || hp.steering {
+		if hp.Unconfirmed != nil || hp.steering || heldBack(name, hp) {
 			continue
 		}
 		if err := h.Send(restoredInput(hp)); err != nil {
@@ -696,9 +882,11 @@ func restoredInput(hp heldPeer) TurnInput {
 		ClientMessageID: hp.ID,
 		Origin:          Origin{Kind: origin, From: hp.From},
 		Schedule:        hp.Schedule,
+		RunAt:           hp.RunAt,
 		Instr:           hp.Instr,
 		queuedAt:        hp.QueuedAt,
 		restored:        true,
+		kept:            hp.Kept,
 		onDisk:          true,
 	}
 }

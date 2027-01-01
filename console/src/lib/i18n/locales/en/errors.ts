@@ -98,6 +98,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.queued_steer_unavailable": "The current turn can no longer accept this queued report.",
   "err.already_started": "It has already started, so it can't be taken back.",
   "err.not_queued": "It is no longer in the queue.",
+  "err.input_withdrawn": "This message had already been removed or discarded, so it was not sent again.",
   "err.not_managed": "Only a Managed session supports this.",
   "err.missing_id": "No id was given.",
   "err.question_pending":
@@ -106,12 +107,13 @@ export const errors: Record<keyof typeof jaErrors, string> = {
     "The agent is waiting for a plan decision. Approve or reject it from the plan card (or in the terminal when there is none) before sending, because typed text would be swallowed by the dialog and approve the plan.",
   "err.permission_pending": "Review and answer the permission request in the terminal before sending.",
   "err.connector_sign_in_pending": "Answer the claude.ai connector sign-in prompt in the terminal before sending.",
+  "err.agy_setup_pending": "Answer Antigravity CLI's first-run setup (color scheme and terms of service) in the terminal before sending.",
   "err.interaction_pending":
     "The agent is showing an interactive prompt. Answer it from its card (or in the terminal when there is none) before sending.",
   "err.auth_expired":
-    "This workspace's Claude login has expired. Re-authenticate it (account menu > Settings > Connections > Model credentials) before sending, because the terminal would take the text but no turn would ever start.",
+    "This workspace's Claude login has expired. Re-authenticate it (account menu > Settings > Agents > Claude Code) before sending, because the terminal would take the text but no turn would ever start.",
   "err.auth_expired_kind":
-    "This workspace's {agent} login has expired. Re-authenticate it (account menu > Settings > Connections > Model credentials) before sending.",
+    "This workspace's {agent} login has expired. Re-authenticate it (account menu > Settings > Agents > {agent}) before sending.",
   "err.codex_releasing":
     "codex has not let go of this conversation yet (usually about a minute after the stop). Try again shortly.",
   "err.driver_switching": "This session is switching its execution method. Try again once the switch is done.",
@@ -137,6 +139,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.plan_changed": "The plan waiting now is not the one on this card, so nothing was sent. Review the plan that waits now.",
   "err.composer_not_ready": "Claude's input box is unavailable. Check the terminal before sending again.",
   "err.composer_not_empty": "The terminal still has an unsent draft. Clear or submit it there before sending again.",
+  "err.rate_limit_modal":
+    "The usage-limit menu is open in the terminal, so nothing was sent. Choose an option there, then send again.",
+  "err.agents_view":
+    "The terminal is showing a background agent or the agents screen, so nothing was sent. Go back to the main conversation there, then send again.",
   "err.send_cancelled": "The request ended before the prompt was sent.",
   "err.session_starting": "The CLI is still starting, or has no model provider, so nothing was sent. Send again in a moment.",
   "err.copilot_sign_in": "Copilot is not signed in or cannot load its models, so the prompt was not submitted. Check the GitHub connection and your Copilot plan, copy any text left in the terminal's input box, then stop and resume the session.",
@@ -163,7 +169,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   // Agent). Which login is missing differs per kind — errDetail() appends the server's
   // message for that.
   "err.agent_not_connected":
-    "Couldn't start: you aren't signed in to this agent. Connect it from Settings > Model credentials.",
+    "Couldn't start: you aren't signed in to this agent. Connect it on its page under Settings > Agents.",
   // An unsupported opencode (1.x) was found. Waiting never fixes it (paired with runtime_err.go
   // on the Agent). errDetail() does not append the server's bilingual message for this code.
   "err.agent_unsupported_version":
@@ -204,6 +210,10 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.unsupported_media_type": "Only JSON requests are accepted.",
   "err.denied": "This file can't be accessed.",
   "err.not_file": "The target regular file was not found.",
+  "err.prefs_conflict": "This setting was changed elsewhere first.",
+  "err.instructions_conflict": "These instructions were changed elsewhere first, so this change was not saved.",
+  "err.instructions_unreadable": "The saved instructions cannot be read, so nothing was saved. Check user-notes.json and user-notes.pending.json in ~/.config/agent-fleet.",
+  "err.scope_changed": "Not saved: the tenant or account was switched.",
   "err.revision_conflict": "The file changed after it was read.",
   "err.too_large": "The file or request is too large.",
   "err.binary_not_supported": "Binary files and unsupported text encodings can't be edited.",
@@ -326,7 +336,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_kind_unknown": "Unknown agent kind.",
   "err.mcp_timeout_range": "The timeout must be between 1000 and 120000 ms.",
   "err.mcp_headers_unreadable": "The stored headers cannot be decrypted. Re-enter every header value.",
-  // Egress allowlist requests (docs/log/48 §9 / control-plane/egress_member.go)
+  // Egress allowlist requests (docs/log/48 §9 / control-plane/internal/egresssrv/member.go)
   "err.egress_entry_invalid":
     "An allowlist entry must be a host or a .suffix.example.com, with no scheme, port or path.",
   "err.egress_entry_too_broad": "A whole TLD (.com and the like) cannot be requested. Name a domain.",
@@ -335,6 +345,19 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_tenant_bridge_off":
     "Tenant distribution is unavailable in this deployment (the CP public URL / token is unset).",
   "err.mcp_tenant_fetch_failed": "Could not fetch the tenant set.",
+  "err.assistant_answer_stale": "The question changed after this was shown, or no longer waits, so no answer was sent. Check what it says now.",
+  "err.assistant_answer_refused": "The session took no answer, so nothing was answered. Open the session to check.",
+  "err.assistant_answer_given": "An answer to this question was pressed here before. Check what it says now.",
+  "err.assistant_answer_stopped": "The workspace is not running, so no answer was sent. Start it and try again.",
+  "err.assistant_start_stale": "The situation changed after this was shown, so nothing was started. Check what it says now.",
+  "err.assistant_draft_lapsed": "What this draft was made from has changed, so nothing was started. Open it again from the Assistant.",
+  "err.assistant_wake_unavailable": "This deployment does not start workspaces by the clock.",
+  "err.assistant_wake_unsupported": "Update the workspace (stop and start it) before allowing this.",
+  "err.assistant_wake_not_told": "Open the Assistant once first: nothing is written by itself before its first message was shown.",
+  "err.assistant_wake_workspace": "Start the workspace to allow this the first time.",
+  "err.assistant_wake_not_held": "Change this while the workspace is running.",
+  "err.assistant_start_in_progress": "It is already being started.",
+  "err.assistant_start_unknown": "It is not known whether it started. Check the list of sessions.",
   "err.assistant_not_found": "Assistant not found.",
   "err.assistant_builtin_readonly_edit": "Built-in assistants can't be edited.",
   "err.assistant_builtin_readonly_delete": "Built-in assistants can't be deleted.",
@@ -401,7 +424,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.memory_too_large": "The file is too large.",
   "err.memory_not_found": "That memory does not exist.",
   "err.memory_conflict": "The memory was changed first. Read it again and retry.",
-  "err.memory_no_project": "This session has no working copy, so it has no project memory.",
+  "err.memory_no_project": "This session has no working copy, so it has no repository memory.",
   "err.memory_disabled": "Agent Fleet memory is turned off in Settings > Agent memory > Settings.",
   "err.tenant_idp_link_claim_required":
     "This deployment already has a sign-in method for the same issuer. That issuer gives each app registration a different subject for the same person, so without \"how the same account is recognised\", everybody already using this deployment would be refused at login as a duplicate address.",
@@ -655,5 +678,42 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.catalog_pin_unconfirmed": "Agent Fleet's server could not confirm where this server signs in now, so its sign-in is not used. Try again shortly.",
   "err.catalog_pin_moved": "Your administrator changed where this server signs in. Refresh the tenant's servers, then sign in again.",
   "err.not_catalog_server": "This server was not added from the MCP catalog.",
+  "err.signed_in_as_other": "This page is open as {user}, but this browser is now signed in as someone else, so nothing was saved. Sign in as {user} again to save it, or copy what you need and reload the page.",
   "err.catalog_ref_lost": "This server's catalog record was lost. Remove the server and add it from the catalog again.",
+  // Projects (ADR 0158): projectx/http.go on the Agent.
+  "err.project_not_found": "This project no longer exists.",
+  "err.project_changed": "This project was changed elsewhere after you opened it. Copy what you wrote, then open it again.",
+  "err.project_bad_name": "Give the project a name on one line, up to 80 characters.",
+  "err.project_bad_instructions": "The instructions hold characters that cannot be sent to a session, such as control characters.",
+  "err.project_instructions_too_large": "The instructions are longer than 16 KiB.",
+  "err.project_too_many_repos": "A project can list at most 50 repositories.",
+  "err.too_many_projects": "There are too many projects. Delete one you no longer need.",
+  "err.project_repo_bad_folder": "This is not the folder of a repository.",
+  "err.project_repo_twice": "This repository is listed twice.",
+  "err.project_repo_missing": "There is no repository in this folder.",
+  "err.project_repo_worktree": "This is a Git worktree. List the repository it belongs to.",
+  "err.project_repo_no_answer": "The repository could not be read, or took too long. Try again.",
+  "err.project_repo_no_id": "Nothing would identify this repository later. Commit something and set its remote first.",
+  "err.projects_unavailable": "The saved projects could not be read. Nothing was changed.",
+  "err.projects_busy": "Another save took too long. Nothing was changed. Try again.",
+  "err.project_paused": "This project is paused. Lift the pause, then try again.",
+  "err.held_back": "Older messages wait for this session until you take them up.",
+  "err.nothing_held": "Nothing is waiting for this session any more.",
+  "err.project_launch_only": "Start a session of a project from the project itself.",
+  "err.project_kind_refused": "A shell cannot be started from a project.",
+  "err.project_repo_not_listed": "The project does not list this repository.",
+  "err.project_repo_not_usable": "This folder does not hold the repository the project was linked to. Edit the project to link it again.",
+  "err.project_prompt_not_stored": "The first task could not be stored, so nothing was sent.",
+  "err.project_prompt_not_found": "There is no such first task to send.",
+  "err.project_prompt_sent": "The first task was already sent once.",
+  "err.project_prompt_busy": "The first task is being sent, or the session is being moved.",
+  "err.project_prompt_bad_file": "An attached file is gone. Add it again.",
+  "err.project_coordinator": "This session is a project's coordinator, or was started to become one. Start a new coordinator from the project instead.",
+  "err.coordinator_kind_refused": "This agent cannot be a coordinator with this execution method.",
+  "err.coordinator_task_required": "A coordinator starts with a first task. Write one.",
+  "err.coordinator_task_command": "A coordinator cannot start with a slash command. Write the first task in words.",
+  "err.coordinator_steering_off": "A coordinator starts sessions itself, and that is turned off in Settings.",
+  "err.coordinator_launching": "The project's coordinator is still being started. Wait until its first task has been sent.",
+  "err.coordinator_changed": "The project has another coordinator now. Check the project, then try again.",
+  "err.coordinator_not_recorded": "The new coordinator could not be recorded, so it was not given its task. The project's coordinator has not changed.",
 };

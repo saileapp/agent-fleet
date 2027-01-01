@@ -5,6 +5,7 @@ import { errDetail } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { putEngineClass, putEngineIdle, putEngineMode, putEngineModelWindow, putEngineNegative, putEngineSpot, replaceEngineBox } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { fmtNum, zonedMdHm } from "../../../lib/intl.ts";
 import { useSettingsUI } from "../store.ts";
@@ -34,7 +35,7 @@ import { useInterval } from "../../../lib/useInterval.ts";
 // button on each row rather than a sibling item in the admin rail: this whole screen is the
 // operator's — it buys and stops a GPU for the whole deployment — so there was never a second
 // audience to give the catalogue its own door here. A granted tenant_admin reaches the same
-// catalogue component through the tenant settings modal's own "engines" item instead
+// catalogue component through tenant settings' own "engines" item instead
 // (tenantScope.tsx) and never sees this screen at all.
 //
 // Until this existed the only way to switch one off was a CloudFormation parameter
@@ -69,17 +70,12 @@ export function EnginesAdminView() {
       failed: { id: string; why: string; stored: boolean | null }[];
     } | null
   >(null);
-  const closeAdmin = useSettingsUI((s) => s.closeAdmin);
-  const closeTenant = useSettingsUI((s) => s.closeTenantSettings);
+  const closeSettingsThen = useSettingsUI((s) => s.closeSettingsThen);
   /** Opens the model catalogue for one row as its own PANE, the same act
-   *  `EngineCatalogLauncher` used to open from a sibling rail item. Closing the admin dialog is
-   *  part of the act, not a courtesy: a dialog renders ABOVE the layout, so a pane opened from
-   *  inside one would be a screen nobody can see. */
-  const openCatalog = (key: string) => {
-    openEngineAdd(key, false, "registered");
-    closeAdmin();
-    closeTenant();
-  };
+   *  `EngineCatalogLauncher` used to open from a sibling rail item. Closing the settings screen is
+   *  part of the act, not a courtesy: it renders ABOVE the layout, so a pane opened from inside it
+   *  would be a screen nobody can see. */
+  const openCatalog = (key: string) => closeSettingsThen(() => openEngineAdd(key, false, "registered"));
 
   // Poll only while something is actually moving. An engine parked at "off", or stopped under
   // on-demand with nobody asking, is a settled state, and a GPU panel that polls forever is a
@@ -313,7 +309,7 @@ export function EnginesAdminView() {
                 An external row gets two: `off` closes the route, `on` opens it, and `ondemand`
                 has nothing to buy or stop — the API refuses it with 400 (ADR 0076 decision 5). */}
             {isSuper && (
-              <span className="seg sm">
+              <span className="seg sm" data-settings-item="deployment.engines.mode">
                 {engineModes(e).map((m) => (
                   <button
                     key={m}
@@ -495,8 +491,10 @@ function EngineIdle({ row, busy, onSave }: { row: EngineRow; busy: boolean; onSa
   useEffect(() => setDraft(String(saved)), [saved]);
   const minutes = Number(draft);
   const valid = Number.isInteger(minutes) && minutes >= minimum && minutes <= 1440;
+  // A number half typed reads as "", which is not the stored one either.
+  useReportDirty(draft === "" || minutes !== saved);
   return (
-    <div className="engines-negative">
+    <div className="engines-negative" data-settings-item="deployment.engines.idle">
       <label className="engines-model-add-row">
         <span>{tr("admin.engines_idle_label")}</span>
         <input {...NO_AUTOFILL}
@@ -563,10 +561,11 @@ function EngineNegative({
   // The server's value wins whenever it changes under us (another admin, a reload), but only
   // then: re-running this on every render would delete what is being typed.
   useEffect(() => setDraft(saved), [saved]);
+  useReportDirty(draft.trim() !== saved);
   const max = row.negative_max || 500;
   const tooLong = draft.length > max;
   return (
-    <div className="engines-negative">
+    <div className="engines-negative" data-settings-item="deployment.engines.negative">
       <label className="engines-model-add-row">
         <span>{tr("admin.engines_negative_label")}</span>
         <input {...NO_AUTOFILL}
@@ -650,7 +649,7 @@ function EngineClassPicker({
       : "";
   const trail = row.offer_trail || [];
   return (
-    <div className="engines-class">
+    <div className="engines-class" data-settings-item="deployment.engines.class">
       {/* Which offer is answering, in the panel's first line about this box. Decision 11 takes it
           from the service's strategy and not from what the CP chose: a remembered choice starts
           lying the moment CloudFormation rewrites the service, which is the shape of the ADR 0074
@@ -792,7 +791,7 @@ function EngineClassPicker({
           answer being generated is lost, and the next request waits out a cold start of minutes.
           An administrator who has read that is the only one who should be able to tick this. */}
       {spotGate && (
-        <div className="engines-spot">
+        <div className="engines-spot" data-settings-item="deployment.engines.spot">
           <label className="engines-spot-allow">
             <input
               type="checkbox"

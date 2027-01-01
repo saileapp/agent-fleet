@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -487,8 +488,11 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 	if err != nil {
 		return "", "", err
 	}
-	var best *ec2types.Volume
-	var bestIdle time.Duration
+	type candidate struct {
+		vol  *ec2types.Volume
+		idle time.Duration
+	}
+	var cands []candidate
 	now := e.now()
 	for i := range out.Volumes {
 		v := &out.Volumes[i]
@@ -502,12 +506,12 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 			continue
 		}
 		idle, ok := idleSince(v, now)
-		if !ok || (best != nil && idle <= bestIdle) {
+		if !ok {
 			continue
 		}
-		best, bestIdle = v, idle
+		cands = append(cands, candidate{vol: v, idle: idle})
 	}
-	if best == nil {
+	if len(cands) == 0 {
 		// Say which size, because "full" and "full of the wrong size" call for different
 		// actions: the first is raise the cap, the second is wait for a box of this size
 		// to fall dormant (or for Ec2SlotTerminateAfterSec to collect one and free room to
@@ -515,18 +519,41 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 		return "", "", fmt.Errorf("slot pool is full (%d) and no dormant %s slot can be reclaimed; raise AF_ECS_EC2_MAX_SLOTS",
 			e.pool.maxSlots, e.instanceType)
 	}
-	victimSlot := attachedInstance(best)
-	victimAZ := aws.ToString(best.AvailabilityZone)
-	victim := e.siblingFor(best)
-	if victim == nil {
-		return "", "", fmt.Errorf("slot %s holds an unidentifiable home %s", victimSlot, aws.ToString(best.VolumeId))
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].idle > cands[j].idle })
+	var stopping error
+	for _, c := range cands {
+		victimSlot := attachedInstance(c.vol)
+		victimAZ := aws.ToString(c.vol.AvailabilityZone)
+		victim := e.siblingFor(c.vol)
+		if victim == nil {
+			return "", "", fmt.Errorf("slot %s holds an unidentifiable home %s", victimSlot, aws.ToString(c.vol.VolumeId))
+		}
+		log.Printf("ecs-ec2: reclaiming slot %s in %s from %s (dormant %.0fm) for %s",
+			victimSlot, victimAZ, victim.base.name, c.idle.Minutes(), e.base.name)
+		err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGoneOneLook))
+		if errors.Is(err, errTasksNotGone) {
+			// Its last task has not finished stopping, or never will; the next one may do.
+			log.Printf("ecs-ec2: not reclaiming slot %s: %v", victimSlot, err)
+			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: %w", victimSlot, err))
+			continue
+		}
+		if errors.Is(err, errSlotNotReady) {
+			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: %w", victimSlot, err))
+			continue
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("reclaim slot %s: %w", victimSlot, err)
+		}
+		// Its owner's own Start may have quarantined it since the candidates were read. The
+		// home is off it now, but no other home may go on.
+		if _, role, err := e.slotStateAndRole(ctx, victimSlot); err != nil || role != ec2RoleSlot {
+			log.Printf("ecs-ec2: not reusing slot %s (af-role=%q, %v)", victimSlot, role, err)
+			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: it can no longer be used", victimSlot))
+			continue
+		}
+		return victimSlot, victimAZ, nil
 	}
-	log.Printf("ecs-ec2: reclaiming slot %s in %s from %s (dormant %.0fm) for %s",
-		victimSlot, victimAZ, victim.base.name, bestIdle.Minutes(), e.base.name)
-	if err := victim.releaseSlot(ctx); err != nil {
-		return "", "", fmt.Errorf("reclaim slot %s: %w", victimSlot, err)
-	}
-	return victimSlot, victimAZ, nil
+	return "", "", stopping
 }
 
 // makeRoom frees ONE place under the cap by TERMINATING a dormant box of a size this
@@ -661,9 +688,10 @@ func (e *ecsEC2Runtime) makeRoom(ctx context.Context) (bool, error) {
 	for i := range cands {
 		best := &cands[i]
 		ok, err := e.makeRoomFrom(ctx, best.id, best.itype, best.vol, best.idle)
-		if errors.Is(err, ErrReleaseFenced) || errors.Is(err, ErrTerminateRefused) {
+		if errors.Is(err, ErrReleaseFenced) || errors.Is(err, ErrTerminateRefused) ||
+			errors.Is(err, errTasksNotGone) || errors.Is(err, errSlotNotReady) {
 			// Lost a race with a rescue or a stamp that landed after the list was read: another
-			// victim may still do.
+			// victim may still do. So it may when this one's last task has not finished stopping.
 			log.Printf("ecs-ec2: not taking slot %s to make room: %v", best.id, err)
 			lastRefusal = err
 			continue
@@ -694,7 +722,7 @@ func (e *ecsEC2Runtime) makeRoomFrom(ctx context.Context, id, itype string, vol 
 		if err := e.terminateGate(ctx, id, terminateMakeRoom); err != nil {
 			return false, err
 		}
-		if err := victim.releaseSlot(ctx); err != nil {
+		if err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGoneOneLook)); err != nil {
 			return false, fmt.Errorf("release %s before terminating slot %s: %w",
 				aws.ToString(vol.VolumeId), id, err)
 		}
@@ -983,6 +1011,17 @@ func (e *ecsEC2Runtime) waitInstanceRunning(ctx context.Context, instanceID stri
 // Start failed" — see abandonLostSlot and converge.
 var errSlotLost = errors.New("slot lost")
 
+// errSlotNotRegistered is an inline launch that found the slot not registered at its one look.
+// It says nothing about the slot: the background half waits, and decides whether it is lost.
+var errSlotNotRegistered = errors.New("slot not registered with the cluster yet")
+
+// errRegistrationUnknown is a wait whose last look at the cluster failed. A slot nobody could
+// look at is no lost slot: taking it for one would force-stop a healthy box.
+var errRegistrationUnknown = errors.New("the slot's registration could not be read")
+
+// registrationUnknownWhy is what the member reads for it.
+const registrationUnknownWhy = "the cluster could not be asked whether this workspace's slot is ready; start again in a few minutes"
+
 // slotRegisterPoll is the interval every registration wait uses. Named because the grace
 // below is expressed in TIME and has to be converted into polls.
 const slotRegisterPoll = 3 * time.Second
@@ -991,12 +1030,15 @@ const slotRegisterPoll = 3 * time.Second
 // instance. Measured at ~20s after an instance start (docs/log/64 §64.12.1); a hot slot
 // returns on the first poll.
 //
-// Two different failures come out of here and the caller must be able to tell them apart:
+// Three different failures come out of here and the caller must be able to tell them apart:
 //
 //   - errSlotLost — the box is running and simply not answering the cluster any more.
 //     Waiting longer cannot help (docs/log/64 §64.40); the workspace has to be moved.
-//   - anything else — still converging when the budget ran out, or the poll itself
-//     failed. The slot may well be fine, so nothing is torn down.
+//   - errRegistrationUnknown — the cluster did not answer the last look, whether the polls or
+//     the caller's budget ran out after it.
+//   - anything else — still converging when the budget ran out.
+//
+// Only the first tears anything down; in the others the slot may well be fine.
 //
 // The grace is counted in POLLS rather than off the clock on purpose: `sleep` is injected,
 // and a wall-clock deadline would make every test that stubs it out wait for real.
@@ -1012,14 +1054,23 @@ func (e *ecsEC2Runtime) waitSlotRegistered(ctx context.Context, instanceID strin
 			limit = max(n, 1)
 		}
 	}
+	var unread error
 	for i := 0; i < limit; i++ {
 		ready, err := e.registeredSlots(ctx)
 		if err == nil && ready[instanceID] {
 			return nil
 		}
+		unread = err
 		if err := e.sleep(ctx, slotRegisterPoll); err != nil {
+			if unread != nil {
+				// Slow failing looks use up the caller's budget before the polls.
+				return fmt.Errorf("slot %s: %w: %w (%w)", instanceID, errRegistrationUnknown, unread, err)
+			}
 			return err
 		}
+	}
+	if unread != nil {
+		return fmt.Errorf("slot %s: %w: %w", instanceID, errRegistrationUnknown, unread)
 	}
 	// Out of patience. Whether this box is merely slow or actually gone is decided by
 	// EC2, not by the cluster: a slot that is still `pending` (or one whose state we

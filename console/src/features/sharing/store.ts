@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { api } from "../../core/api/client.ts";
+import { api, getTenant, getUser } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 
 export interface SharedSession {
   id: string;
@@ -83,16 +84,48 @@ export interface MyShare {
 
 interface MySharesStore {
   shares: MyShare[];
-  refresh(): Promise<void>;
+  /** Resolves true when `shares` is at least as new as this call. A failed read keeps the list, but
+   *  never one of another workspace or member. */
+  refresh(): Promise<boolean>;
 }
+
+// Reads overlap (the poll, the dialogs), and one that began earlier can answer last: only a read
+// that began after the one on screen may replace it.
+let sharesAsked = 0;
+let sharesShown = 0;
+let sharesOwner = "";
+const sharesOwnerNow = () => getTenant() + "\n" + getUser();
 
 export const useMySharesStore = create<MySharesStore>((set) => ({
   shares: [],
   async refresh() {
-    const d = await api("api/session-shares").catch(() => ({ shares: [] }));
-    if (!d?.error) set({ shares: Array.isArray(d.shares) ? d.shares : [] });
+    const mine = ++sharesAsked;
+    const owner = sharesOwnerNow();
+    if (sharesOwner !== owner) {
+      // The list on screen is another workspace's: it goes now, not when the answer is here.
+      sharesOwner = owner;
+      sharesShown = 0;
+      set({ shares: [] });
+    }
+    const d = await api("api/session-shares").catch(() => null);
+    // Both: after a switch away and back, the list is the other workspace's until it is read again.
+    if (owner !== sharesOwnerNow() || owner !== sharesOwner) return false;
+    if (!d?.error && Array.isArray(d?.shares) && mine > sharesShown) {
+      sharesShown = mine;
+      set({ shares: d.shares });
+    }
+    return sharesShown >= mine;
   },
 }));
+
+// A switch of workspace or account drops the list at once, not at the next poll: an open share
+// dialog and the rows' marks would show the previous member's shares until then. Read again rather
+// than only cleared, so that the dialog does not say nothing is shared while the poll is awaited.
+useTenantStore.subscribe?.((s, prev) => {
+  if (s.tenant === prev.tenant && s.identityRev === prev.identityRev) return;
+  // Before the first read there is no list to drop, and whoever wants one asks for it.
+  if (sharesAsked > 0) void useMySharesStore.getState().refresh();
+});
 
 export function startMySharesPolling(): () => void {
   const load = () => { if (!document.hidden) void useMySharesStore.getState().refresh(); };

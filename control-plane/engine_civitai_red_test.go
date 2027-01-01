@@ -1,6 +1,6 @@
 package main
 
-// The two levels of engine_civitai_red.go, and the one thing the Console cannot be trusted
+// The two levels of internal/engineadmin/civitai_red.go, and the one thing the Console cannot be trusted
 // with: the search route admits a granted tenant_admin, so "the tab is not drawn" has to be
 // backed by a refusal.
 
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -19,49 +21,9 @@ import (
 // offers the source looks like from here.
 func offerCivitaiRed(t *testing.T, offered bool) {
 	t.Helper()
-	old := engineCivitaiRedOffered
-	engineCivitaiRedOffered = offered
-	t.Cleanup(func() { engineCivitaiRedOffered = old })
-}
-
-// The shipped default is that the source does not exist, and the administrator's row only has a
-// say where the deployment offers it at all. The list the Console draws its tabs from follows
-// the same answer, which is the point of having one.
-func TestCivitaiRedGateHasTwoLevels(t *testing.T) {
-	st := testSettingsStore(t)
-	for _, tc := range []struct {
-		name    string
-		offered bool
-		row     string
-		wantOn  bool
-		wantSrc int
-	}{
-		{"a standard build offers nothing", false, "", false, 2},
-		{"an off row cannot switch on what is not offered", false, "on", false, 2},
-		{"offered and unchosen is on: the stack already asked", true, "", true, 3},
-		{"offered and switched off", true, "off", false, 2},
-		{"offered and switched back on", true, "on", true, 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.row == "" {
-				if err := st.DeleteSetting(t.Context(), engineCivitaiRedSetting); err != nil {
-					t.Fatalf("clear: %v", err)
-				}
-			} else if err := st.SetSetting(t.Context(), engineCivitaiRedSetting, tc.row); err != nil {
-				t.Fatalf("set: %v", err)
-			}
-			g := engineCivitaiRed{settings: st, offered: tc.offered}
-			if got := g.on(t.Context()); got != tc.wantOn {
-				t.Errorf("on = %v, want %v", got, tc.wantOn)
-			}
-			if got := g.sources(t.Context()); len(got) != tc.wantSrc {
-				t.Errorf("sources = %v, want %d of them", got, tc.wantSrc)
-			}
-			if got := g.available(); got != tc.offered {
-				t.Errorf("available = %v, want %v", got, tc.offered)
-			}
-		})
-	}
+	old := engineadmin.CivitaiRedOffered
+	engineadmin.CivitaiRedOffered = offered
+	t.Cleanup(func() { engineadmin.CivitaiRedOffered = old })
 }
 
 // 🔴 The refusal, not the hidden tab, is the gate: this route is reachable by a tenant_admin
@@ -77,14 +39,14 @@ func TestCivitaiRedSearchIsRefusedWhereItIsNotOffered(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	defer srv.Close()
-	oldRed := engineCivitaiRedBase
-	engineCivitaiRedBase = srv.URL
-	defer func() { engineCivitaiRedBase = oldRed }()
+	oldRed := modelsource.CivitaiRedBase
+	modelsource.CivitaiRedBase = srv.URL
+	defer func() { modelsource.CivitaiRedBase = oldRed }()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/search?kind=checkpoint",
 		strings.NewReader(`{"q":"wai","source":"civitai-red"}`))
-	a.browseSearch(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.BrowseSearch(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("search = %d %s, want 403", rec.Code, rec.Body.String())
@@ -108,14 +70,14 @@ func TestCivitaiRedSearchRunsWhereItIsOffered(t *testing.T) {
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	}))
 	defer srv.Close()
-	oldRed := engineCivitaiRedBase
-	engineCivitaiRedBase = srv.URL
-	defer func() { engineCivitaiRedBase = oldRed }()
+	oldRed := modelsource.CivitaiRedBase
+	modelsource.CivitaiRedBase = srv.URL
+	defer func() { modelsource.CivitaiRedBase = oldRed }()
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/search?kind=checkpoint",
 		strings.NewReader(`{"q":"wai","source":"civitai-red"}`))
-	a.browseSearch(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}})
+	a.BrowseSearch(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("search = %d %s", rec.Code, rec.Body.String())
@@ -129,8 +91,8 @@ func TestCivitaiRedSearchRunsWhereItIsOffered(t *testing.T) {
 // on the route a granted tenant_admin may call, not only on the super_admin's switch.
 func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 	st := testSettingsStore(t)
-	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
+	reg, _ := newAdminTestRegistry(t, &engineTestECS{Desired: 0}, st)
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
 
 	for _, tc := range []struct {
 		offered bool
@@ -141,8 +103,8 @@ func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 	} {
 		offerCivitaiRed(t, tc.offered)
 		rec := httptest.NewRecorder()
-		a.get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
-			engineIngestGrant{ident: store.Identity{ID: "u1"}})
+		a.Get(rec, httptest.NewRequest("GET", "/api/admin/engines", nil),
+			engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}})
 		var out struct {
 			Sources []string `json:"catalog_sources"`
 		}
@@ -157,14 +119,14 @@ func TestEngineListCarriesTheCatalogSources(t *testing.T) {
 
 func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 	st := testSettingsStore(t)
-	reg, _ := newAdminTestRegistry(t, &engineTestECS{desired: 0}, st)
-	a := engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}
-	put := func(body string) (int, engineCivitaiRedStatus) {
+	reg, _ := newAdminTestRegistry(t, &engineTestECS{Desired: 0}, st)
+	a := newEngineAdminAPI(&manager{store: st}, reg, st)
+	put := func(body string) (int, engineadmin.CivitaiRedStatus) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		a.putCivitaiRed(rec, httptest.NewRequest("PUT", "/api/admin/engines/civitai-red",
+		a.PutCivitaiRed(rec, httptest.NewRequest("PUT", "/api/admin/engines/civitai-red",
 			strings.NewReader(body)), store.Identity{ID: "u1"})
-		var out engineCivitaiRedStatus
+		var out engineadmin.CivitaiRedStatus
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
@@ -175,7 +137,7 @@ func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 	if code, _ := put(`{"enabled":true}`); code != http.StatusConflict {
 		t.Errorf("put where unavailable = %d, want 409", code)
 	}
-	if v, _ := st.GetSetting(t.Context(), engineCivitaiRedSetting); v != "" {
+	if v, _ := st.GetSetting(t.Context(), engineadmin.CivitaiRedSetting); v != "" {
 		t.Errorf("setting = %q, want nothing written", v)
 	}
 
@@ -184,9 +146,9 @@ func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 		t.Fatalf("switch off = %d %+v", code, out)
 	}
 	rec := httptest.NewRecorder()
-	a.getCivitaiRed(rec, httptest.NewRequest("GET", "/api/admin/engines/civitai-red", nil),
+	a.GetCivitaiRed(rec, httptest.NewRequest("GET", "/api/admin/engines/civitai-red", nil),
 		store.Identity{ID: "u1"})
-	var status engineCivitaiRedStatus
+	var status engineadmin.CivitaiRedStatus
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -195,6 +157,16 @@ func TestCivitaiRedSwitchIsAuditedAndRefusedWhereUnavailable(t *testing.T) {
 	}
 	if code, out := put(`{"enabled":true}`); code != http.StatusOK || !out.Enabled {
 		t.Fatalf("switch on = %d %+v", code, out)
+	}
+	// false switches it off, so a body without the field must be refused rather than read as false.
+	stored, _ := st.GetSetting(t.Context(), engineadmin.CivitaiRedSetting)
+	for _, body := range []string{`{}`, `{"enabled":null}`} {
+		if code, _ := put(body); code != http.StatusBadRequest {
+			t.Errorf("PUT %s = %d, want 400", body, code)
+		}
+		if v, _ := st.GetSetting(t.Context(), engineadmin.CivitaiRedSetting); v != stored {
+			t.Fatalf("PUT %s changed the stored switch from %q to %q", body, stored, v)
+		}
 	}
 
 	logs, err := st.ListAuditByTenant(t.Context(), "", 100)

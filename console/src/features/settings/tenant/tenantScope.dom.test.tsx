@@ -1,8 +1,8 @@
 // Pins where the destructive "delete tenant" action may appear (docs/log/61 §61.18).
 //
 // Two things:
-//   1. It appears only in the admin modal, i.e. the caller that passes onDeleted. The tenant
-//      settings modal is a tenant's own settings screen and has no business deleting it.
+//   1. It appears only in a tenant opened under Deployment, i.e. the caller that passes
+//      onDeleted. Tenant settings edit a tenant and have no business deleting it.
 //   2. It calls DELETE /api/admin/tenants/{slug} and, on success, leaves via the caller rather
 //      than staying inside a tenant that no longer exists.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
@@ -30,6 +30,8 @@ vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 import { admin as ja } from "../../../lib/i18n/locales/ja/admin.ts";
 import { setLocale, t } from "../../../lib/i18n/index.ts";
 import { TenantScopeBody, tenantScopeGroups } from "./tenantScope.tsx";
+
+setLocale("ja"); // importing settings.ts resolves the jsdom browser language to en
 
 const TENANT = { slug: "sales", name: "営業部", users: 0, running: 0 };
 
@@ -81,12 +83,12 @@ afterEach(() => {
 });
 
 describe("tenant deletion", () => {
-  it("is absent where no onDeleted is passed (the tenant settings modal)", async () => {
+  it("is absent where no onDeleted is passed (the settings screen)", async () => {
     await mount();
     expect(buttonWith("テナントを削除")).toBeFalsy();
   });
 
-  it("appears at the end of the limits section in the admin modal, sends DELETE, then exits", async () => {
+  it("appears at the end of the limits section under Deployment, sends DELETE, then exits", async () => {
     const onDeleted = vi.fn();
     await mount(onDeleted);
 
@@ -146,7 +148,7 @@ describe("branch rules section", () => {
 });
 
 // Tenant settings > Model access (ADR 0138 M2 P8): next to engine access in the manage group,
-// and the section loads this tenant's policy. The rail exists only in the two modals a
+// and the section loads this tenant's policy. The rail exists only in the two places a
 // tenant_admin or super_admin reaches; the CP refuses the read to anyone else, which the page
 // itself pins (tenantModelAccess.dom.test.tsx).
 describe("model access section", () => {

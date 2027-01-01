@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -45,7 +47,10 @@ type threadHandle struct {
 	// They live on the handle rather than being read from meta inside openSession because
 	// openSession is also the RESUME path, and a fork is a one-time act at birth.
 	forkFrom string
-	forkAt   string
+	// unsettled is the current conversation's record while the stored one does not say it all: its
+	// write failed, or its MirrorFrom is mirrorUnknown (settleSession).
+	unsettled atomic.Pointer[museSession]
+	forkAt    string
 
 	// sessionMCP records whether the host GRANTED the sessionMcp capability. It is asked once
 	// at handshake and remembered: a capability the host did not grant is not a thing to send
@@ -75,8 +80,13 @@ type threadHandle struct {
 	// the latest model would mislabel the call already in flight.
 	turnModel string
 	alive     bool
-	state     agents.TurnState
-	turnID    string // the running turn, for steer's expectedTurnId
+	// down is set by a teardown and never cleared: this handle starts no other host.
+	down bool
+	// dropped: that teardown was DropHandle, which discards the queue; an Agent shutdown keeps
+	// held inputs for the next boot.
+	dropped bool
+	state   agents.TurnState
+	turnID  string // the running turn, for steer's expectedTurnId
 
 	running bool
 	// runGen moves every time the host reports a turn running, so the idle fallback
@@ -91,6 +101,10 @@ type threadHandle struct {
 	// turn/started (measured on 1.4.0: ~30 ms apart), and a turn/start sent in that gap lands in
 	// the host's own queue (disposition "queued"), which this driver neither shows nor stops.
 	starting string
+	// unreceipted are the inputs sent under a command id that the host has not shown to have yet
+	// (agents.NoteInputTaken). Apart from starting, which a turn/started that names no command
+	// clears although it can be another turn's.
+	unreceipted map[string]agents.TurnInput
 	// startingPumped distinguishes a queued send whose caller already got an acknowledgement.
 	startingPumped bool
 	startingAt     time.Time // when the latest start was committed, zero after a restart
@@ -324,9 +338,17 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 	h.mu.Lock()
 	if h.unconfirmed == nil {
 		h.unconfirmed = h.tq().RestoreUnconfirmedStart()
+		if t := h.tq().Head(); h.unconfirmed != nil && t != nil {
+			h.awaitReceiptLocked(h.unconfirmed.CommandID, t.In)
+		}
 	}
 	h.mu.Unlock()
-	if prev, ok := readSession(h.slotSid); ok && prev.ID != "" {
+	prev, stored, err := sessions.Load(h.slotSid)
+	if err != nil && !errors.Is(err, fstore.ErrDamaged) {
+		// It may be readable again later, and would then pass for the conversation started here.
+		return fmt.Errorf("Muse Code セッションの記録を読み取れませんでした: %w", err)
+	}
+	if stored && prev.ID != "" {
 		h.holdItems()
 		defer h.releaseItems()
 		var res msp.SessionResumeResult
@@ -352,6 +374,10 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			}, callTimeout, &res)
 		}
 		if err == nil {
+			h.unsettled.Store(nil)
+			if prev.MirrorFrom == mirrorUnknown {
+				h.unsettled.Store(&prev)
+			}
 			items, full, ok, readLast := h.resumeHistory(cl, prev.ID, res.History)
 			h.mu.Lock()
 			h.reconcileQueuedStartLocked(prev.ID, items, full, res.LastTurn, readLast)
@@ -392,7 +418,20 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 		if err := h.forkSession(cl); err != nil {
 			return err
 		}
+		// The handle lives on. When the host loses the copy later, the source must not be copied
+		// over a conversation that has turns of its own.
+		h.forkFrom, h.forkAt = "", ""
 		return nil
+	}
+
+	// Said before the new conversation exists: if its record cannot be written afterwards, the old
+	// one must not pass for the current one.
+	h.unsettled.Store(nil)
+	if stored {
+		prev.MirrorFrom = mirrorUnknown
+		if err := sessions.Write(h.slotSid, prev); err != nil {
+			return fmt.Errorf("Muse Code セッションの記録に失敗しました: %w", err)
+		}
 	}
 
 	sid := msp.NewCommandID()
@@ -429,7 +468,8 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 	h.sid, h.path = res.Session.SessionID, res.Session.Path
 	h.setModelLocked(res.Session.ModelID)
 	h.mu.Unlock()
-	writeSession(h.slotSid, museSession{ID: res.Session.SessionID, Path: res.Session.Path})
+	h.unsettled.Store(&museSession{ID: res.Session.SessionID, Path: res.Session.Path, MirrorFrom: mirrorUnknown})
+	h.settleSession()
 	return nil
 }
 
@@ -509,8 +549,12 @@ func (h *threadHandle) settleDisconnectedStartLocked() {
 	h.starting = ""
 	if t := h.tq().Head(); t != nil {
 		switch {
+		case id != "" && h.stoppedByTeardownLocked():
+			h.tq().Settle(t)
 		case id != "" && h.startingPumped:
 			h.holdUnconfirmedStartLocked(t, id, true)
+		case id != "" && h.dropped:
+			h.tq().Settle(t) // put back, the teardown would record it, and the host had it
 		case id != "":
 			h.tq().Requeue(t)
 		case h.unconfirmed == nil:
@@ -522,6 +566,10 @@ func (h *threadHandle) settleDisconnectedStartLocked() {
 // holdUnconfirmedStartLocked preserves the input and its command identity across a respawn.
 // A stop can abandon it once the original host can no longer start it. Caller holds h.mu.
 func (h *threadHandle) holdUnconfirmedStartLocked(t *agents.Taken, id string, hostGone bool) {
+	if hostGone && h.stoppedByTeardownLocked() {
+		h.tq().Settle(t)
+		return
+	}
 	if hostGone && h.tq().StopPending() {
 		if _, err := h.tq().DiscardUnconfirmedStart(t, nil); err == nil {
 			h.unconfirmed = nil
@@ -534,6 +582,11 @@ func (h *threadHandle) holdUnconfirmedStartLocked(t *agents.Taken, id string, ho
 		h.tq().SaveUnconfirmedStart(t, h.unconfirmed)
 	}
 }
+
+// stoppedByTeardownLocked reports a head that a teardown stopped after its turn/start went out. It
+// is dropped without being recorded as withdrawn: a host whose stdin closes still runs what it
+// has queued before it exits, and reports none of it (measured on 1.4.28). Caller holds h.mu.
+func (h *threadHandle) stoppedByTeardownLocked() bool { return h.down && h.tq().StopPending() }
 
 // --- notifications -----------------------------------------------------------
 
@@ -552,6 +605,7 @@ func (h *threadHandle) onNotify(method string, params json.RawMessage) {
 			return
 		}
 		h.mu.Lock()
+		h.receiptLocked(p.CommandID, p.TurnID)
 		h.turnID, h.running = p.TurnID, true
 		h.limit = nil // a turn that runs is past the limit, whatever happened before
 		h.lastTurn = p.TurnID
@@ -746,10 +800,32 @@ func (h *threadHandle) onItem(it msp.Item) {
 		return
 	}
 	h.mu.Unlock()
+	h.settleSession()
 	if err := openStore(sid).appendRecord(r); err != nil {
 		log.Printf("muse: %s: transcript append: %v", h.name, err)
 		h.noteLostItem(turn, it)
 	}
+}
+
+// settleSession completes the stored record of the current conversation, and is tried again before
+// each item until that worked. An item written before the place in the mirror is known counts as
+// the conversation before.
+func (h *threadHandle) settleSession() {
+	p := h.unsettled.Load()
+	if p == nil {
+		return
+	}
+	s := *p
+	if s.MirrorFrom == mirrorUnknown {
+		s.MirrorFrom = openStore(h.slotSid).end()
+	}
+	if err := sessions.Write(h.slotSid, s); err != nil {
+		log.Printf("muse: %s: the session could not be recorded: %v", h.name, err)
+	} else if s.MirrorFrom != mirrorUnknown {
+		h.unsettled.Store(nil)
+		return
+	}
+	h.unsettled.Store(&s)
 }
 
 // noteTurnRecordLocked keeps the host's earliest recordedAt of an item of the start that is out
@@ -792,6 +868,9 @@ func (h *threadHandle) releaseItems() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	st := openStore(h.slotSid)
+	if len(h.held) > 0 {
+		h.settleSession()
+	}
 	for _, r := range h.held {
 		h.trackBgLocked(r.Item)
 		// Decided here, in write order: the items before it in the queue have been written or
@@ -963,6 +1042,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 		h.onItem(turnEndItem(p.TurnID, p.Terminal))
 	}
 	h.mu.Lock()
+	h.receiptLocked(p.TurnID)
 	matched := h.unconfirmed != nil && p.SessionID == h.unconfirmed.SessionID && p.TurnID == h.unconfirmed.CommandID
 	if matched {
 		h.tq().ResolveUnconfirmedStart(h.tq().Head())
@@ -1274,6 +1354,10 @@ func (h *threadHandle) accept(in agents.TurnInput, steer bool) (queued bool, err
 		return true, nil
 	}
 	t := h.tq().Take()
+	if t == nil { // a gate or a pause keeps it for later
+		h.mu.Unlock()
+		return true, nil
+	}
 	id, ok := h.commitLocked(t, false)
 	h.mu.Unlock()
 	if !ok {
@@ -1309,12 +1393,41 @@ func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, boo
 	return h.starting, true
 }
 
+// awaitReceiptLocked keeps in, sent under the command id, until the host names it.
+func (h *threadHandle) awaitReceiptLocked(id string, in agents.TurnInput) {
+	if h.unreceipted == nil {
+		h.unreceipted = map[string]agents.TurnInput{}
+	}
+	h.unreceipted[id] = in
+}
+
+// receiptLocked reports the inputs sent under one of ids: the host named them, so it has them.
+func (h *threadHandle) receiptLocked(ids ...string) {
+	for _, id := range ids {
+		if in, ok := h.unreceipted[id]; ok {
+			delete(h.unreceipted, id)
+			agents.NoteInputTaken(h.name, in)
+		}
+	}
+}
+
 // launch sends the head's turn/start and records the host's answer. queued is the host's own
 // answer that the input waits behind a turn running there (disposition "queued"): one this
 // handle did not start, since its own turns keep it busy until turn/started.
 func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err error) {
+	h.mu.Lock()
+	h.awaitReceiptLocked(id, t.In)
+	h.mu.Unlock()
 	disp, err := h.startTurn(t.In, id)
 	h.mu.Lock()
+	var refused *msp.Error
+	switch {
+	case errors.As(err, &refused):
+		delete(h.unreceipted, id)
+	case err == nil && (disp == msp.TurnStartDispositionStarted || disp == msp.TurnStartDispositionSteered):
+		// Not queued, and not an answer without a disposition: neither shows that the input ran.
+		h.receiptLocked(id)
+	}
 	var stop bool
 	redirectTo, redirect := "", false
 	if err == nil && h.starting == id {
@@ -1336,7 +1449,9 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 		}
 	}
 	if err == nil {
-		if !h.alive {
+		// Only once the host is gone: during a teardown it still holds the input, which the
+		// teardown then reclaims or stops.
+		if h.cl == nil {
 			h.settleDisconnectedStartLocked()
 		}
 		h.finishStartLocked()
@@ -1403,7 +1518,11 @@ func (h *threadHandle) startFailed(t *agents.Taken, id string, err error) (repor
 		h.tq().Requeue(t)
 		return false
 	}
-	h.tq().Settle(t)
+	if errors.Is(err, msp.ErrAckLost) {
+		h.tq().Settle(t)
+	} else {
+		h.tq().Drop(t) // refused or never written: a resend must not read as accepted
+	}
 	if h.startingPumped && !hostGone {
 		h.state = agents.TurnFailed
 		return true
@@ -1732,8 +1851,39 @@ func (h *threadHandle) DismissDiscard(id string) bool {
 // nothing is kept for return (decision 8), because it would be started on the host being shut
 // down.
 func (h *threadHandle) interruptAll() error {
+	h.reclaimHostQueued()
 	_, err := h.interrupt(agents.InterruptOpts{DiscardQueue: true}, true)
 	return err
+}
+
+// reclaimTimeout bounds the wait for a reclaim, which a teardown has to sit out.
+const reclaimTimeout = 3 * time.Second
+
+// reclaimHostQueued takes back the input the host holds behind another turn. It has to come before
+// that turn is interrupted, which would launch the input. An accepted turn/unqueue is the host's
+// word that the turn never runs (measured on 1.4.28: it is gone after session/resume too), so only
+// then is the input recorded as withdrawn.
+func (h *threadHandle) reclaimHostQueued() {
+	h.mu.Lock()
+	t, id, cl, sid := h.tq().Head(), h.starting, h.cl, h.sid
+	held := h.tq().HeadHeld() && id != "" && h.unconfirmed == nil
+	h.mu.Unlock()
+	if !held || cl == nil {
+		return
+	}
+	err := cl.CallInto(msp.MethodTurnUnqueue, msp.TurnUnqueueParams{
+		CommandID: msp.NewCommandID(), SessionID: sid, TurnID: id,
+	}, reclaimTimeout, nil)
+	if err != nil {
+		log.Printf("muse: %s: the host kept a queued input at teardown: %v", h.name, err)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.tq().Head() == t && h.starting == id { // not reported as started meanwhile
+		h.starting = ""
+		h.tq().Drop(t)
+	}
 }
 
 func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agents.InterruptResult, error) {
@@ -1911,13 +2061,13 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 	cl, sid, ask, inter := h.cl, h.sid, h.pending, h.inter
 	h.mu.Unlock()
 	if cl == nil {
-		return errors.New("Muse Code のホストが起動していません")
+		return agents.ReplyNotTaken(errors.New("Muse Code のホストが起動していません"))
 	}
 	if ask == nil || inter == nil {
-		return errors.New("応答を待っている質問がありません")
+		return fmt.Errorf("応答を待っている質問がありません: %w", agents.ErrInteractionNotPending)
 	}
 	if reply.ID != "" && reply.ID != inter.ID {
-		return fmt.Errorf("応答先の質問が一致しません: %s", reply.ID)
+		return fmt.Errorf("応答先の質問が一致しません: %s: %w", reply.ID, agents.ErrInteractionNotPending)
 	}
 
 	var err error
@@ -1940,9 +2090,16 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 		err = h.answerUserInput(cl, sid, ask, reply)
 	}
 	if err != nil && !msp.Settled(err) {
-		return err
+		if errors.Is(err, msp.ErrAckLost) {
+			return err
+		}
+		return agents.ReplyNotTaken(err)
 	}
-	h.clearAsk(func(*pendingAsk) bool { return true })
+	// The next prompt may be here already.
+	h.clearAsk(func(p *pendingAsk) bool { return p.userInputID == ask.userInputID && p.approvalID == ask.approvalID })
+	if err != nil && reply.Strict {
+		return fmt.Errorf("%w: %w", err, agents.ErrInteractionNotPending)
+	}
 	return nil
 }
 

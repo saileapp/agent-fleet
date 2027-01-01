@@ -3,7 +3,7 @@
 //
 // The offboarding set (remove the member, stop the workspace, clean home) belongs to the
 // tenant_admin (docs/log/61 §61.10.6, decision 26), so it must be reachable from here and not
-// only from the admin modal.
+// only from the Deployment scope.
 //
 // isSuper only decides whether to show the operations that mean something to a deployment
 // admin alone (granting and revoking the role). PUT /api/admin/membership-role is fixed at
@@ -41,9 +41,10 @@ import {
 import type { AttentionReason, RosterFilter, RosterSort, RosterState } from "./memberRoster.ts";
 import { useLiveStats } from "./memberLiveStats.ts";
 import type { LiveReading } from "./memberLiveStats.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
-// MembersPanel — the roster and "add member", as one component so the tenant settings modal
-// and the admin modal use the same implementation.
+// MembersPanel — the roster and "add member", as one component so the Tenant and the
+// Deployment scope use the same implementation.
 export function MembersPanel({
   slug,
   isSuper,
@@ -734,6 +735,8 @@ function AddMember({ slug, isSuper, onAdded }: { slug: string; isSuper: boolean;
   const [email, setEmail] = useState("");
   const [key, setKey] = useState("");
   const [role, setRole] = useState("member");
+  // Not the role alone: it stays as chosen after someone was added.
+  useReportDirty(email !== "" || key !== "");
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const r = await rawJSON("api/admin/memberships", "POST", {
@@ -753,13 +756,13 @@ function AddMember({ slug, isSuper, onAdded }: { slug: string; isSuper: boolean;
     }
   };
   return (
-    <form className="form add-member" onSubmit={submit}>
+    <form className="form add-member" data-settings-item="tenant.members.add" onSubmit={submit}>
       <h5 className="admin-subhead">{tr("admin.add_member")}</h5>
       <div className="form-row">
         <input autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email" />
         <input {...NO_AUTOFILL} value={key} onChange={(e) => setKey(e.target.value)} placeholder={tr("admin.or_user_key")} />
         {isSuper && (
-          <select value={role} onChange={(e) => setRole(e.target.value)}>
+          <select data-settings-item="tenant.members.add-role" value={role} onChange={(e) => setRole(e.target.value)}>
             <option value="member">member</option>
             <option value="tenant_admin">tenant_admin</option>
           </select>

@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run the Antigravity CLI in sessions"
-source_of_truth: "the Antigravity card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the Antigravity page in the Console's Settings > Agents"
 ---
 
 # Connect Antigravity
@@ -12,7 +12,7 @@ Its quota is shared with the Antigravity IDE and Jules on the same Google accoun
 
 ## Connect
 
-Open the **Antigravity** card in **⚙Settings → Model credentials**.
+Open **⚙Settings → Agents → Antigravity**.
 
 ![The Antigravity card before connecting: the "Google OAuth" method and the "Connect via OAuth" button](../../assets/agents-agy-en-light.webp)
 
@@ -28,7 +28,7 @@ After connecting, select "**Launch Antigravity**" from the launch menu. If authe
 
 ## Behavior
 
-The options under "**Behavior**" on the **Antigravity** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior). These settings apply to new sessions.
+The options under "**Behavior**" in **⚙Settings → Agents → Antigravity** are [the common agent settings](choose.md#choose-the-behavior). These settings apply to new sessions.
 
 - Enabling **RTK** adds an instruction in `AGENTS.md` to use rtk. The agent decides whether to use rtk (best effort) ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 
@@ -43,7 +43,7 @@ The options under "**Behavior**" on the **Antigravity** card in **⚙Settings �
 
 agy can end a turn while a background command is still running. The session shows "**Ready · running in background**" and is not treated as idle during this period.
 
-When background work finishes, agy usually starts the next turn. If agy has not started it within one minute, Agent Fleet sends a single prompt to read the output and continue. The turn has a **Notice** badge. Agent Fleet skips the prompt while the session is waiting for a user response or a message is being delivered. Each session can receive up to three prompts per hour.
+When background work finishes, agy usually starts the next turn. If agy has not started it within one minute, Agent Fleet sends a single prompt to read the output and continue. The turn has a **Background work** badge. Agent Fleet skips the prompt while the session is waiting for a user response or a message is being delivered. Each session can receive up to three prompts per hour.
 
 Parent sessions, `fleet.session.idle` watches and queue runs receive completion only after agy processes the result and the follow-up turn ends. Long-running commands, such as development servers, can defer this notification for up to two hours.
 
@@ -63,10 +63,14 @@ Agent Fleet can record a detected usage-limit refusal as a failed turn even when
 
 - Agent Fleet writes the `agent-fleet` entry in `~/.gemini/config/hooks.json` on each start to report the conversation, work state and executed commands in the mirror. It preserves other entries.
 - Agent Fleet marks the working directory as trusted at startup so agy can run without waiting for a trust prompt.
-- Agent Fleet keeps telemetry disabled.
+- Agent Fleet keeps telemetry disabled. Sign-in from the card leaves the data-collection box on agy's terms screen unchecked, and agy saves that choice to the Google account. If an earlier sign-in turned data collection on, connect again from the card to turn it off.
 - Agent Fleet turns "Show Feedback Survey" off when the user has not configured it. It preserves user-configured values.
 
 ## Troubleshooting
+
+### A session says "Antigravity CLI is showing its first-run setup"
+
+agy is on its color scheme or terms-of-service screen, which takes no prompt. Open the terminal and answer it there. On the terms screen, the checkbox is consent for Google to collect your interaction data; leave it unchecked if you do not want that. To skip these screens in new sessions, connect again from the Antigravity card. A session that is already open keeps the screen until you answer it or start it again.
 
 ### The card says "Not available on this host", and agy is not among the launch choices
 

@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
@@ -76,7 +78,9 @@ func TestPlanDecisionsWhileTheTerminalIsTaken(t *testing.T) {
 			m, sid := planFileEnv(t, "")
 			sent := tmuxScreen{screen: livePlanDialog(t)}.install(t)
 			tok := raisePlan(t, sid, "# Plan", "toolu_1")
-			release := take()
+			// Both are global: released by the defer too, when clickPlan fails the test.
+			release := sync.OnceFunc(take())
+			defer release()
 			code, body := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil)
 			out := clickPlan(t, "af|pl|approve|"+m.Name+"|"+tok)
 			release()
@@ -195,7 +199,7 @@ func TestPendingPlanTokenOnThePoll(t *testing.T) {
 	_, sid := planFileEnv(t, "")
 	status.WritePendingPlanCall(sid, "# Plan", "toolu_1")
 	resp := map[string]any{}
-	surfacePendingPayloads(resp, sid, "plan", nil)
+	surfacePendingPayloads(resp, sid, "plan", claude.Settled{})
 	if resp["pendingPlan"] != "# Plan" || resp["pendingPlanToken"] != planButtonToken("call:toolu_1") {
 		t.Fatalf("resp %v", resp)
 	}

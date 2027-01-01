@@ -25,6 +25,7 @@ vi.mock("./RepoRow.tsx", () => ({
 const { RepoRowConnected } = await import("./RepoRowConnected.tsx");
 const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 const repo = { name: "app", path: "/repos/app" };
 const effortKey = "af.repo-effort.codex.app";
@@ -32,7 +33,7 @@ const ctx: RepoRailContext = {
   launchKinds: ["codex"],
   access: {
     kinds: new Map([["codex", { kind: "codex", fixedRoutes: ["chatgpt-subscription"], usableRoutes: ["chatgpt-subscription"] }]]),
-    hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), refresh: async () => {},
+    hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), off: new Set(), refresh: async () => {},
   },
   connsSettling: false, running: true, claudeExpired: false,
   activeRepo: null, scmRepo: null, rPanes: null, sPanes: null, multiPane: false, activeSession: null,
@@ -42,6 +43,7 @@ let root: Root;
 let host: HTMLDivElement;
 let launchDefaults: ReturnType<typeof getSettings>["agentLaunchDefaults"];
 beforeEach(async () => {
+  useTenantStore.setState({ resolved: true }); // booted: a launch waits for the tenant
   localStorage.clear();
   launchDefaults = getSettings().agentLaunchDefaults;
   apiJSON.mockReset().mockResolvedValue({ name: "s1" });

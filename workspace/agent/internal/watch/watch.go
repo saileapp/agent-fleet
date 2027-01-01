@@ -32,6 +32,9 @@ type Event struct {
 	Summary string     `json:"summary"`
 	Data    []DataItem `json:"data,omitempty"`
 	At      time.Time  `json:"at"`
+	// Since is when the engine first queued an event of the type that is undelivered still, this one
+	// or one it replaced. Zero in a state from before the field.
+	Since time.Time `json:"since,omitzero"`
 	// Failed marks a pr.checks.completed whose result is a failure, so a session's watch on
 	// completed checks is known to have told what a built-in's pr.checks.failed would.
 	Failed bool `json:"failed,omitempty"`
@@ -42,6 +45,14 @@ type Event struct {
 	// Count is the number of unresolved review threads on a pr.review.threads_unresolved, so a
 	// watch that told two threads stands in for a built-in's two and not for its three.
 	Count int `json:"count,omitempty"`
+
+	// Ref, Result and Named are for the member's card (Card) alone; the notice text never uses
+	// them. Ref is the subject's short name, as Summary gives it (o/r#7). Result is what Summary
+	// says of the outcome, as a word the Console knows (one of the source's own, never provider
+	// text). Named are the things Summary names and Data does not hold, such as a new tag.
+	Ref    string     `json:"ref,omitempty"`
+	Result string     `json:"result,omitempty"`
+	Named  []DataItem `json:"named,omitempty"`
 }
 
 // DataItem is one piece of provider text: a check name and its link, a reviewer's login.
@@ -50,7 +61,49 @@ type DataItem struct {
 	URL  string `json:"url,omitempty"`
 	// Key is the source's own name for the item. No notice shows it.
 	Key string `json:"key,omitempty"`
+	// Role, Name, State and At are the same item in parts, for the member's card, which words them
+	// in the member's language: what the item is to the event (one of the Role* constants), its
+	// name without the words Text puts around it, its state and its time. An item with a Role and
+	// no Name is left out of the card. One without a Role is shown there as its Text.
+	Role  string    `json:"role,omitempty"`
+	Name  string    `json:"name,omitempty"`
+	State string    `json:"state,omitempty"`
+	At    time.Time `json:"at,omitzero"`
 }
+
+// same reports whether d and o are the same item. Times are compared as instants: one that was saved
+// and loaded is not == to the one it was.
+func (d DataItem) same(o DataItem) bool {
+	if !d.At.Equal(o.At) {
+		return false
+	}
+	d.At = o.At
+	return d == o
+}
+
+// The roles of a DataItem. The Console labels each one and shows the text of a notice with a role
+// it does not know.
+const (
+	RoleRun        = "run"        // the finished CI run
+	RoleJob        = "job"        // a failed job of it
+	RoleStep       = "step"       // a failed step of it
+	RoleCloser     = "closer"     // what closed the issue
+	RoleLinked     = "linked"     // a merged pull request linked to the issue
+	RoleLabel      = "label"      // the label added
+	RoleLabels     = "labels"     // every label now
+	RoleStatus     = "status"     // the ticket's status
+	RoleResolution = "resolution" // the ticket's resolution
+	RoleTag        = "tag"        // a new tag, or a release's
+	RoleRelease    = "release"    // the release's name
+	RoleNotes      = "notes"      // the release's notes: never named, so never in the card
+	RoleComponent  = "component"  // a component that is not operational
+	RoleIncident   = "incident"   // an incident of the status page
+	RoleMention    = "mention"    // who mentioned the member
+	RoleDiscussion = "discussion" // a new discussion
+	RoleComment    = "comment"    // a new comment on a discussion
+	RoleReply      = "reply"      // a new reply to a comment on a discussion
+	RoleAnswer     = "answer"     // the comment marked as a discussion's answer
+)
 
 // Hint is the source's advice on when the subject is worth asking about again.
 type Hint struct {
@@ -61,6 +114,9 @@ type Hint struct {
 	// PokeUnserved says the read could not refresh what a poke was about (it still succeeded
 	// for the rest), so the engine keeps the poke time for the next read.
 	PokeUnserved bool
+	// Partial is what a read that otherwise succeeded could not get; "" for nothing. Its events and
+	// cursor count, and list_watches shows the text as the subject's error.
+	Partial string
 	// View is what the read saw of the subject, for the member's watch row. nil: this source has
 	// nothing to show. It is built from the reads the poll already made; a source never makes a
 	// request for it.
@@ -227,6 +283,13 @@ type Narrower interface {
 	Narrow(ev Event, cursor json.RawMessage, sub Subscription, told string) (Event, bool)
 }
 
+// Warner is a Source whose reads can succeed and still leave one watch without something it waits
+// for. Warn returns what list_watches shows for sub then, "" for nothing: an error of the subject
+// would show on every watch of it.
+type Warner interface {
+	Warn(cursor json.RawMessage, sub Subscription) string
+}
+
 // StaleJudge is a Source that can show that a read which began before a watch was made reports,
 // for that watch, a condition that had already ended when it was made. Stale is asked about a
 // watch made while the read was in flight, with the read's answer (cursor) and the Seed of the
@@ -273,6 +336,20 @@ func WithOwner(ctx context.Context, session string) context.Context {
 func OwnerFrom(ctx context.Context) string {
 	s, _ := ctx.Value(ownerKey{}).(string)
 	return s
+}
+
+type typesKey struct{}
+
+// WithTypes carries the type patterns of the watch being made into Resolve, so a source can refuse a
+// type that this subject, unlike others of the source, never has. Only the engine sets it.
+func WithTypes(ctx context.Context, types []string) context.Context {
+	return context.WithValue(ctx, typesKey{}, types)
+}
+
+// TypesFrom is the type patterns of the watch being made, nil outside Subscribe.
+func TypesFrom(ctx context.Context) []string {
+	t, _ := ctx.Value(typesKey{}).([]string)
+	return t
 }
 
 // ErrRefused is a Resolve answer the caller should show as is: the reference is malformed, the
@@ -360,6 +437,11 @@ type Subscription struct {
 	// Pending are matched events not yet delivered, at most one per type (the newest state
 	// replaces an older one that was never delivered, ADR 0133 §5).
 	Pending []Event `json:"pending,omitempty"`
+	// Heard are the links of comments not older than Told says that another watch of the session
+	// showed it meanwhile (hear). The next notice leaves them out.
+	Heard []string `json:"heard,omitempty"`
+	// HeardAt is when the first of Heard was shown: the watch that waits longest tells next.
+	HeardAt time.Time `json:"heard_at,omitzero"`
 	// Done marks a first-match subscription whose notice is being injected. It is claimed on
 	// disk before the injection, so a crash in between loses that notice instead of repeating
 	// it; a load drops it.

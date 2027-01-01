@@ -282,6 +282,22 @@ describe("launch button style", () => {
   });
 });
 
+// jsdom cannot see the overflow itself, so the two halves of the rule are pinned: the dialog's
+// label row carries the class, and the class wraps (#7239).
+describe("first-prompt label row", () => {
+  it("lets the tool buttons drop to a second row instead of widening the dialog", async () => {
+    await renderDialog(["claude"]);
+    const tools = document.querySelector(".launch-prompt-tools")!;
+    expect(tools.closest(".launch-prompt-label")).not.toBeNull();
+    const css = readFileSync("src/features/repos/repos.css", "utf8");
+    const rule = /\n\.launch-prompt-label \{([^}]*)\}/.exec(css)![1];
+    expect(rule).toMatch(/flex-wrap:\s*wrap;/);
+    // The tools align themselves right; space-between would split a wrapped label from its info button.
+    expect(rule).not.toMatch(/justify-content/);
+    expect(/\n\.launch-prompt-tools \{([^}]*)\}/.exec(css)![1]).toMatch(/margin-left:\s*auto;/);
+  });
+});
+
 // The body of the "@media (max-width: 520px)" block that holds the launch-foot rules, by brace
 // matching, as { selector: declarations }; plus whatever of .launch-foot sits outside any media block.
 function narrowFootRules(css: string): { inMedia: Record<string, string>; outside: string } {
@@ -329,5 +345,25 @@ describe("launch dialog footer at narrow widths", () => {
     expect(foot.classList.contains("launch-foot")).toBe(true);
     const btns = [...foot.querySelectorAll("button")];
     expect(btns[btns.length - 1].classList.contains("launch-go")).toBe(true);
+  });
+});
+
+// Same limit of jsdom: every two-button toggle of the dialog carries the class, and the class
+// lets their words wrap instead of being clipped by .ui-seg (#7366).
+describe("two-button toggles", () => {
+  it("wrap their labels instead of being clipped", async () => {
+    // codex: the driver toggle exists only for an agent with a managed driver.
+    await renderDialog(["codex"]);
+    for (const head of document.querySelectorAll<HTMLButtonElement>(".launch-sec-head")) {
+      if (head.getAttribute("aria-expanded") !== "true") await act(async () => head.click());
+    }
+    const segs = [...document.querySelectorAll(".launch-sec .ui-seg")];
+    // Worktree / direct, new / existing branch, managed / terminal.
+    expect(segs).toHaveLength(3);
+    for (const seg of segs) expect(seg.classList.contains("launch-seg")).toBe(true);
+    const css = readFileSync("src/features/repos/repos.css", "utf8");
+    const rule = /\n\.ui-seg\.launch-seg \.seg-btn \{([^}]*)\}/.exec(css)![1];
+    expect(rule).toMatch(/white-space:\s*normal;/);
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere;/);
   });
 });

@@ -218,7 +218,7 @@ func TestMemberOriginRoutesAgreeWithTheControlPlane(t *testing.T) {
 		method, path, ok := strings.Cut(strings.TrimSpace(line), " ")
 		// The held-call list is the one signed read (a GET, no body).
 		isRead := method == http.MethodGet && path == "/mcp-elicitations"
-		if !ok || !isRead && (method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/") || path == "/connections/unusable/remove" || path == "/mcp-elicitations/answer" || path == "/mcp-servers/catalog-issuer" || path == "/connections/teams/confirm")) {
+		if !ok || !isRead && (method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/") || path == "/connections/unusable/remove" || path == "/mcp-elicitations/answer" || strings.HasPrefix(path, "/projects/") || path == "/assistant/start" || path == "/assistant/answer" || path == "/assistant/hide" || path == "/assistant/voice" || strings.HasPrefix(path, "/assistant/sources/") || path == "/mcp-servers/catalog-issuer" || path == "/connections/teams/confirm" || path == "/user-notes/edit" || path == "/settings-backup" || path == "/settings-restore")) {
 			continue
 		}
 		var reqBody io.Reader = strings.NewReader("not json")
@@ -233,9 +233,9 @@ func TestMemberOriginRoutesAgreeWithTheControlPlane(t *testing.T) {
 			agent = append(agent, method+" "+path)
 		}
 	}
-	// A conditional requirement is not a route that always wants a mark: the settings write asks
-	// for one only when it arms the memory review (TestAPrefsWriteThatArmsTheMemoryReview...).
-	cp = slices.DeleteFunc(cp, func(r string) bool { return r == "PUT /env/ui-prefs" })
+	// A conditional requirement is not a route that always wants a mark: the settings writes ask
+	// for one only when they switch on what is the member's to decide (prefsNeedMark).
+	cp = slices.DeleteFunc(cp, func(r string) bool { return r == "PUT /env/ui-prefs" || r == "POST /env/ui-prefs/edit" })
 	sort.Strings(cp)
 	sort.Strings(agent)
 	if strings.Join(cp, "\n") != strings.Join(agent, "\n") {

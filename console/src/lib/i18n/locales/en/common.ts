@@ -195,6 +195,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "topbar.user_guide": "User guide",
   "topbar.guide": "Getting-started guide",
   "topbar.settings": "Settings",
+  "topbar.reports": "Reports",
   "topbar.tenant_settings": "Tenant settings",
   "topbar.admin": "Admin",
   "topbar.logout": "Sign out",
@@ -206,7 +207,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "topbar.host_version": "Agent Fleet v{v}",
   "topbar.update_ready": "Update available · restart to apply v{v}",
   "topbar.update_badge": "Update",
-  "topbar.settings_title": "Settings (Display / Workspace / Agents / Git / AWS profiles/SSM / MCP)",
+  "topbar.settings_title": "Settings (Display / Workspace / Agents / Git / AWS profiles / MCP)",
 
   // === P2 small shared words ===
   "common.list_sep": ", ",
@@ -240,6 +241,8 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "pane.kind.imagegen": "Image generation",
   "pane.kind.fleetgraph": "Fleet graph",
   "pane.kind.home": "Home",
+  "pane.kind.assistant": "Assistant",
+  "pane.kind.project": "Project",
   "pane.kind.memory": "Memory",
   "pane.kind.memory_new": "New memory",
   "pane.open_home": "Open Home",
@@ -279,7 +282,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
 
   // === Phone left-swipe = rotate through running sessions (app/App.tsx) ===
   "swipe.rotated": "{n}/{total} {name}",
-  "swipe.rotate_none": "No other running session",
+  "swipe.rotate_none": "No other running session to switch to",
 
   // === P5 共通 ===
   "common.mid_dot": "·",
@@ -328,6 +331,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "term.link.open_browser": "Open in Browser",
   "term.link.open_pane": "Open in Browser Pane",
   "term.copy_failed": "Copy failed: the browser blocked clipboard access",
+  "term.paste": "Paste",
   "term.paste_failed": "Paste failed: the browser blocked clipboard access",
   "term.paste_moved": "The terminal reconnected or shows another session, so nothing was pasted. Paste again.",
   "onb.paste_confirm_title": "Paste into the terminal?",
@@ -353,7 +357,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "wset.delete": "Delete group",
   "wset.delete_title": "Delete working set",
   "wset.delete_confirm": "Delete the group \"{name}\"? Its members (repos, chats, sessions) are not touched.",
-  "wset.empty_hint": "No working sets yet. Create one to assign repos, chats and sessions per project and switch what the left pane shows.",
+  "wset.empty_hint": "No working sets yet. Create one to assign repos, chats and sessions per piece of work and switch what the left pane shows.",
   "wset.no_repos": "No repositories in this group (assign from a row's right-click menu)",
   "wset.name_aria": "Group name",
   "wset.row_counts": "Repos {repos} / chats {convs} / sessions {sessions} / schedules {schedules}",
@@ -456,11 +460,11 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "ui.model_none_selected_route": "No models are available for the selected route.",
   "ui.model_none_route_policy": "The workspace policy disallows the selected route.",
   "ui.model_none_route_scope_unsupported": "The workspace could not provide a catalog for the selected route.",
-  "ui.model_reconnect_chatgpt": "Pi could not confirm the ChatGPT sign-in update. Reconnect ChatGPT in Settings → Connections to list models.",
+  "ui.model_reconnect_chatgpt": "Pi could not confirm the ChatGPT sign-in update. Reconnect ChatGPT in Settings → Agents → Pi to list models.",
   // The two the Agent can name. Both are this workspace's own settings, so sending the user
   // to check the connection or the plan would point at something that was never wrong.
-  "ui.model_none_hidden": "Every model is excluded in settings (Settings → Agents → models you don't use).",
-  "ui.model_none_route": "The current billing choice leaves no model to pick (Settings → Model credentials → opencode).",
+  "ui.model_none_hidden": "Every model is excluded in settings (Settings → Agents → the agent → models you don't use).",
+  "ui.model_none_route": "The current billing choice leaves no model to pick (Settings → Agents → OpenCode).",
   // The request itself never landed. Right after a workspace starts the Agent is not
   // listening yet and the CP answers 502 — NOT a connection or plan problem, so this must not
   // send anyone to look at either. Shown only once the retries are used up.

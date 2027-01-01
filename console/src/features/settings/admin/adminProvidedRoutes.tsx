@@ -133,8 +133,6 @@ export type SourceRead = ReturnType<typeof useSourceRead>;
  *  The read it owes is paid when the edits are gone. */
 export function useSourceRead() {
   const [held, setHeld] = useState(false);
-  // Not reported to a DirtyScope here: this hook may run outside the page's tabs. The card passes
-  // the flag on from inside its own view, so the tab's unsaved mark still shows.
   return { ...useProvided(SOURCE_PATH, parseSource, true, held), held, setHeld };
 }
 
@@ -148,10 +146,7 @@ export function AdminProvidedSourceView() {
  *  parts showing the source share the one request. */
 export function AdminProvidedSourceCard({ read }: { read: SourceRead }) {
   const tr = useT();
-  const { load, reload, peek, held, setHeld } = read;
-  // The editor reports into the scope below, which holds the live read; this passes the same flag
-  // on to the scope the card sits in (the page's tab), where the inner scope would cut it off.
-  useReportDirty(held);
+  const { load, reload, peek, setHeld } = read;
   if (!load || load.state === "off") return null;
   if (load.state === "failed") {
     return (
@@ -165,7 +160,7 @@ export function AdminProvidedSourceCard({ read }: { read: SourceRead }) {
   }
   const src = load.value.source;
   return (
-    <section className="admin-panel model-access-provided-source">
+    <section className="admin-panel model-access-provided-source" data-settings-item="deployment.model-access.source">
       <h4>{tr("admin.prov_source_title")}</h4>
       <p className="admin-hint">{tr("admin.prov_source_note")}</p>
       {src ? (

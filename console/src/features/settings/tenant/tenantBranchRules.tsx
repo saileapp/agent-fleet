@@ -12,6 +12,7 @@ import { isOk } from "../api.ts";
 import { assertBody, getTenantBranchRules, putTenantBranchRules } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export interface TenantBranchKind {
   prefix?: string;
@@ -85,6 +86,7 @@ export function TenantBranchRulesView({ slug }: { slug: string }) {
   useEffect(() => {
     load();
   }, [load]);
+  useReportDirty(!!view && text !== pretty(view.rules || []));
 
   const save = async () => {
     let rules: unknown = [];
@@ -149,7 +151,7 @@ export function TenantBranchRulesView({ slug }: { slug: string }) {
           </span>
         </h4>
         <p className="admin-hint">{tr("tenant.branch_rules_note")}</p>
-        <label className="admin-fld wide">
+        <label className="admin-fld wide" data-settings-item="tenant.branch-rules.rules">
           <span className="af-cap">{tr("tenant.branch_rules_json")}</span>
           <textarea {...NO_AUTOFILL}
             className="branch-rules-json"

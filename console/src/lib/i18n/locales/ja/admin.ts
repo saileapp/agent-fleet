@@ -21,8 +21,9 @@ export const admin = {
   "tenant.ssh_load_failed": "Workspace SSH の設定を読み込めませんでした。",
   "tenant.ssh_save_failed": "Workspace SSH の設定を保存できませんでした。",
 
-  // --- 管理（features/settings/AdminTab.tsx。super_admin / tenant_admin）---
+  // --- admin (the Deployment scope and what it shares with tenant settings)---
   "admin.title": "管理",
+  "admin.back": "デプロイメント設定一覧",
   "admin.forbidden": "権限がありません（super_admin のみ）。",
   "admin.deploy_warn_plaintext_secrets":
     "このデプロイメントにはマスターキー（AF_MASTER_KEY）がありません。メンバーが保存した認証情報（git のトークン・Claude のトークン・API キー・MCP やチャット連携の接続情報）は、各ホームに暗号化されずに置かれています。Control Plane の環境変数にキーを設定して再起動し、既存のワークスペースをすべて停止してから起動し直してください（動いたままのものはまだ鍵を持ちません）。そのあとでメンバーが保存していた認証情報をつなぎ直します。暗号化されていない古いファイルは削除するまで各ホームとバックアップに残るので、削除してその認証情報をローテーションしてください。",
@@ -117,7 +118,7 @@ export const admin = {
   "admin.delete_tenant_confirm": "削除する",
   "admin.delete_tenant_body": "テナントの設定（上限・サインイン規則・接続元制限・サインイン方法・MCP 配布）と、外したメンバーの行を削除します。取り消せません。",
   "admin.delete_tenant_kept": "監査ログ・クラウド費用・稼働時間は残ります（テナント欄は空になります）。",
-  // --- テナント配布 MCP（docs/log/48 P4・AdminTab の McpAdminView）---
+  // --- Tenant-distributed MCP servers (docs/log/48 P4, McpAdminView)---
   "admin.mcp_intro":
     "テナントの全メンバーへ配布する MCP サーバーです。配布できるのはリモート（Streamable HTTP）だけで、コマンドを起動する stdio は配布できません（管理者が全員のコンテナで任意のコマンドを実行できることと等価になるため）。",
   "admin.mcp_distributed": "配布中の MCP サーバー",
@@ -176,7 +177,7 @@ export const admin = {
   "admin.mcp_headers_host_moved": "URL が別のホストを指しているため、保存済みのヘッダー値を消しました。新しいホスト向けの値を入力し直してください。",
   "admin.mcp_oauth_secret_reenter": "issuer かクライアント ID を変えたので、保存したシークレットは使えません。シークレットを入力し直すか、削除して public クライアントにしてください。",
   "admin.mcp_oauth_note":
-    "認証情報は配布しません。各メンバーが「設定 > 接続 > MCP サーバー（セッションで使う）」から自分のアカウントでサインインし、サインインした人のセッションにだけこのサーバーが届きます。",
+    "認証情報は配布しません。各メンバーが「設定 > 接続 > MCP サーバー」から自分のアカウントでサインインし、サインインした人のセッションにだけこのサーバーが届きます。",
   "admin.mcp_secret_policy": "認証情報の扱い",
   "admin.mcp_user_secret": "認証の値は各メンバーが入力する",
   "admin.mcp_headers_hint":
@@ -464,18 +465,15 @@ export const admin = {
   "admin.ws_disk_hint": "0 = デフォルト 20 GiB（無料枠）",
   "admin.ws_disk_warn": "作業ディスクは停止すると消えます。永続するのはホームだけです。",
   "admin.ws_cpu_vcpu": "= {n} vCPU",
-  "admin.ws_mem_req": "ワークスペースのメモリ（必要量）",
-  "admin.ws_slot_lands": "→ {type}（{spec}・専有）",
-  "admin.ws_slot_zero": "0 = 最小スロット（{type}）",
   // Since the cap arrived, what the instance HAS and what a workspace may use are two numbers
   // (ADR 0045 decision 28). The second is the one that belongs to the person reading it, so it
   // leads and the instance's own figure follows in brackets.
   "admin.ws_slot_usable": "{n}（インスタンス {box}）",
-  "admin.ws_slot_note": "スロットは 1 人で専有し、タスクに予約を掛けないのでインスタンスを丸ごと使えます。この値はインスタンスを選ぶだけです。",
   "tenant.machine_title": "デフォルトのマシン種別",
   "tenant.machine_note":
     "このテナントのメンバーが、自分の指定を持たないときに載るマシンです。メンバー毎の指定はメンバー詳細から行い、そちらが優先されます。",
   "tenant.machine_deploy_default": "デプロイメントのデフォルト",
+  "tenant.machine_unconfirmed": "保存できたか確認できませんでした。開き直して確認してください。",
   "tenant.machine_member_note":
     "自分で種類を選んでいるメンバーは、ここを変えても影響を受けません。反映は各メンバーの次回起動時です。",
   "tenant.boost_title": "ブースト",
@@ -547,6 +545,27 @@ export const admin = {
   "admin.roster_attn_hold_lapsed": "期限を過ぎてもセッションが停止を止めています",
   "admin.ws_machine": "マシンの種類",
   "admin.ws_machine_tenant_default": "テナントのデフォルト",
+  "admin.ws_default": "デフォルト",
+  "admin.ws_default_n": "デフォルト（{n} GiB）",
+  "admin.ws_sessions_default": "テナントの上限に従う",
+  "admin.ws_change_of": "変更: {what}",
+  "admin.ws_machine_which": "どのマシンを使いますか",
+  "admin.ws_machine_keep": "保存されている設定のまま",
+  "admin.ws_machine_resolves": "現在は {box}",
+  "admin.ws_at_least": "搭載 {mem} 以上",
+  "admin.ws_no_size": "サイズ指定なし",
+  "admin.ws_machine_load_failed": "このテナントで使えるマシンの種類を読み込めませんでした。",
+  "admin.ws_machine_retry": "再読み込み",
+  "admin.ws_machine_unusable": "保存されている種類「{name}」は、このテナントでは使えません。代わりに {box} で起動します。",
+  "admin.ws_row_size": "メモリ {mem}・{n} vCPU",
+  "admin.ws_row_mem": "メモリ {mem}",
+  "admin.ws_row_type": "{type}（搭載 {box}）",
+  "admin.ws_now": "現在の設定",
+  "admin.ws_from_next": "次の起動から",
+  "admin.ws_after_boost": "ブースト終了後",
+  "admin.ws_until": "{at} まで",
+  "admin.ws_boost_dropped": "このマシンにすると、次の起動からブーストは効かなくなります。",
+  "admin.ws_slot_clamp": "テナントのメモリ上限を超えるサイズを選ぶと、選んだものより小さいマシンで起動することがあります。動作中のワークスペースは、次に起動するまで今のマシンのままです。",
   "admin.ws_machine_arch_warn":
     "この種類は CPU の系統が変わります。次回起動時に、ホーム内のこの系統向けでない導入物（各エージェント CLI・node・Chromium など）を入れ直します（数分）。~/repos 配下の node_modules / target / .venv は消えませんが、そのままでは動かないので各自で入れ直してください。",
   "admin.ws_cpu_na": "このランタイムでは CPU を選べません（インスタンスを丸ごと使うため）。",
@@ -713,6 +732,10 @@ export const admin = {
   "admin.idp_client_secret": "client_secret",
   "admin.idp_secret_hint": "保存時に暗号化され、画面に表示されることはありません。",
   "admin.idp_secret_kept": "空のままにすると、保存済みの値をそのまま使います。",
+  "admin.idp_secret_expires_hint": "期限のないシークレットなら、空のままにします。Microsoft Entra のシークレットには期限があるので、「証明書とシークレット」に表示される日付を入力してください。30 日前と 7 日前、過ぎたときに、テナント管理者へ通知します。",
+  "admin.idp_secret_soon": "クライアント シークレットの期限が {date} に切れます。それまでに IdP で新しいものを作り、ここに入れてください。期限が切れると、この方法ではだれもサインインできません。",
+  "admin.idp_secret_expired": "クライアント シークレットの期限が {date} に切れました。この方法ではだれもサインインできません。IdP で新しいものを作り、ここに入れてください。",
+  "admin.idp_secret_refused": "クライアント シークレットが期限切れとして Microsoft に拒否されました。この方法ではだれもサインインできません。Entra で新しいものを作り、ここに入れてください。",
   "admin.idp_trust": "email の信頼方法",
   "admin.idp_trust_hint": "この IdP が名乗る email をなぜ信じてよいか。Entra は email_verified を出さないため「issuer 固定」を選びます。",
   "admin.idp_trust_issuer": "issuer が自社テナントに固定されている",
@@ -773,9 +796,9 @@ export const admin = {
   "admin.remove_keeps": "ワークスペース・home・保存済みの認証情報は残ります（消すには先に「ホームのクリーンアップ」を使ってください）。",
   "admin.remove_undo": "戻すには、同じメールアドレスでもう一度「メンバー追加」してください。",
 
-  // --- テナント設定モーダル（テナント管理者の面）。管理モーダル＝デプロイ全体、
-  // 個人設定＝自分、に対してここは「自分が管理しているテナント」。移設してきた
-  // パネル本体の文言は admin.* のまま（キー改名は移設と別に行う）。---
+  // --- tenant settings (the tenant administrator's surface). Deployment is the whole
+  // deployment and personal settings are oneself; this is the tenant one administers. The text
+  // of the panels themselves keeps its admin.* keys. ---
   "tenant.title": "テナント設定",
   "tenant.back": "テナント設定一覧",
   "tenant.group_tenant": "テナント",
@@ -948,6 +971,16 @@ export const admin = {
   "tenant.watch_src_off_hint": "ブロック中（初期値）: どのメンバーもサーバーをウォッチのソースにできず、以前に登録したものがあってもワークスペースでは動きません。",
   "tenant.watch_src_load_failed": "設定を読み込めませんでした。",
   "tenant.watch_src_save_failed": "設定を保存できませんでした。",
+  "tenant.tab_assistant_sources": "アシスタントのソース",
+  "tenant.assistant_src_title": "MCP サーバーをアシスタントのソースにする",
+  "tenant.assistant_src_note":
+    "このテナントのメンバーがソースに選んだ MCP サーバー（カレンダー、メール、チケットなど）を、アシスタントが読んでよいかを決めます。メンバーが呼び出しを一度手で実行して保存すると、ワークスペースはその呼び出しだけをそのまま実行します。何を呼ぶかをモデルが決めることはなく、使えるのは読み取りのツールだけです。生の結果はメンバーのワークスペースに残ります。",
+  "tenant.assistant_src_on": "許可",
+  "tenant.assistant_src_off": "ブロック",
+  "tenant.assistant_src_on_hint": "メンバーは MCP サーバーをアシスタントのソースとして保存できます。",
+  "tenant.assistant_src_off_hint": "ブロック中（初期値）: 以前に保存したものがあっても、ワークスペースはソースを読みません。",
+  "tenant.assistant_src_load_failed": "設定を読み込めませんでした。",
+  "tenant.assistant_src_save_failed": "設定を保存できませんでした。",
   "tenant.tab_engine_access": "推論エンジンの利用者",
   "tenant.engine_access_title": "推論エンジンを使えるメンバー",
   "tenant.engine_access_note":
@@ -968,6 +1001,7 @@ export const admin = {
   "tenant.engine_access_ticks_note":
     "チェックが適用されるのは「許可したメンバーだけ」を選んだ種類だけです。テナント管理者も自動では許可されません。変更は実行中のワークスペースにもすぐ届きます。",
   "tenant.picker": "テナント",
+  "tenant.pick": "テナントを選択",
   "tenant.none": "管理しているテナントがありません。",
   "tenant.forbidden": "このテナントの設定を見る権限がありません。",
   "tenant.rules_readonly_note": "変更できるのはデプロイメント管理者だけです",
@@ -1247,8 +1281,6 @@ export const admin = {
   "admin.model_access_caps_note": "全テナント共通の制限を、1 つのテナントについてさらに狭めます。テナントの管理者はこの下で自分たちの制限を決めますが、この制限は変更できません。",
   "admin.model_access_tenant": "テナント",
   "admin.model_access_no_tenants": "テナントはまだありません。",
-  "admin.model_access_open_discard_title": "このページを離れますか？",
-  "admin.model_access_open_discard_body": "全テナント共通の制限に、保存していない変更があります。テナントを開くと、その変更は消えます。",
   "admin.model_access_col_cap": "デプロイメント管理者からの制限",
   "admin.model_access_col_own": "テナント自身の制限",
   "admin.model_access_tenants_note": "テナントを開くと、そのテナントのモデルの利用ページで、デプロイメント管理者からの制限と提供モデルの許可を変えられます。このタブを初めて開いたときに、テナントごとに 20 件ずつ読み込みます。",

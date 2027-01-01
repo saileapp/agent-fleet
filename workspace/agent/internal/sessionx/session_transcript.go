@@ -88,7 +88,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sid := session.UUID(meta.Dir, name)
-	lines, jpath, jmatched := claude.TranscriptRead(sid)
+	lines, jpath, jmatched := claude.TranscriptPoll(sid)
 	// A just-forked session's OWN jsonl isn't materialized until claude finishes copying
 	// the source conversation (buildProgram runs --fork-session on first launch).
 	// Until then, show the source's history (identical up to the fork point) instead of an
@@ -96,7 +96,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// sees the fork's own jsonl trips the `since > len(lines)` reset below and swaps to it.
 	forkPreview := false
 	if meta.ForkFrom != "" && !claude.HasConversation(lines) {
-		if srcLines, srcPath, srcMatched := claude.TranscriptRead(meta.ForkFrom); claude.HasConversation(srcLines) {
+		if srcLines, srcPath, srcMatched := claude.TranscriptPoll(meta.ForkFrom); claude.HasConversation(srcLines) {
 			lines, jpath, jmatched = srcLines, srcPath, srcMatched
 			forkPreview = true
 		}
@@ -108,7 +108,8 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	cursor := len(lines)
 	lo, hi := since, len(lines)
 	firstLine := -1
-	rewound := claude.RewoundPrompts(lines)
+	agg := claude.ReadAggregates(jpath, lines)
+	rewound := agg.Rewound
 	// resume: the client appends these turns to the ones it holds and comes back from the cursor.
 	// Every other window is one the client pages back from, or takes whole.
 	resume := false
@@ -184,9 +185,10 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	tagInjectedTurns(name, turns) // Source=operator/discord/… on injected user turns (docs/log/30 ②, docs/log/37 P2a)
 	mt := jsonlMtime(jpath)       // hoisted: also feeds the title-suggestion idle check below
 	if uiprefs.AutoTitleSuggest() && meta.Title == "" && meta.SuggestedTitle == "" &&
-		!meta.SuggestedTitleDismissed && titleGenReady(name, len(lines)) {
-		// Full-transcript parse — expensive, so only reached once the cheap field/backoff
-		// checks above pass. Once Title/SuggestedTitle/Dismissed settle, this line never
+		!meta.SuggestedTitleDismissed && time.Since(mt) >= titleIdleThreshold && titleGenReady(name, len(lines)) {
+		// Full-transcript parse — expensive, so only reached once the cheap field/idle/backoff
+		// checks above pass; without the idle one, every poll of a working session without a title
+		// parsed all of it for nothing. Once Title/SuggestedTitle/Dismissed settle, this line never
 		// runs again for this session (see docs/decisions/0009 on why the windowed
 		// `turns` above can't be reused here: it's an incremental slice after the first poll).
 		maybeSuggestTitle(name, claude.CollectTurns(lines, 0, len(lines)), time.Since(mt), len(lines))
@@ -195,7 +197,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// id. claude writes an interaction tool_use at ASK time; its answer can land in a later
 	// poll whose window no longer re-emits that turn, so the windowed `turns` above may
 	// carry it unanswered. The Console patches the answer onto the already-held turn by qid.
-	answers := claude.CollectInteractionAnswers(lines)
+	answers := agg.Answers
 	// Pending question/plan/permission — built aside (not straight into resp) because the
 	// de-duplication below needs to know what was surfaced, and may withdraw it.
 	pending := map[string]any{}
@@ -203,7 +205,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		sweepAnsweredPermission(sid, name, lines)
 	}
 	permTok := permissionToken(sid) // taken before the payload is read (surfacePermissionPrompt)
-	hookPlan := surfacePendingPayloads(pending, sid, state, lines)
+	hookPlan := surfacePendingPayloads(pending, sid, state, agg.Settled)
 	if alive {
 		surfacePermissionPrompt(pending, sid, permTok)
 	}
@@ -304,7 +306,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Current ToDo list (reconstructed from Task tool calls) so the chat can show progress.
-	tasks := claude.CollectTasks(lines)
+	tasks := agg.Tasks
 	// Files this session edited (docs/log/68). Whole-transcript like the ToDo list above —
 	// the turns sent alongside are a window, so anything derived from them would
 	// undercount. jsonl lines are immutable once written, so all of them are foldable.
@@ -341,8 +343,8 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// while a turn runs, so gate on working — this also hides stale leftovers from a
 	// run that died with items still queued.
 	if alive && state == "working" {
-		if q := claude.CollectQueued(lines); len(q) > 0 {
-			resp["queuedPrompts"] = q
+		if len(agg.Queued) > 0 {
+			resp["queuedPrompts"] = agg.Queued
 		}
 	}
 	// The reply claude is still writing (#1250): what the MessageDisplay hook has flushed and
@@ -471,6 +473,28 @@ func genericMessageWindow(all []transcript.Turn, query url.Values, alive bool) (
 	return turns, cursor, firstLine, reset, firstLine > 0
 }
 
+// lateAnswers is the answers of the questions that carry an id, by that id.
+func lateAnswers(turns []transcript.Turn) map[string]claude.InteractionAnswer {
+	out := map[string]claude.InteractionAnswer{}
+	for _, t := range turns {
+		for _, p := range t.Parts {
+			if p.Kind == "question" && p.QID != "" && p.Answer != "" {
+				out[p.QID] = claude.InteractionAnswer{Text: p.Answer, Declined: p.Declined}
+			}
+		}
+	}
+	return out
+}
+
+// openQuestionTurnRuns reports that the turn of a session with an OpenQuestion is still running.
+func openQuestionTurnRuns(m session.Meta) bool {
+	t := terminalTraits(m.Kind)
+	if id, _ := openQuestion(m); id == "" || status.LiveState(session.UUID(m.Dir, m.Name)) != "working" {
+		return false
+	}
+	return t.MissedTurnEnd == nil || !t.MissedTurnEnd(m)
+}
+
 // handleGenericMessages windows the normalized transcript of a non-Claude agent.
 func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.Meta, alive bool, state string) {
 	td, _ := AgentOf(meta.Kind).Transcript(meta)
@@ -525,6 +549,12 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	if len(td.Tasks) > 0 {
 		resp["tasks"] = td.Tasks
 	}
+	// A question that does not hold its turn is answered after its turn was delivered, and the
+	// cursor is past it: the Console patches the answer in by the question's id.
+	answers := lateAnswers(all)
+	if len(answers) > 0 {
+		resp["answers"] = answers
+	}
 	// Files this session edited (docs/log/68), from the same whole parse. The LAST turn is
 	// held back from the fold: these agents keep appending parts to an already-counted
 	// message (genericMutableTail above), so folding it into the cache would double-count
@@ -558,12 +588,13 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 			resp["files"] = files
 		}
 		if len(turnChanges) > 0 {
-			sig := aggDigest(td.Tasks, files, turnChanges)
+			sig := aggDigest(td.Tasks, files, turnChanges, answers)
 			resp["aggSig"] = sig
 			if aggHeldIsCurrent(r, reset, sig) {
 				resp["aggSame"] = true
 				delete(resp, "tasks")
 				delete(resp, "files")
+				delete(resp, "answers")
 			} else {
 				resp["turnChanges"] = turnChanges
 			}
@@ -574,6 +605,11 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	// is live (a stopped session can't be answered).
 	if alive && len(td.Pending) > 0 {
 		resp["pendingQuestions"] = td.Pending
+	}
+	// The state says "question", which reads as a turn that is held. The mirror keeps its stop
+	// button and progress for one that still runs.
+	if alive && state == "question" && openQuestionTurnRuns(meta) {
+		resp["turnRunning"] = true
 	}
 	// A tool approval awaiting allow/deny. It is deliberately a separate key from
 	// `pendingPermission`, which is the TUI route's message string and is answered by driving
@@ -888,8 +924,8 @@ func toBrowseRel(p, cwd, root string) string {
 // shows is already closed (sweepSettledPending). That sweep lives here, rather than at
 // the call site, so surfacing a pending payload and discarding a settled one can never
 // drift apart — the leftover payload is only ever a bug when something surfaces it.
-func surfacePendingPayloads(resp map[string]any, sid, state string, lines [][]byte) (hook claude.HookPlan) {
-	sweepSettledPending(sid, lines)
+func surfacePendingPayloads(resp map[string]any, sid, state string, settled claude.Settled) (hook claude.HookPlan) {
+	sweepSettledPending(sid, settled)
 	// A captured question/plan payload takes precedence over the "permission" state.
 	// AskUserQuestion / ExitPlanMode fire their OWN permission_prompt Notification
 	// (state→"permission") between the tool's PreToolUse and PostToolUse, but the
@@ -1002,8 +1038,8 @@ func surfaceCarried(resp map[string]any, sid string) {
 // (measured 2026-08-31: the hook ran 106ms / 122ms ahead; claude flushes the jsonl late, so
 // the order is not guaranteed) — the newest decision is then still the PREVIOUS modal's, which
 // predates the file, and a live question is never swept.
-func sweepSettledPending(sid string, lines [][]byte) {
-	question, plan := claude.SettledAt(lines)
+func sweepSettledPending(sid string, settled claude.Settled) {
+	question, plan := settled.Question, settled.Plan
 	if !question.IsZero() {
 		if at, ok := status.PendingQuestionAt(sid); ok && at.Before(question) {
 			status.RemovePendingQuestion(sid)

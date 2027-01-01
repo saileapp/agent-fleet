@@ -162,6 +162,29 @@ export interface Session {
   // for any other session and for one started before the field existed. The Auto-run view groups
   // a run by it once its delivery has left the history window.
   queueCategoryId?: string;
+  /** The project the member started it from (ADR 0158). */
+  projectId?: string;
+  /** Its first prompt while that has not arrived. `waiting`: never sent, its files were to follow. */
+  projectPrompt?: {
+    id: string;
+    waiting?: boolean;
+    /** Its arrival makes the session the project's coordinator, in place of this one ("" for none). */
+    replaces?: string;
+    /** An earlier delivery may have arrived, whatever the last one's state says. */
+    mayHaveArrived?: boolean;
+  };
+  /** It is the project's current coordinator. */
+  coordinator?: boolean;
+  /** A coordinator started it into its project: it looks after a repository and may start workers. */
+  repositorySession?: boolean;
+  /** For a project's worker: the repository session it runs under, by title. */
+  workerOf?: string;
+  /** A repository session whose project lets it merge now. */
+  mayMerge?: boolean;
+  /** The projects whose last pause, now over, still holds back messages or watches of it. */
+  heldByPause?: string[];
+  /** On an archived row: it, or a session above it, belongs to a project. */
+  underProject?: boolean;
   // The image studio this session is bound to (ADR 0100 decision 2); such a session opens in
   // the studio pane, not the mirror. Absent for an ordinary session.
   studio?: string;
@@ -223,6 +246,8 @@ export interface Session {
   // They belong to the answer lastSay shows, survive a new prompt, a restart and a failed later
   // turn, and are absent when the store gives no trustworthy value. Display only.
   lastAnswerAt?: string;
+  // When the newest turn ended (RFC 3339), empty while one runs.
+  lastTurnEndAt?: string;
   lastAnswerModel?: string;
   // The model the session is set to run (launch choice or a later switch): the card's labelled
   // fallback until an answer records its own model. A switch alone never relabels an answer.
@@ -408,6 +433,7 @@ export interface ProviderConn {
   // Account identity, where the Agent can read one (claude / codex / agy / cursor / kiro / muse).
   // `method` is codex's / agy's auth method ("apikey" for a pasted key); `name` is muse's full name.
   email?: string;
+  username?: string; // git connections: the account's login name
   plan?: string;
   method?: string;
   name?: string;

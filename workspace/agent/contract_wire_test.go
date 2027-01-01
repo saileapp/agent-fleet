@@ -417,7 +417,7 @@ func agentContractFamilies() []contractFamily {
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "Turn",
 			tsKeys: keySet("role", "text", "ts", "endTs", "idx", "anchorId", "pending", "resend",
-				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom", "notice",
+				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom", "notice", "project",
 				"parts", "sidechain", "compact", "bash", "cmd", "model", "effort", "ctxWindow",
 				"branch", "cwd", "inTok", "outTok", "cacheRead", "cacheCreate"),
 			tsOnly: map[string]string{
@@ -457,7 +457,7 @@ func agentContractFamilies() []contractFamily {
 			binding: transcriptNoticeEventBinding,
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "NoticeEvent",
-			tsKeys:  keySet("source", "type", "ref", "url", "count", "items"),
+			tsKeys:  keySet("source", "type", "ref", "name", "url", "count", "result", "at", "items", "more"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -467,7 +467,7 @@ func agentContractFamilies() []contractFamily {
 			binding: transcriptNoticeItemBinding,
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "NoticeItem",
-			tsKeys:  keySet("text", "url"),
+			tsKeys:  keySet("role", "text", "url", "state", "at"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -484,7 +484,7 @@ var transcriptPartBinding = map[string]string{
 
 var transcriptTurnBinding = map[string]string{
 	"Role": "role", "Parts": "parts", "Text": "text", "Source": "source",
-	"PeerFrom": "peerFrom", "Notice": "notice", "Model": "model", "Effort": "effort", "CtxWindow": "ctxWindow",
+	"PeerFrom": "peerFrom", "Notice": "notice", "Project": "project", "Model": "model", "Effort": "effort", "CtxWindow": "ctxWindow",
 	"Sidechain": "sidechain", "Branch": "branch", "Cwd": "cwd", "InTok": "inTok",
 	"OutTok": "outTok", "CacheRead": "cacheRead", "CacheCreate": "cacheCreate",
 	"TS": "ts", "Idx": "idx", "AnchorID": "anchorId", "EndTS": "endTs", "Compact": "compact",
@@ -495,10 +495,11 @@ var transcriptNoticeBinding = map[string]string{
 }
 
 var transcriptNoticeEventBinding = map[string]string{
-	"Source": "source", "Type": "type", "Ref": "ref", "URL": "url", "Count": "count", "Items": "items",
+	"Source": "source", "Type": "type", "Ref": "ref", "Name": "name", "URL": "url", "Count": "count",
+	"Result": "result", "At": "at", "Items": "items", "More": "more",
 }
 
-var transcriptNoticeItemBinding = map[string]string{"Text": "text", "URL": "url"}
+var transcriptNoticeItemBinding = map[string]string{"Role": "role", "Text": "text", "URL": "url", "State": "state", "At": "at"}
 
 var agentMemChangeViewBinding = map[string]string{
 	"Commit": "commit", "At": "at", "Op": "op", "Scope": "scope", "Project": "project",

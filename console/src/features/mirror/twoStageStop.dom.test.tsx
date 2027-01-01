@@ -184,6 +184,22 @@ it("opens the terminal for a connector sign-in and restores the composer after d
   expect(host?.textContent).not.toContain(t("mirror.connector_sign_in_hint"));
 });
 
+it("sends the member to the terminal for agy's first-run setup and restores the composer after it", async () => {
+  const toggle = vi.fn();
+  messages = { ...messages, status: "permission", terminalState: "agy_setup" };
+  await mount("tui", toggle);
+  expect(composer()).toBeNull();
+  expect(host?.textContent).toContain(t("mirror.agy_setup_hint"));
+  await click($(".mirror-compose-resume button"));
+  expect(toggle).toHaveBeenCalledWith(false);
+  expect(turnBodies).toEqual([]);
+  delete messages.terminalState;
+  messages = { ...messages, status: "idle" };
+  await repoll();
+  expect(composer()).not.toBeNull();
+  expect(host?.textContent).not.toContain(t("mirror.agy_setup_hint"));
+});
+
 describe("stop button", () => {
   it("stays pressable while a stop is in flight, and a second press sends a second stop", async () => {
     let release!: () => void;
@@ -734,6 +750,110 @@ describe("unconfirmed chat delivery", () => {
     expect(turnBodies).toEqual([first, first]);
   });
 
+  const withdrawn = { status: 409, body: { error: { code: "input_withdrawn", message: "withdrawn" } } };
+
+  it("drops a withdrawn input's bubble and puts it back into the composer", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    turn = async () => withdrawn;
+    await click(resend());
+    expect($(".mirror-turn.user")).toBeNull();
+    expect(composer()!.value).toBe("removed elsewhere");
+    expect(toasts().join("\n")).toMatch(/入力欄に戻しました|back in the input box/);
+    expect(turnBodies).toHaveLength(2);
+    // Sending it again is a new input, under a new id.
+    turn = async () => accepted;
+    await click($(".mirror-send"));
+    const ids = turnBodies.map((b) => (b as { clientMessageID: string }).clientMessageID);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("keeps a withdrawn input's bubble while the composer holds another draft", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    await typeDraft("another draft");
+    turn = async () => withdrawn;
+    await click(resend());
+    expect(composer()!.value).toBe("another draft");
+    expect($(".mirror-turn.user")?.textContent).toContain("removed elsewhere");
+    expect(resend()?.disabled).toBe(false);
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toMatch(/入力欄を空にして|Clear the input box/);
+    await typeDraft("");
+    await click(resend());
+    expect(composer()!.value).toBe("removed elsewhere");
+    expect($(".mirror-turn.user")).toBeNull();
+  });
+
+  it("gives a withdrawn attachment-only input back as its file", async () => {
+    const path = "/workspace/agent-fleet/pasted/session/paste-1.png";
+    useSendQueueStore.getState().add(SESSION, "", [path]);
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    turn = async () => withdrawn;
+    await click(resend());
+    expect($(".mirror-turn.user")).toBeNull();
+    turn = async () => accepted;
+    await click($(".mirror-send"));
+    expect(turnBodies.at(-1)).toMatchObject({ prompt: "", attachments: [path] });
+  });
+
+  it("keeps a withdrawn input of a chat that was closed before the answer", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    let finish!: () => void;
+    turn = () => new Promise((resolve) => { finish = () => resolve(withdrawn); });
+    await click(resend());
+    await act(async () => root!.unmount());
+    host?.remove();
+    finish();
+    await settle();
+    await mount();
+    expect($(".mirror-turn.user")?.textContent).toContain("removed elsewhere");
+    expect(resend()).toBeTruthy();
+  });
+
+  it("keeps a withdrawn input out of the composer of another session", async () => {
+    messages = { status: "idle", messages: [] };
+    turn = async () => unconfirmed;
+    await mount();
+    await typeDraft("removed elsewhere");
+    await click($(".mirror-send"));
+    let finish!: () => void;
+    turn = () => new Promise((resolve) => { finish = () => resolve(withdrawn); });
+    await click(resend());
+    const show = (name: string) =>
+      act(async () => {
+        root!.render(
+          <ToastProvider>
+            <ConfirmProvider>
+              <MirrorView paneId="p1" session={name} sessionMeta={{ ...meta("managed"), name } as Session} active mirror onToggleMirror={() => {}} />
+            </ConfirmProvider>
+          </ToastProvider>,
+        );
+      });
+    await show("other-session");
+    await settle();
+    await act(async () => finish());
+    await settle();
+    expect(composer()!.value).toBe("");
+    await show(SESSION);
+    await settle();
+    expect($(".mirror-turn.user")?.textContent).toContain("removed elsewhere");
+    expect(composer()!.value).toBe("");
+    expect(resend()).toBeTruthy();
+  });
+
   it("restores the draft on a definite refusal", async () => {
     turn = async () => ({ status: 502, body: { error: { code: "runtime_failed" } } });
     await mount();
@@ -903,4 +1023,36 @@ describe("a discarded input that is attachments only", () => {
     expect(composer()!.value).toBe("");
     expect($(".mirror-attach")?.textContent).toContain("paste-1-build.log");
   });
+});
+
+// The pre-send queue drains by itself, composer on screen or not: under a terminal screen its
+// text and Enter would land on that screen.
+describe("the pre-send queue under a terminal screen", () => {
+  it("waits without pausing, and drains once the screen is gone", async () => {
+    useSendQueueStore.getState().add(SESSION, "held text", []);
+    messages = { status: "idle", messages: [], terminalState: "resume" };
+    turn = () => answer({ status: 200, response: {} });
+    await mount("tui");
+    expect(turnBodies).toEqual([]);
+    expect(useSendQueueStore.getState().paused[SESSION]).toBeFalsy();
+    delete messages.terminalState;
+    await repoll();
+    await until(() => turnBodies.length === 1, "the held item's send");
+  });
+});
+
+// A codex question on the Terminal route has no card and does not lock the composer: the next
+// message is its answer, so the queue must not provide one.
+describe("the pre-send queue under a question without a card", () => {
+  it("waits, and drains once it is answered", async () => {
+    useSendQueueStore.getState().add(SESSION, "held text", []);
+    messages = { status: "question", messages: [] };
+    turn = () => answer({ status: 200, response: {} });
+    await mount("tui");
+    expect(turnBodies).toEqual([]);
+    expect(useSendQueueStore.getState().bySession[SESSION]).toHaveLength(1);
+    messages = { status: "idle", messages: [] };
+    await repoll();
+    await until(() => turnBodies.length === 1, "the held item's send");
+  }, 15_000);
 });

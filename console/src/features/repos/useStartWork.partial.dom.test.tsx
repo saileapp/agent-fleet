@@ -14,15 +14,17 @@ const apiJSON = vi.fn();
 const pasteImage = vi.fn();
 vi.mock("../../core/api/client.ts", async (orig) => {
   const real = (await orig()) as Record<string, unknown>;
-  return { ...real, apiJSON: (...a: unknown[]) => apiJSON(...a), pasteImage: (...a: unknown[]) => pasteImage(...a) };
+  return { ...real, apiJSON: (...a: unknown[]) => apiJSON(...a), pasteImage: (...a: unknown[]) => pasteImage(...a), apiJSONStatus: vi.fn() };
 });
 const stash = vi.fn();
 vi.mock("../memo/launchStash.ts", () => ({ stashLaunchDraft: (...a: unknown[]) => stash(...a) }));
 const openSessionChat = vi.fn();
 vi.mock("../sessions/open.ts", () => ({ openSessionChat: (...args: unknown[]) => openSessionChat(...args), openSessionTerminal: vi.fn() }));
 
+const { useLayoutStore } = await import("../../layout/store.ts");
 const { useStartWork } = await import("./useStartWork.ts");
-const { setTenant } = await import("../../core/api/client.ts");
+const { setTenant, apiJSONStatus: statusCall } = await import("../../core/api/client.ts");
+const { useFirstPrompts } = await import("../projects/firstPrompt.ts");
 const { LaunchDeliveryRecovery } = await import("./LaunchDeliveryRetry.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -560,9 +562,24 @@ describe("partial draft delivery", () => {
   it("keeps the original form draft until the launch has a resolved owner", async () => {
     await act(async () => useTenantStore.setState({ resolved: false, whoami: null }));
     expect(await launch([file("b.png")])).toEqual({ ok: false });
-    expect(toasts()).toContain(t("rp.delivery_identity_pending"));
+    expect(toasts()).toContain(t("rp.launch_identity_pending"));
     expect(apiJSON).not.toHaveBeenCalled();
     expect(stash).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["names no member", { whoami: null }],
+    ["is not provisioned", { notProvisioned: true }],
+  ])("holds a launch with attachments while the resolved store %s", async (_name, state) => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    useTenantStore.setState(state);
+    try {
+      expect(await launch([file("b.png")])).toEqual({ ok: false });
+      expect(toasts()).toContain(t("rp.launch_identity_pending"));
+      expect(apiJSON).not.toHaveBeenCalled();
+    } finally {
+      useTenantStore.setState({ notProvisioned: false });
+    }
   });
 
   it("cannot revive or send a draft another tab already cleared", async () => {
@@ -830,14 +847,35 @@ describe("after a switch that moved only the request side", () => {
     expect(toasts()).toContain(t("handoff.scope_mismatch"));
   });
 
-  // Until the store has resolved a named tenant it says nothing about what the screen shows.
-  it.each([
-    ["is not resolved yet", { resolved: false }],
-    ["names no tenant", { tenant: "" }],
-  ])("still launches without attachments while the store %s", async (_name, state) => {
+  // An unnamed store tenant says nothing about what the screen shows.
+  it("still launches without attachments while the resolved store names no tenant", async () => {
     apiJSON.mockImplementation((path: string) => created(path));
-    useTenantStore.setState(state);
+    useTenantStore.setState({ tenant: "" });
     setTenant("second");
+    expect(await launch([])).toEqual({ ok: true, name: "s1" });
+  });
+
+  it.each([
+    ["no tenant is saved", ""],
+    ["the saved tenant is unconfirmed", "first"],
+  ])("holds a text-only launch while the tenants are unresolved and %s", async (_name, saved) => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    setTenant(saved);
+    useTenantStore.setState({ tenant: saved, resolved: false, whoami: null });
+    expect(await launch([])).toEqual({ ok: false });
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(toasts()).toContain(t("rp.launch_identity_pending"));
+
+    setTenant(owner.tenant);
+    await act(async () => useTenantStore.setState(owner));
+    expect(await launch([])).toEqual({ ok: true, name: "s1" });
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+  });
+
+  // A whoami that failed for good leaves the member unnamed: only the held files need one.
+  it("launches without attachments while the resolved store names no member", async () => {
+    apiJSON.mockImplementation((path: string) => created(path));
+    useTenantStore.setState({ whoami: null });
     expect(await launch([])).toEqual({ ok: true, name: "s1" });
   });
 
@@ -924,5 +962,116 @@ describe("after a switch that moved only the request side", () => {
     await launch([file("b.png")]);
     expect(stash).toHaveBeenCalledExactlyOnceWith("x", "look at these", [], "first");
     expect(toasts()).not.toContain(t("rp.delivery_text_backup"));
+  });
+});
+
+// A project's launch stores the first prompt on the Agent, which sends it by itself or, with files,
+// when it is told that they are there.
+describe("a launch from a project", () => {
+  const apiJSONStatus = vi.mocked(statusCall);
+  const fromProject = async (images: File[], driver = "") => {
+    let r!: Awaited<ReturnType<NonNullable<typeof start>>>;
+    await act(async () => {
+      r = await start!(
+        { dir: "/repos/x", repo: "x", seedless: true, project: { id: "prj_1", folder: "x" } },
+        { kind: "claude", driver, model: "", effort: "", startMode: "normal", prompt: "look", title: "", images, subdir: "", base: "", newBranch: "", worktree: false },
+      );
+    });
+    return r;
+  };
+  beforeEach(() => {
+    apiJSONStatus.mockReset();
+    apiJSON.mockResolvedValue({ name: "s1", projectPrompt: { id: "pp_1", waiting: true } });
+  });
+
+  it("names the project and leaves the directory to the Agent", async () => {
+    expect(await fromProject([])).toEqual({ ok: true, name: "s1" });
+    const [path, , body] = apiJSON.mock.calls[0] as [string, string, Record<string, unknown>];
+    expect(path).toBe("api/projects/launch");
+    expect(body).toMatchObject({ project_id: "prj_1", project_repo: "x", initial_prompt: "look" });
+    expect(body).not.toHaveProperty("dir");
+    expect(body).not.toHaveProperty("project_files");
+    expect(apiJSONStatus).not.toHaveBeenCalled();
+  });
+
+  describe("of its coordinator", () => {
+    const lead = (replaces: string, driver = "") =>
+      start!(
+        { dir: "", repo: "", seedless: true, project: { id: "prj_1", folder: "", coordinator: { replaces } } },
+        { kind: "claude", driver, model: "", effort: "", startMode: "normal", prompt: "look", title: "Shop", images: [], subdir: "", base: "", newBranch: "", worktree: false },
+      );
+    const panes = () => useLayoutStore.getState().layout.cols.flatMap((c) => c.cells.flatMap((x) => x.views.map((v) => v.content)));
+
+    it("names the one to replace and no repository, and opens the project's pane", async () => {
+      openSessionChat.mockClear();
+      await act(async () => void (await lead("old")));
+      const body = apiJSON.mock.calls[0][2];
+      expect(body).toMatchObject({ project_id: "prj_1", coordinator: true, coordinator_replaces: "old", initial_prompt: "look", title: "Shop" });
+      expect(body).not.toHaveProperty("project_repo");
+      expect(body).not.toHaveProperty("dir");
+      expect(openSessionChat).not.toHaveBeenCalled();
+      expect(panes()).toContainEqual({ kind: "project", projectId: "prj_1" });
+      await act(async () => void (await lead("")));
+      expect(apiJSON.mock.calls.at(-1)![2]).not.toHaveProperty("coordinator_replaces");
+    });
+
+    it("shows the conversation in a pane that was on its list of sessions", async () => {
+      const project = { kind: "project" as const, projectId: "prj_1" };
+      useLayoutStore.getState().openTarget({ content: project });
+      const { layout, setPaneTarget } = useLayoutStore.getState();
+      const pane = layout.cols.flatMap((x) => x.cells.flatMap((y) => y.views)).find((v) => v.content.kind === "project")!;
+      setPaneTarget(pane.id, { content: { ...project, showList: true } });
+      expect(panes()).toContainEqual({ ...project, showList: true });
+      await act(async () => void (await lead("old")));
+      expect(panes().filter((c) => c.kind === "project")).toEqual([{ kind: "project", projectId: "prj_1" }]);
+    });
+
+    it("says a refusal in the Console's words, and never tries another execution method", async () => {
+      apiJSON.mockResolvedValue({ error: { code: "coordinator_changed", message: "raw" } });
+      let r: unknown;
+      await act(async () => void (r = await lead("old")));
+      expect(r).toEqual({ ok: false });
+      expect(toasts()).toContain(t("err.coordinator_changed"));
+      apiJSON.mockClear().mockResolvedValue({ error: { code: "driver_unsupported", message: "raw" } });
+      await act(async () => void (await lead("old", "managed")));
+      expect(apiJSON.mock.calls.filter((c) => c[0] === "api/projects/launch")).toHaveLength(1);
+    });
+  });
+
+  it("opens nothing in a workspace the member moved to meanwhile", async () => {
+    openSessionChat.mockClear();
+    apiJSON.mockImplementation(async () => {
+      setTenant("second");
+      useTenantStore.setState({ tenant: "second" } as never);
+      return { name: "s1" };
+    });
+    expect(await fromProject([])).toEqual({ ok: true, name: "s1" });
+    expect(openSessionChat).not.toHaveBeenCalled();
+  });
+
+  it("does not launch again as another account when managed is refused", async () => {
+    apiJSON.mockImplementation(async () => {
+      useTenantStore.setState({ whoami: { email: "other@example.com" } } as never);
+      return { error: { code: "driver_unsupported" } };
+    });
+    expect(await fromProject([], "managed")).toEqual({ ok: false });
+    expect(apiJSON).toHaveBeenCalledOnce();
+  });
+
+  it("sends the stored prompt once its files are uploaded", async () => {
+    pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
+    apiJSONStatus.mockResolvedValue({ status: 202, res: { session: "s1", state: "pending" } });
+    expect(await fromProject([file("a.png")])).toEqual({ ok: true, name: "s1" });
+    expect(apiJSON.mock.calls[0][2]).toMatchObject({ initial_prompt: "look", project_files: true });
+    expect(apiJSONStatus.mock.calls).toEqual([["api/projects/deliver", "POST", { session: "s1", prompt: "pp_1", files: ["/p/a.png"] }]]);
+  });
+
+  it("keeps the prompt on the Agent and the files here when an upload fails", async () => {
+    pasteImage.mockResolvedValue({ status: 413, error: { code: "paste_too_large" } });
+    expect((await fromProject([file("a.png")])).incomplete).toMatchObject({ prompt: true, held: true });
+    expect(apiJSONStatus).not.toHaveBeenCalled();
+    expect(useFirstPrompts.getState().files.pp_1.map((f) => f.file.name)).toEqual(["a.png"]);
+    expect(useHeldLaunchDrafts.getState().drafts).toEqual({}); // or the prompt could be sent twice
+    expect(stash).not.toHaveBeenCalled();
   });
 });

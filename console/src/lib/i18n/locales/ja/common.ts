@@ -195,6 +195,7 @@ export const common = {
   "topbar.user_guide": "利用ガイド",
   "topbar.guide": "はじめかたガイド",
   "topbar.settings": "設定",
+  "topbar.reports": "レポート",
   "topbar.tenant_settings": "テナント設定",
   "topbar.admin": "管理",
   "topbar.logout": "ログアウト",
@@ -206,7 +207,7 @@ export const common = {
   "topbar.host_version": "Agent Fleet v{v}",
   "topbar.update_ready": "更新あり · v{v} を再起動で適用",
   "topbar.update_badge": "更新",
-  "topbar.settings_title": "設定（表示 / ワークスペース / エージェント / Git / AWS プロファイル/SSM / MCP）",
+  "topbar.settings_title": "設定（表示 / ワークスペース / エージェント / Git / AWS プロファイル / MCP）",
 
   // === P2 共通の細かな語 ===
   "common.list_sep": "、",
@@ -240,6 +241,8 @@ export const common = {
   "pane.kind.imagegen": "画像生成",
   "pane.kind.fleetgraph": "フリート俯瞰図",
   "pane.kind.home": "ホーム",
+  "pane.kind.assistant": "アシスタント",
+  "pane.kind.project": "プロジェクト",
   "pane.kind.memory": "メモリ",
   "pane.kind.memory_new": "新しいメモリ",
   "pane.open_home": "ホームを開く",
@@ -280,7 +283,7 @@ export const common = {
   // === スマホの ← スワイプ＝稼働中セッションのローテート（app/App.tsx）===
   // 画面が丸ごと入れ替わるので、着地点（何件中の何番目か）を短く返す。
   "swipe.rotated": "{n}/{total} {name}",
-  "swipe.rotate_none": "ほかに稼働中のセッションはありません",
+  "swipe.rotate_none": "切り替えられる稼働中のセッションはほかにありません",
 
   // === P5 共通 ===
   "common.mid_dot": "・",
@@ -330,6 +333,7 @@ export const common = {
   "term.link.open_browser": "ブラウザで開く",
   "term.link.open_pane": "ブラウザペインで開く",
   "term.copy_failed": "コピーに失敗しました（ブラウザがクリップボードを許可していません）",
+  "term.paste": "貼り付け",
   "term.paste_failed": "貼り付けに失敗しました（ブラウザがクリップボードを許可していません）",
   "term.paste_moved": "ターミナルが再接続したか、別のセッションに切り替わったため、貼り付けませんでした。もう一度貼り付けてください。",
   "onb.paste_confirm_title": "ターミナルに貼り付けますか？",
@@ -459,11 +463,11 @@ export const common = {
   "ui.model_none_selected_route": "選択した経路で利用できるモデルはありません。",
   "ui.model_none_route_policy": "ワークスペースのポリシーで選択した経路が許可されていません。",
   "ui.model_none_route_scope_unsupported": "ワークスペースから選択した経路のモデル一覧を取得できませんでした。",
-  "ui.model_reconnect_chatgpt": "Pi が ChatGPT の認証情報の更新を確認できませんでした。設定 → 接続で ChatGPT に再接続してください。",
+  "ui.model_reconnect_chatgpt": "Pi が ChatGPT の認証情報の更新を確認できませんでした。設定 → エージェント → Pi で ChatGPT に再接続してください。",
   // 原因が分かっている 2 つ。どちらもこのワークスペース自身の設定なので、接続やプランを
   // 見に行かせるのは誤誘導になる——名指してよい。
-  "ui.model_none_hidden": "選べるモデルを設定ですべて除外しています（設定 > エージェント > 使わないモデル）",
-  "ui.model_none_route": "いまの課金の選択では、選べるモデルが 1 つもありません（設定 > モデルの認証情報 > opencode）",
+  "ui.model_none_hidden": "選べるモデルを設定ですべて除外しています（設定 > エージェント > 各エージェント > 使わないモデル）",
+  "ui.model_none_route": "いまの課金の選択では、選べるモデルが 1 つもありません（設定 > エージェント > OpenCode）",
   // 取得そのものが届かなかったとき。ワークスペース起動直後は Agent がまだ待ち受けておらず
   // CP が 502 を返す——**接続やプランの問題ではない**ので、そこへ人を送ってはいけない。
   // 数回の再試行を使い切ってから出す。

@@ -4,19 +4,23 @@
 // clone-and-continue), so both stages share the LaunchModal + useStartWork pair
 // the repo rows already use. The launch target lives in a store (useLaunchTarget)
 // so the clone-only toast's "start from here" (Ph3) can land here without the hub.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { agentOf } from "../../agents/registry.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useRepoRailContext } from "./useRepoRail.ts";
 import { useStartWork, type HandoffTake } from "./useStartWork.ts";
 import { StartModal } from "./StartModal.tsx";
+import { SsmLoginModal } from "../sessions/SsmLoginModal.tsx";
+import { openSessionTerminal } from "../sessions/open.ts";
+import { ProjectsModal } from "../projects/ProjectsModal.tsx";
+import { ProjectChoice } from "../projects/ProjectChoice.tsx";
 import { branchItemOf } from "./branchRule.ts";
 import { LaunchModal } from "./LaunchModal.tsx";
 import { useLaunchTarget, useLaunchSeed, useSpaceHandoff } from "./store.ts";
 import { markHandoffLaunched } from "../mirror/HandoffProposal.tsx";
 import { launchFromHandoffOffer } from "../sharing/acceptHandoff.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
+import { holdScope, identityScope, useScopeSwitches, useTenantStore } from "../../core/store/tenant.ts";
 import { recordWorkItemLaunch } from "../workitems/launch.ts";
 import { workItemLaunchBranch } from "../workitems/read.ts";
 import { isForgeProvider } from "../workitems/pageUrl.ts";
@@ -28,9 +32,14 @@ export function StartHost() {
   const [show, setShow] = useState(false);
   // The repo-less (home) start-work dialog, stacked on the hub like a picked repo's.
   const [home, setHome] = useState(false);
+  const [projects, setProjects] = useState(false);
   const launch = useLaunchTarget((s) => s.target);
   // Which opening of the repository dialog this render belongs to (see LaunchTargetStore.id).
   const launchId = useLaunchTarget((s) => s.id);
+  // The project chosen in that opening of the dialog.
+  const [choice, setChoice] = useState({ at: 0, id: "" });
+  const chosenProject = choice.at === launchId ? choice.id : "";
+  const chooseProject = useCallback((id: string) => setChoice({ at: launchId, id }), [launchId]);
   const launchExisting = useLaunchTarget((s) => s.existingBranch);
   const launchInPlace = useLaunchTarget((s) => s.inPlace);
   const launchKind = useLaunchTarget((s) => s.initialKind);
@@ -78,6 +87,13 @@ export function StartHost() {
   const finishSeed = (sent: { onLaunched: ((name: string) => void) | null }, name: string, incomplete?: unknown) => {
     if (draft.missing === 0 && !incomplete) sent.onLaunched?.(name);
   };
+  // What a launch below writes after its create (the proposal's badge, the work item's ledger row,
+  // the seed's onLaunched, which deletes a restored memo) is skipped once its holdScope() check says
+  // the member switched tenant or account: the API client would send it to the scope switched to.
+  // It is not sent to the launch's own scope either, because after an account switch it cannot be
+  // and the seed's callback names no scope. That scope is left as if the launch had not reported:
+  // the memo stays queued, the proposal and the item unmarked.
+
   // The last start request looked at, however it was answered.
   const lastTickRef = useRef(startTick);
   // The opening the hub shows now (the tick of the request that restarted it): a form rendered
@@ -86,10 +102,10 @@ export function StartHost() {
   // is no opening, so it makes nothing stale. `opened` is what a render captures; the ref is
   // what is true now.
   //
-  // The space, title and agent the opening was seeded with are taken in the same update as its
-  // tick. Read live from the seed, they changed a render before the tick did, and the form
-  // mounted once for the new seed under the old opening and again under the new one.
-  const [opening, setOpening] = useState({ tick: startTick, space: "", kind: "", title: "", scope });
+  // The space, title and agent the opening was seeded with, and its stage, are taken in the
+  // same update as its tick. Read live from the seed, they changed a render before the tick did,
+  // and the form mounted once for the new seed under the old opening and again under the new one.
+  const [opening, setOpening] = useState({ tick: startTick, formId: 0, space: "", kind: "", title: "", stage: null as "ssm" | "space" | null, scope });
   // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
   // clears the seed without a start request, and the hub must not stay locked to a space of the
   // previous tenant.
@@ -98,18 +114,52 @@ export function StartHost() {
   // A switch away drops the seed for good: switching back must not bring the old place back, so
   // the snapshot is emptied rather than only hidden.
   useEffect(() => {
-    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", kind: "", title: "", scope }));
+    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", kind: "", title: "", stage: null, scope }));
   }, [scope]);
   const seedSpace = sameScope ? opening.space : "";
   const openingTitle = sameScope ? opening.title : "";
+  const startStage = sameScope ? opening.stage : null;
   const openedRef = useRef(opened);
+  // A tenant or account switch makes the hub's work stale the same way: the hub stays open for the
+  // new scope, and a late answer from the previous one must not close or empty it.
+  const switches = useScopeSwitches((s) => s.n);
+  const isCurrent = () => openedRef.current === opened && useScopeSwitches.getState().n === switches;
+  // The SSO handshakes of SSM sessions created in the hub. Held here and not in the hub: a
+  // space-seeded opening unlocks the hub, which can then be closed with the older create still
+  // out, or connected again. `close` is the onClose of the opening the session was created in,
+  // which does nothing once a newer one has the hub. Shown only in the scope it was created in: in
+  // another one it would poll, and delete on cancel, a session name that means something else there.
+  const refreshSessions = useSessionsStore((s) => s.refresh);
+  const [ssmLogins, setSsmLogins] = useState<{ run: number; chain: number; name: string; close: () => void }[]>([]);
+  // One at a time, in the order the creates answered: the one shown is never replaced mid sign-in,
+  // and the next shows when it ends. A chain is one dialog whose contents change, so the next does
+  // not jump above a dialog opened over the one before it.
+  const chains = useRef(0);
+  const login = ssmLogins.find((l) => l.run === switches) ?? null;
+  // Dialogs stack in mount order, so a hub opened while a login shows alone would cover it: the
+  // hub waits for the chain to end. Not mounted again above it, which would restart its poll.
+  const [hubWaitsFor, setHubWaitsFor] = useState<number | null>(null);
+  const hubWaits = !!login && hubWaitsFor === login.chain;
+  const onSsmStarted = (name: string, close: () => void) => {
+    const run = useScopeSwitches.getState().n;
+    const fresh = ++chains.current; // used only when this one starts a chain
+    setSsmLogins((cur) => {
+      const live = cur.filter((l) => l.run === run);
+      return [...live, { run, chain: live[0]?.chain ?? fresh, name, close }];
+    });
+  };
+  // Only this one: a cancel answers after its session's delete, when another login can be showing.
+  const endLogin = () => {
+    setSsmLogins((cur) => cur.filter((l) => l !== login));
+    login?.close();
+  };
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
   // opening it belonged to gone, and leaves what the newer one holds alone.
   const openingDraft: HubDraft = {
     ...draft,
     clearAfterLaunch: () => {
-      if (openedRef.current !== opened) return;
+      if (!isCurrent()) return;
       draft.setPrompt("");
       draft.attach.clear();
     },
@@ -139,11 +189,16 @@ export function StartHost() {
       if (useSpaceHandoff.getState().offerId) return;
       openedRef.current = startTick;
       const seed = useLaunchSeed.getState();
-      setOpening({ tick: startTick, space: seed.space, kind: seed.spaceKind, title: seed.title, scope });
+      const stage = useSessionsStore.getState().startStage;
+      // The form starts over for a space-seeded opening and for the one after it. A tick is never
+      // reused, so work still out from an earlier form cannot pass for this one's.
+      setOpening((o) => ({ tick: startTick, formId: seed.space || o.space ? startTick : o.formId, space: seed.space, kind: seed.spaceKind, title: seed.title, stage, scope }));
       clearLaunch();
       setHome(false);
+      setProjects(false);
       setCarry(false);
       draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
+      if (!show) setHubWaitsFor(login?.chain ?? null);
       setShow(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draft.reset is a fresh closure each render
@@ -171,11 +226,17 @@ export function StartHost() {
   // to, so the back-to-hub action is offered only while the hub is open.
   return (
     <>
-      {show && (
+      {show && !hubWaits && (
         <StartModal
-          // A space-seeded opening starts the hub over, also when one is already open: the form
-          // reads its space and title only when it mounts.
-          key={seedSpace ? `space:${opened}` : "hub"}
+          // A space-seeded opening starts the contents over, also in a hub already open: the form
+          // reads its space and title only when it mounts. Never a key on the dialog itself: mounted
+          // again it would come up over an SSM login or a dialog stacked on it. A stage starts
+          // nothing over: a clone or an SSM connection still running needs its form to finish.
+          formId={opening.formId}
+          onSsmStarted={onSsmStarted}
+          startStage={startStage}
+          opening={opened}
+          isCurrent={isCurrent}
           kinds={agentKinds}
           access={ctx.access}
           claudeExpired={ctx.claudeExpired}
@@ -185,9 +246,10 @@ export function StartHost() {
             // The seed this launch carries, taken now: a hub opened for another seed while the
             // create is in flight must not have that seed finished by this launch's result.
             const sent = useLaunchSeed.getState();
+            const inScope = holdScope();
             // dir "" with a space: the Agent makes ~/spaces/<folder> and starts the session there.
             const r = await startWork({ dir: "", repo: "" }, o);
-            if (r.ok) {
+            if (r.ok && inScope()) {
               // Seeded by a handoff proposal (from a session in a space): badge it as launched now
               // that a session really exists, as the repository dialog's success path does.
               if (sent.handoffSession && sent.handoffId) void markHandoffLaunched(sent.handoffSession, sent.handoffId);
@@ -202,13 +264,14 @@ export function StartHost() {
           onClose={() => {
             // A hub since replaced by a newer opening (this instance's launch finished late) must
             // not close the new one or drop its seed.
-            if (openedRef.current !== opened) return;
+            if (!isCurrent()) return;
             hubGen.current++;
             setShow(false);
             clearSeed();
           }}
           pickPending={pickPending}
           onPickHome={() => setHome(true)}
+          onPickProjects={() => setProjects(true)}
           onPickRepo={async (r, fromRepoSection) => {
             // A memo being restored (#3289) outranks the picked repo's stored draft: set that
             // draft aside first, and open nothing when it could not be saved.
@@ -232,10 +295,38 @@ export function StartHost() {
             // seed, which the guard below reads as the hub being done with this pick.
             const emptied = !s.ok && s.reason === "moved" && !!s.cleared;
             if (emptied) toastDraftStash(s, toast);
-            // The hub was closed (or another memo seeded) while saving: do not reopen anything.
-            if (gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
+            // The hub was closed or opened anew (or another memo seeded) while saving: do not
+            // reopen anything.
+            if (!isCurrent() || gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
             if (!emptied) toastDraftStash(s, toast);
             if (s.ok) openLaunch(r);
+          }}
+        />
+      )}
+      {/* The SSO handshake, stacked on the hub rather than swapped in: a hub mounted again when the
+          login goes would come up over a dialog opened on top of the login meanwhile. */}
+      {login && (
+        <SsmLoginModal
+          key={login.chain}
+          name={login.name}
+          onReady={(n) => {
+            void refreshSessions();
+            openSessionTerminal(n);
+            endLogin();
+          }}
+          onCancel={endLogin}
+        />
+      )}
+      {show && projects && (
+        <ProjectsModal
+          onClose={() => setProjects(false)}
+          onLaunched={() => {
+            // A hub opened over this one meanwhile: the projects showing now are its own.
+            if (openedRef.current !== opened) return;
+            setProjects(false);
+            if (!isCurrent()) return;
+            setShow(false);
+            clearSeed();
           }}
         />
       )}
@@ -255,13 +346,15 @@ export function StartHost() {
           onBack={() => setHome(false)}
           onLaunch={async (o) => {
             const sent = useLaunchSeed.getState();
+            const inScope = holdScope();
             // dir "" = the home directory, no working copy; useStartWork skips the repo-scoped
             // bookkeeping and adds the new session to the active working set.
             const r = await startWork({ dir: "", repo: "" }, o);
             if (r.ok) {
-              finishSeed(sent, r.name || "", r.incomplete);
-              // A hub opened over this one meanwhile is not this launch's to close.
-              if (openedRef.current !== opened) return r;
+              if (inScope()) finishSeed(sent, r.name || "", r.incomplete);
+              // A hub opened over this one, or left to a new scope, is not this launch's to close;
+              // onClose still takes this dialog off a hub left to a new scope.
+              if (!isCurrent()) return r;
               setHome(false);
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
@@ -319,6 +412,12 @@ export function StartHost() {
           initialPrompt={!show && seedPrompt ? seedPrompt : undefined}
           initialAttachments={!show && seedAttachments.length ? seedAttachments : undefined}
           initialTitle={seedTitle || undefined}
+          // Only for a proposal of the member's own session, and only when this dialog holds it.
+          notice={
+            seedHandoff && seedHandoffId && (!show || carry) ? (
+              <ProjectChoice key={launchId} repo={launch} value={chosenProject} onChange={chooseProject} />
+            ) : undefined
+          }
           initialNewBranch={seedWorkItem?.branch || undefined}
           // A launch with a base of its own (a review of another repository's branch) keeps it and
           // its name: the resolver answers with the base new work starts from.
@@ -337,33 +436,38 @@ export function StartHost() {
           onBack={show ? clearLaunch : undefined}
           onLaunch={async (o) => {
             const sent = useLaunchSeed.getState();
+            const inScope = holdScope();
             // Over the hub without its draft, the seed (a memo) never reached this session.
             // A forge review's branch, or the head it starts a new one at, is taken from origin, which
             // the working copy was matched by. Anything else picked in the dialog is looked up as usual.
             const reviewAt = o.useExisting ? launchExisting : seedWorkItem?.base;
             const fromOrigin = !!seedWorkItem && isForgeProvider(seedWorkItem.provider) && !!reviewAt && o.base === reviewAt;
-            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry }, { ...o, fromOrigin }, take);
+            const project = chosenProject && sent.handoffId && !seedOfferId && (!show || carry) ? { id: chosenProject, folder: launch.name } : undefined;
+            const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry, project }, { ...o, fromOrigin }, take);
             // A handoff received from another member (docs/log/77) is taken BEFORE the session
             // is created and given back if the launch fails, so a just-withdrawn offer is never
             // launched (#2020).
             const r = seedOfferId ? await launchFromHandoffOffer(seedOfferId, run, toast) : await run();
             if (r.ok) {
-              // Seeded by a handoff proposal: badge it as launched now that a session
-              // really exists. The proposal itself stays — discarding is the user's call.
-              if (seedHandoff && seedHandoffId) void markHandoffLaunched(seedHandoff, seedHandoffId);
-              // The work-item ledger (docs/log/80 §80.8). Same reason: this is the only point
-              // where a session is known to exist, so it is where the next person can be shown
-              // that the item has been started.
-              if (seedWorkItem && r.name) {
-                void recordWorkItemLaunch(seedWorkItem, r.name, launch.name, workItemLaunchBranch(o, launch.branch || ""));
+              if (inScope()) {
+                // Seeded by a handoff proposal: badge it as launched now that a session
+                // really exists. The proposal itself stays — discarding is the user's call.
+                if (seedHandoff && seedHandoffId) void markHandoffLaunched(seedHandoff, seedHandoffId);
+                // The work-item ledger (docs/log/80 §80.8). Same reason: this is the only point
+                // where a session is known to exist, so it is where the next person can be shown
+                // that the item has been started.
+                if (seedWorkItem && r.name) {
+                  void recordWorkItemLaunch(seedWorkItem, r.name, launch.name, workItemLaunchBranch(o, launch.branch || ""));
+                }
+                // Over the hub the memo is finished only by a launch that took the hub's draft (the
+                // seed is in it); without the hub the dialog was seeded directly, as before.
+                if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
+                else if (carry) finishSeed(sent, r.name || "", r.incomplete);
               }
-              // Over the hub the memo is finished only by a launch that took the hub's draft (the
-              // seed is in it); without the hub the dialog was seeded directly, as before.
-              if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
-              else if (carry) finishSeed(sent, r.name || "", r.incomplete);
               // A newer hub keeps its screen and seed; so does another repository dialog opened
-              // over this one while it was out.
+              // over this one while it was out, and the hub under this one after a scope switch.
               if (openedRef.current !== opened || !sameLaunch()) return r;
+              if (show && !isCurrent()) return r;
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
             }

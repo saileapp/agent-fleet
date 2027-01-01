@@ -71,17 +71,17 @@ type IdentityStore interface {
 	// upgrades the deployment role (e.g. "super_admin" from SUPER_ADMIN_EMAILS);
 	// it never downgrades.
 	UpsertIdentity(ctx context.Context, email, key, roleHint string) (Identity, error)
-	// InviteIdentity is the admin-invite counterpart of UpsertIdentity: it finds or
-	// creates the person behind key for tenantID's roster and NEVER writes the address of
-	// an existing identity (a write guarded by a membership check cannot be made atomic
-	// against a concurrent membership insert on Postgres). A new row takes the address.
-	// When the row exists with an empty address, the caller asked for one, and the
-	// identity holds a membership outside tenantID, it returns
-	// ErrIdentityInOtherTenant instead of silently dropping the address. Emails otherwise
-	// come only from the person's own login (LinkIdentity). Does not touch last_login_at.
-	InviteIdentity(ctx context.Context, email, key, tenantID string) (Identity, error)
-	// InviteMember adds the identity to tenantID's roster under the identity's row lock;
-	// see its implementation for the cross-tenant rule.
+	// Invite finds or creates the person behind key and adds them to tenantID's roster, in
+	// one transaction: a refused invite leaves nothing behind, and no other invite sees the
+	// new identity before its membership. It NEVER writes the address of an existing
+	// identity: emails otherwise come only from the person's own login (LinkIdentity). A new
+	// row takes the address. When the row exists with an empty address, the caller asked for
+	// one, and the identity holds a membership outside tenantID, it returns
+	// ErrIdentityInOtherTenant instead of silently dropping the address. Does not touch
+	// last_login_at. The membership follows InviteMember's rules.
+	Invite(ctx context.Context, email, key, tenantID, role string) (Identity, MemberInvite, error)
+	// InviteMember adds an identity that already exists to tenantID's roster under the
+	// identity's row lock; see its implementation for the cross-tenant rule.
 	InviteMember(ctx context.Context, identityID, tenantID, role string) (MemberInvite, error)
 	// ListEmailSetSuspects backs the one-off check for identities whose address may
 	// have been written by somebody else: it lists every identity with active
@@ -154,38 +154,100 @@ type IdentityStore interface {
 	DemoteSuperAdmins(ctx context.Context, keep []string) ([]string, error)
 }
 
+// ErrIdentityHeld is returned when no row can be used or created for an address and its user
+// key: another key holds the address, other people hold the keys it may use, or the row kept
+// changing while it was written.
+var ErrIdentityHeld = errors.New("email or user key belongs to another identity")
+
+// identityWriteAttempts bounds how often UpsertIdentity and Invite start over after
+// losing a race. One loss is settled by the next attempt, unless disambiguateUserKey then
+// diverts to a second key that another request of the same person is creating too.
+const identityWriteAttempts = 3
+
+// identityInsert creates an identity unless its key or its address already has a row.
+//
+// Never name a conflict target here. Postgres then arbitrates on that index alone, and
+// concurrent inserts of one person meet on idx_identity_email instead, where they fail with
+// 23505 or deadlock (40P01). Without a target every unique index arbitrates.
+const identityInsert = `INSERT INTO identity(id, email, user_key, role, status, last_login_at)
+	 VALUES(?, ?, ?, 'user', 'active', ?) ON CONFLICT DO NOTHING`
+
 func (s *SQL) UpsertIdentity(ctx context.Context, email, key, roleHint string) (Identity, error) {
-	key, derr := s.disambiguateUserKey(ctx, email, key)
-	if derr != nil {
-		return Identity{}, derr
-	}
-	prevEmail := s.emailByUserKey(ctx, key)
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO identity(id, email, user_key, role, status, last_login_at)
-		 VALUES(?, ?, ?, 'user', 'active', ?)
-		 ON CONFLICT(user_key) DO UPDATE SET
-		   last_login_at = excluded.last_login_at,
-		   email = CASE WHEN excluded.email <> '' THEN excluded.email ELSE identity.email END`,
-		NewID(), email, key, NowTS()); err != nil {
-		return Identity{}, err
+	ident, _, err := s.upsertIdentity(ctx, email, key, roleHint)
+	return ident, err
+}
+
+// upsertIdentity is UpsertIdentity that also reports whether this call created the row.
+func (s *SQL) upsertIdentity(ctx context.Context, email, key, roleHint string) (Identity, bool, error) {
+	key, prevEmail, err := s.writeIdentity(ctx, email, key)
+	if err != nil {
+		return Identity{}, false, err
 	}
 	// Upgrade (never downgrade) the deployment role.
 	if roleHint == "super_admin" {
 		if _, err := s.db.ExecContext(ctx,
 			`UPDATE identity SET role='super_admin' WHERE user_key=?`, key); err != nil {
-			return Identity{}, err
+			return Identity{}, false, err
 		}
 	}
 	var id Identity
 	var last sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT id, email, user_key, role, status, COALESCE(last_login_at,'') FROM identity WHERE user_key=?`, key).
 		Scan(&id.ID, &id.Email, &id.UserKey, &id.Role, &id.Status, &last)
 	id.LastLoginAt = last.String
-	if err == nil && prevEmail != nil && *prevEmail != id.Email {
-		s.auditEmailChange(ctx, id.ID, id.UserKey, *prevEmail, id.Email, "login")
+	// email, not id.Email: another login may have changed the address since this write.
+	if err == nil && prevEmail != nil && email != "" && *prevEmail != email {
+		s.auditEmailChange(ctx, id.ID, id.UserKey, *prevEmail, email, "login")
 	}
-	return id, err
+	return id, prevEmail == nil, err
+}
+
+// writeIdentity updates or creates the row behind email and key, and returns the key it
+// used and the address the row had before (nil for a new row). Each attempt decides afresh
+// whose row the key is, so concurrent requests end as if they had run one after another.
+func (s *SQL) writeIdentity(ctx context.Context, email, wantKey string) (key string, prevEmail *string, err error) {
+	now := NowTS()
+	for range identityWriteAttempts {
+		if key, err = s.disambiguateUserKey(ctx, s.db, email, wantKey); err != nil {
+			return "", nil, err
+		}
+		var res sql.Result
+		prevEmail = s.emailByUserKey(ctx, key)
+		switch {
+		case prevEmail == nil:
+			res, err = s.db.ExecContext(ctx, identityInsert, NewID(), email, key, now)
+		case email == "":
+			res, err = s.db.ExecContext(ctx, `UPDATE identity SET last_login_at=? WHERE user_key=?`, now, key)
+		case !sameOrUnclaimed(*prevEmail, email):
+			continue // the row appeared after the key was chosen, and is somebody else's
+		default:
+			// Only while the address is still the one just checked: overwriting another one
+			// would hand this caller somebody else's identity.
+			res, err = s.db.ExecContext(ctx,
+				`UPDATE identity SET last_login_at=?, email=? WHERE user_key=? AND email=?`,
+				now, email, key, *prevEmail)
+			if isUniqueViolation(err) {
+				return "", nil, fmt.Errorf("%w: %v", ErrIdentityHeld, err)
+			}
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return "", nil, err
+		} else if n > 0 {
+			return key, prevEmail, nil
+		}
+	}
+	return "", nil, ErrIdentityHeld
+}
+
+// sameOrUnclaimed reports whether a row holding rowEmail may be used by a caller with email:
+// the same address, or one of the two is empty (an invite-by-key row, a caller that has only
+// the key). disambiguateUserKey diverts everyone else to another key.
+func sameOrUnclaimed(rowEmail, email string) bool {
+	return rowEmail == "" || email == "" || strings.EqualFold(rowEmail, email)
 }
 
 // Audit actions for an identity's address changing after the row was created (login paths;
@@ -195,7 +257,7 @@ const (
 	auditEmailChange = "identity.email_change" // address -> another address
 )
 
-// ErrIdentityInOtherTenant is returned by InviteIdentity when the invite would set the
+// ErrIdentityInOtherTenant is returned by Invite when the invite would set the
 // address of an identity that belongs to a tenant other than the inviting one.
 var ErrIdentityInOtherTenant = errors.New("identity belongs to another tenant")
 
@@ -231,40 +293,121 @@ func (s *SQL) auditEmailChange(ctx context.Context, identityID, userKey, prev, n
 	})
 }
 
-func (s *SQL) InviteIdentity(ctx context.Context, email, key, tenantID string) (Identity, error) {
-	key, err := s.disambiguateUserKey(ctx, email, key)
-	if err != nil {
-		return Identity{}, err
+func (s *SQL) Invite(ctx context.Context, email, key, tenantID, role string) (ident Identity, inv MemberInvite, err error) {
+	for range identityWriteAttempts {
+		err = s.inTx(ctx, func(tx *sqlTx) (err error) {
+			ident, inv, err = s.invite(ctx, tx, email, key, tenantID, role)
+			return err
+		})
+		if !errors.Is(err, errInvitedRowTaken) {
+			break
+		}
 	}
-	// ON CONFLICT DO NOTHING: an existing row is never rewritten by the insert itself.
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO identity(id, email, user_key, role, status, last_login_at)
-		 VALUES(?, ?, ?, 'user', 'active', ?) ON CONFLICT(user_key) DO NOTHING`,
-		NewID(), email, key, NowTS()); err != nil {
-		return Identity{}, err
-	}
-	ident, ok, err := s.GetIdentityByUserKey(ctx, key)
-	if err != nil {
-		return Identity{}, err
-	}
-	if !ok {
-		return Identity{}, sql.ErrNoRows
-	}
-	if email == "" || ident.Email != "" {
-		return ident, nil // disambiguateUserKey already diverted a different address
-	}
-	// An existing placeholder keeps its empty address. Say so when another tenant holds
-	// it, so the inviter learns the address was not applied.
-	var one int
-	err = s.db.QueryRowContext(ctx,
-		`SELECT 1 FROM membership WHERE identity_id=? AND tenant_id<>? LIMIT 1`, ident.ID, tenantID).Scan(&one)
 	switch {
-	case err == nil:
-		return Identity{}, ErrIdentityInOtherTenant
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, errInvitedRowTaken):
+		return Identity{}, MemberInvite{}, ErrIdentityHeld
+	case err != nil:
+		return Identity{}, MemberInvite{}, err
+	}
+	return ident, inv, nil
+}
+
+// errInvitedRowTaken makes Invite start over in a new transaction, which holds no lock on the
+// row it lost while it looks for another one.
+var errInvitedRowTaken = errors.New("the invited row was claimed by another address")
+
+// invite is one attempt of Invite. Finding or creating the identity and adding the membership
+// must stay in one transaction: committed on its own, a new address-less identity looks unheld
+// to another tenant's invite, which then drops its address without ErrIdentityInOtherTenant.
+func (s *SQL) invite(ctx context.Context, tx *sqlTx, email, key, tenantID, role string) (Identity, MemberInvite, error) {
+	ident, err := s.findOrCreateInvited(ctx, tx, email, key)
+	if err != nil {
+		return Identity{}, MemberInvite{}, err
+	}
+	if err := s.lockIdentity(ctx, tx, ident.ID); err != nil {
+		return Identity{}, MemberInvite{}, err
+	}
+	// Read again under the lock: a login may have put an address on the row since.
+	if err := tx.QueryRowContext(ctx, `SELECT email FROM identity WHERE id=?`, ident.ID).Scan(&ident.Email); err != nil {
+		return Identity{}, MemberInvite{}, err
+	}
+	if !sameOrUnclaimed(ident.Email, email) {
+		return Identity{}, MemberInvite{}, errInvitedRowTaken
+	}
+	if email != "" && ident.Email == "" {
+		// An existing placeholder keeps its empty address. Say so when another tenant holds
+		// it, so the inviter learns the address was not applied.
+		var other bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM membership WHERE identity_id=? AND tenant_id<>?)`,
+			ident.ID, tenantID).Scan(&other); err != nil {
+			return Identity{}, MemberInvite{}, err
+		}
+		if other {
+			return Identity{}, MemberInvite{}, ErrIdentityInOtherTenant
+		}
+	}
+	inv, err := s.inviteMember(ctx, tx, ident.ID, tenantID, role)
+	return ident, inv, err
+}
+
+// findOrCreateInvited returns the row behind email and key, creating it when there is none.
+// It makes the same attempts as writeIdentity, but never rewrites an existing row. An attempt
+// that starts over has written and locked nothing, so tx never waits for one identity while
+// it holds another.
+func (s *SQL) findOrCreateInvited(ctx context.Context, tx *sqlTx, email, wantKey string) (Identity, error) {
+	for attempt := range identityWriteAttempts {
+		key, err := s.disambiguateUserKey(ctx, tx, email, wantKey)
+		if err != nil {
+			return Identity{}, err
+		}
+		ident, held, found, err := s.inviteCandidate(ctx, tx, email, key)
+		if err != nil {
+			return Identity{}, err
+		}
+		if !found {
+			res, err := tx.ExecContext(ctx, identityInsert, NewID(), email, key, NowTS())
+			if err != nil {
+				return Identity{}, err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return Identity{}, err
+			} else if n == 0 {
+				continue
+			}
+			if ident, held, found, err = s.inviteCandidate(ctx, tx, email, key); err != nil {
+				return Identity{}, err
+			}
+		}
+		if !found || !sameOrUnclaimed(ident.Email, email) {
+			continue
+		}
+		// An address-less row that appeared during this call may be a login that has no
+		// membership yet, so the caller's check for other tenants cannot see it. When the
+		// lost insert was due to the address, that row is no reason to accept the invite
+		// after all.
+		if attempt > 0 && held {
+			return Identity{}, ErrIdentityHeld
+		}
 		return ident, nil
 	}
-	return Identity{}, err
+	return Identity{}, ErrIdentityHeld
+}
+
+// inviteCandidate reads the row of key. held reports that the row has no address while
+// another row holds email. Keep it one statement: two reads can combine an address-less row
+// with an address that was freed only after somebody else had claimed that row.
+func (s *SQL) inviteCandidate(ctx context.Context, q rowQuerier, email, key string) (ident Identity, held, found bool, err error) {
+	var n int
+	err = q.QueryRowContext(ctx,
+		`SELECT id, email, user_key, role, status, COALESCE(last_login_at,''),
+		   CASE WHEN email = '' AND EXISTS (SELECT 1 FROM identity h WHERE h.email=? AND h.email <> '') THEN 1 ELSE 0 END
+		 FROM identity WHERE user_key=?`, email, key).
+		Scan(&ident.ID, &ident.Email, &ident.UserKey, &ident.Role, &ident.Status, &ident.LastLoginAt, &n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Identity{}, false, false, nil
+	}
+	return ident, n == 1, err == nil, err
 }
 
 func (s *SQL) ListEmailSetSuspects(ctx context.Context) ([]EmailSuspect, error) {
@@ -309,74 +452,87 @@ func (s *SQL) ListEmailSetSuspects(ctx context.Context) ([]EmailSuspect, error) 
 // the one it had.
 func (s *SQL) InviteMember(ctx context.Context, identityID, tenantID, role string) (MemberInvite, error) {
 	var out MemberInvite
-	// Only a NEW membership is checked: an existing row keeps its home, as EnsureMembership does.
-	if _, exists, err := s.GetMembership(ctx, identityID, tenantID); err != nil {
-		return out, err
-	} else if !exists {
-		if err := s.checkDefaultMemberKeyFree(ctx, identityID, tenantID); err != nil {
-			return out, err
-		}
-	}
-	err := s.withIdentityLock(ctx, identityID, func(tx *sqlTx) error {
-		var slug string
-		if err := tx.QueryRowContext(ctx, `SELECT slug FROM tenant WHERE id=?`, tenantID).Scan(&slug); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx,
-			`SELECT provider FROM identity_provider WHERE identity_id=? AND provider LIKE 't:%'`, identityID)
-		if err != nil {
-			return err
-		}
-		bound := false
-		for rows.Next() {
-			var p string
-			if err := rows.Scan(&p); err != nil {
-				rows.Close()
-				return err
-			}
-			if ps, ok := tenantSlugOfProvider(p); ok && ps != slug {
-				bound = true
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if bound {
-			return ErrIdentityTenantBound
-		}
-		var m Membership
-		err = tx.QueryRowContext(ctx,
-			`SELECT id, identity_id, tenant_id, role, status, created_at FROM membership
-			 WHERE identity_id=? AND tenant_id=?`, identityID, tenantID).
-			Scan(&m.ID, &m.IdentityID, &m.TenantID, &m.Role, &m.Status, &m.CreatedAt)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			m = Membership{ID: NewID(), IdentityID: identityID, TenantID: tenantID, Role: role, Status: "active", CreatedAt: NowTS()}
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO membership(id, identity_id, tenant_id, role, status, created_at)
-				 VALUES(?, ?, ?, ?, 'active', ?)`, m.ID, identityID, tenantID, role, m.CreatedAt); err != nil {
-				return err
-			}
-			out = MemberInvite{Membership: m}
-			return nil
-		case err != nil:
-			return err
-		}
-		out = MemberInvite{Membership: m, Existed: true, PrevStatus: m.Status, PrevRole: m.Role}
-		if m.Status != "active" { // an active member's role is not touched by an invite
-			if _, err := tx.ExecContext(ctx, `UPDATE membership SET role=?, status='active' WHERE id=?`, role, m.ID); err != nil {
-				return err
-			}
-			out.Membership.Role, out.Membership.Status = role, "active"
-		}
-		return nil
+	err := s.withIdentityLock(ctx, identityID, func(tx *sqlTx) (err error) {
+		out, err = s.inviteMember(ctx, tx, identityID, tenantID, role)
+		return err
 	})
 	return out, err
 }
 
-// MemberInvite is InviteMember's answer. Existed is false for a brand-new membership;
-// PrevStatus / PrevRole describe the row as it was before the call.
+// inviteMember is InviteMember inside the caller's transaction, which must hold the
+// identity's row lock.
+func (s *SQL) inviteMember(ctx context.Context, tx *sqlTx, identityID, tenantID, role string) (MemberInvite, error) {
+	var slug string
+	if err := tx.QueryRowContext(ctx, `SELECT slug FROM tenant WHERE id=?`, tenantID).Scan(&slug); err != nil {
+		return MemberInvite{}, err
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT provider FROM identity_provider WHERE identity_id=? AND provider LIKE 't:%'`, identityID)
+	if err != nil {
+		return MemberInvite{}, err
+	}
+	bound := false
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
+			return MemberInvite{}, err
+		}
+		if ps, ok := tenantSlugOfProvider(p); ok && ps != slug {
+			bound = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return MemberInvite{}, err
+	}
+	if bound {
+		return MemberInvite{}, ErrIdentityTenantBound
+	}
+	var m Membership
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, identity_id, tenant_id, role, status, created_at FROM membership
+		 WHERE identity_id=? AND tenant_id=?`, identityID, tenantID).
+		Scan(&m.ID, &m.IdentityID, &m.TenantID, &m.Role, &m.Status, &m.CreatedAt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return MemberInvite{}, err
+	}
+	if err == nil {
+		out := MemberInvite{Membership: m, Existed: true, PrevStatus: m.Status, PrevRole: m.Role}
+		if m.Status == "active" { // an active member's role is not touched by an invite
+			return out, nil
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE membership SET role=?, status='active' WHERE id=?`, role, m.ID)
+		if err != nil {
+			return MemberInvite{}, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return MemberInvite{}, err
+		}
+		if n > 0 {
+			out.Membership.Role, out.Membership.Status = role, "active"
+			return out, nil
+		}
+		// DeleteMembership does not take the identity's lock, so on Postgres it can commit
+		// between the read and the update. The person then joins like anybody without a row.
+	}
+	// Only a NEW membership is checked: an existing row keeps its home, as EnsureMembership does.
+	if err := s.checkDefaultMemberKeyFree(ctx, tx, identityID, tenantID); err != nil {
+		return MemberInvite{}, err
+	}
+	m = Membership{ID: NewID(), IdentityID: identityID, TenantID: tenantID, Role: role, Status: "active", CreatedAt: NowTS()}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO membership(id, identity_id, tenant_id, role, status, created_at)
+		 VALUES(?, ?, ?, ?, 'active', ?)`, m.ID, identityID, tenantID, role, m.CreatedAt); err != nil {
+		return MemberInvite{}, err
+	}
+	return MemberInvite{Membership: m}, nil
+}
+
+// MemberInvite is InviteMember's answer. Existed is false for a brand-new membership,
+// also when a removed one was deleted while the invite ran; PrevStatus / PrevRole describe the
+// row as it was before the call.
 type MemberInvite struct {
 	Membership           Membership
 	Existed              bool
@@ -547,7 +703,7 @@ func (s *SQL) LinkIdentity(ctx context.Context, link IdentityLink) (Identity, bo
 				// the locked guard below, so a placeholder another tenant creates or fills at any
 				// moment up to the guard is still refused. The address is written afterwards, by
 				// touchIdentity.
-				fk, err := s.disambiguateUserKey(ctx, email, link.FallbackKey)
+				fk, err := s.disambiguateUserKey(ctx, s.db, email, link.FallbackKey)
 				if err != nil {
 					return Identity{}, false, err
 				}
@@ -897,27 +1053,44 @@ func (s *SQL) DetachProvider(ctx context.Context, identityID, provider, subject 
 // rowQuerier is what *sqlDB and *sqlTx share.
 type rowQuerier interface {
 	QueryRowContext(ctx context.Context, q string, a ...any) *sql.Row
+	QueryContext(ctx context.Context, q string, a ...any) (*sql.Rows, error)
 }
 
 // withIdentityLock runs fn in a transaction that holds the identity row's lock. Postgres:
-// SELECT ... FOR UPDATE, so link and invite serialise on the person. SQLite: one
-// connection and one writer, so the transaction alone serialises.
+// SELECT ... FOR UPDATE, so link, invite and EnsureMembership serialise on the person.
+// Whatever adds a membership must hold it: the foreign key check needs the row anyway, and
+// asking for it only after the insert can deadlock with a holder. SQLite: one connection and
+// one writer, so the transaction alone serialises.
 func (s *SQL) withIdentityLock(ctx context.Context, identityID string, fn func(tx *sqlTx) error) error {
+	return s.inTx(ctx, func(tx *sqlTx) error {
+		if err := s.lockIdentity(ctx, tx, identityID); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// inTx runs fn in a transaction and commits it unless fn fails. fn must send every statement
+// through tx: SQLite has one connection, so s.db inside fn never returns.
+func (s *SQL) inTx(ctx context.Context, fn func(tx *sqlTx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if s.dialect == "postgres" {
-		var one string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM identity WHERE id=? FOR UPDATE`, identityID).Scan(&one); err != nil {
-			return err
-		}
-	}
 	if err := fn(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// lockIdentity takes the row lock withIdentityLock describes, in the caller's transaction.
+func (s *SQL) lockIdentity(ctx context.Context, tx *sqlTx, identityID string) error {
+	if s.dialect != "postgres" {
+		return nil
+	}
+	var one string
+	return tx.QueryRowContext(ctx, `SELECT id FROM identity WHERE id=? FOR UPDATE`, identityID).Scan(&one)
 }
 
 // heldOutsideTenant reports whether the identity has an ACTIVE membership in a tenant
@@ -963,22 +1136,14 @@ func (s *SQL) identityByEmail(ctx context.Context, email string) (Identity, bool
 	return idn, true, nil
 }
 
-// createIdentityForLogin runs rule 3 through UpsertIdentity (so the user_key
+// createIdentityForLogin runs rule 3 through UpsertIdentity's path (so the user_key
 // collision guard applies) and reports whether a row was actually created. An
 // admin who pre-created the person by user_key (invite) leaves a row with an
 // empty email waiting to be claimed — claiming it is not a new account, so it
-// must not raise the "this is a new account" notice.
+// must not raise the "this is a new account" notice. Only the write knows which it
+// was: a lost race can divert the login to another key.
 func (s *SQL) createIdentityForLogin(ctx context.Context, email, key, roleHint string) (Identity, bool, error) {
-	finalKey, err := s.disambiguateUserKey(ctx, email, key)
-	if err != nil {
-		return Identity{}, false, err
-	}
-	_, existed, err := s.GetIdentityByUserKey(ctx, finalKey)
-	if err != nil {
-		return Identity{}, false, err
-	}
-	ident, err := s.UpsertIdentity(ctx, email, key, roleHint)
-	return ident, !existed, err
+	return s.upsertIdentity(ctx, email, key, roleHint)
 }
 
 // touchIdentity updates the display email and last login of an identity resolved
@@ -1019,19 +1184,19 @@ func (s *SQL) touchIdentity(ctx context.Context, identityID, email, roleHint str
 // the key's row already belongs to a DIFFERENT email, the newcomer is diverted to
 // a deterministic distinct key (sanitized + short hash of the full email).
 // Existing keys never change, so no data migration is needed.
-func (s *SQL) disambiguateUserKey(ctx context.Context, email, key string) (string, error) {
+func (s *SQL) disambiguateUserKey(ctx context.Context, q rowQuerier, email, key string) (string, error) {
 	if email == "" || key == "" {
 		return key, nil
 	}
 	var existing string
-	err := s.db.QueryRowContext(ctx, `SELECT email FROM identity WHERE user_key=?`, key).Scan(&existing)
+	err := q.QueryRowContext(ctx, `SELECT email FROM identity WHERE user_key=?`, key).Scan(&existing)
 	if err == sql.ErrNoRows {
 		return key, nil
 	}
 	if err != nil {
 		return "", err
 	}
-	if existing == "" || strings.EqualFold(existing, email) {
+	if sameOrUnclaimed(existing, email) {
 		return key, nil // same person (or an invite-by-key row being claimed)
 	}
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))

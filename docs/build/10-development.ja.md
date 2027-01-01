@@ -28,7 +28,7 @@ source_of_truth: "コード + CI 定義"
 何もしない。docker ランタイムの Start はコンテナを消してから run し直すので、確実に入れ替わる。
 ホーム（ログイン・接続・repos）はそこでは bind mount で、イメージ更新の影響を受けない。
 Start が使うイメージと Workspace が走らせているイメージが違うと、Console に **要再起動** の
-バッジが出る（`control-plane/workspace_stale.go`）。
+バッジが出る（`control-plane/internal/runtime/stale.go`）。
 
 | 変更したもの | 反映に必要な操作 |
 |--------------|------------------|
@@ -293,7 +293,8 @@ red になる。contract が通った CLI は更新 issue を開かない（版�
   `TestMain` がテストバイナリ自身の子プロセス最大 `min(4, GOMAXPROCS)` 個に分けて回す
   （`internal/testshard`）。子ごとに環境・グローバル・HOME・セッションの置き場所が別で、出力は子ごとに
   まとめて流すので `go test -json` から見ると 1 度に 1 テストのまま。`AF_TEST_SHARDS=N` で数を
-  指定でき、`1` は従来の直列実行。カバレッジ・プロファイル・`-test.list`・fuzz・ベンチマーク・
+  指定でき、`1` は従来の直列実行。指定がなく CI でもないとき、同じホストの実行どうしは、各実行の
+  1 個目を除く子プロセスを合計 3 個まで分け合う（`/tmp/af-test-shards-<uid>` のロック、`internal/testshard/slots.go`）。カバレッジ・プロファイル・`-test.list`・fuzz・ベンチマーク・
   サブテストを指す `-run` / `-skip` は常に直列。子はテストが戻ったうえで exit 0 したときだけ合格で、
   親が死ねば子も止まる。失敗する子が実行全体を失敗させることは `scripts/test-shard-smoke.sh`（CI の
   `workspace-agent` ジョブ）が外から確かめる。実測（#3102）: アイドル時 分割 26 秒 vs 直列 90 秒、

@@ -1,0 +1,390 @@
+package engineadmin
+
+// The LAN ComfyUI's URL and bearer, entered from the admin panel instead of AF_COMFY_URL /
+// AF_COMFY_API_KEY (#957, ADR 0076 P1's first item and its 2026-10-04 addendum to decision 2).
+//
+// Precedence for the image role, highest first:
+//
+//  1. a MANAGED row of the engine table — the panel changes nothing and says so (409), for the
+//     reason decision 2 gives the environment: replacing it would leave its ECS service running
+//     with nobody to stop it;
+//  2. the panel's URL;
+//  3. AF_COMFY_URL;
+//  4. an external or borrowed row.
+//
+// The key follows its URL's source: a panel URL presents the panel key or no bearer at all, never
+// AF_COMFY_API_KEY or AF_ENGINE_API_KEY_IMAGE — those were configured for whatever host the
+// environment names, and the panel URL may be a different one.
+//
+// Stored as one settings row holding the URL and the key sealed like the Hugging Face token
+// (internal/enginetoken/hf.go): the deployment-wide custodian key, plaintext only on a deployment with no
+// master key. The key is write-only — no route answers it, neither the audit log nor a log line
+// carries it, and the panel row's requests do not follow a redirect off the URL's origin.
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetable"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginetoken"
+	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+const (
+	// ComfySetting holds the whole panel value as ONE JSON row, so the URL and the key that
+	// belongs to it are written together or not at all. Separate rows could be left half-written
+	// by a failed save — a new URL beside the old key — and the next boot would send that key to
+	// a host it was never entered for.
+	ComfySetting = "engine_comfy_lan"
+	// The deployment-wide custodian key, the one the Hugging Face token is sealed under: the value
+	// belongs to no tenant.
+	ComfyKeyRef = enginetoken.HFKeyRef
+)
+
+// ComfyRecord is the stored panel value. KeyEnc is the sealed key ("" = no key) and KeyRef
+// the custodian reference it was sealed under ("" = plaintext, a deployment with no master key).
+type ComfyRecord struct {
+	URL    string `json:"url"`
+	KeyEnc string `json:"key_enc,omitempty"`
+	KeyRef string `json:"key_ref,omitempty"`
+	By     string `json:"by,omitempty"`
+	At     string `json:"at,omitempty"`
+}
+
+// ComfyPanel is the stored panel value: the settings row and the seal around the key.
+type ComfyPanel struct {
+	settings store.SettingsStore
+	sealer   enginetoken.Sealer
+}
+
+// NewComfyPanel is nil on a CP with no store — nowhere to keep a value, so no panel.
+func NewComfyPanel(settings store.SettingsStore, sealer enginetoken.Sealer) *ComfyPanel {
+	if settings == nil {
+		return nil
+	}
+	return &ComfyPanel{settings: settings, sealer: sealer}
+}
+
+// load reads the stored value; the zero record when nothing is saved.
+func (p *ComfyPanel) load(ctx context.Context) (ComfyRecord, error) {
+	var rec ComfyRecord
+	raw, err := p.settings.GetSetting(ctx, ComfySetting)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return rec, err
+	}
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		return ComfyRecord{}, err
+	}
+	rec.URL = strings.TrimSpace(rec.URL)
+	return rec, nil
+}
+
+// Save writes the whole value in one row; the zero record clears it.
+func (p *ComfyPanel) Save(ctx context.Context, rec ComfyRecord) *APIError {
+	raw := ""
+	if rec.URL != "" {
+		b, err := json.Marshal(rec)
+		if err != nil {
+			return &APIError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()}
+		}
+		raw = string(b)
+	}
+	if err := p.settings.SetSetting(ctx, ComfySetting, raw); err != nil {
+		return &APIError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()}
+	}
+	return nil
+}
+
+// Boot reads the stored value for registry construction. A store that cannot answer is logged and
+// the panel not applied; a key that cannot be unsealed is logged and the panel's URL served
+// without a bearer (the upstream then answers 401, which names the problem) rather than quietly
+// falling back to a different host from the environment.
+func (p *ComfyPanel) Boot(ctx context.Context) (string, string) {
+	if p == nil {
+		return "", ""
+	}
+	rec, err := p.load(ctx)
+	if err != nil {
+		log.Printf("engines: the admin panel's ComfyUI setting is unreadable (%v) - not applied", err)
+		return "", ""
+	}
+	if rec.URL == "" {
+		return "", ""
+	}
+	key, aerr := p.key(ctx, rec)
+	if aerr != nil {
+		log.Printf("engines: the admin panel's ComfyUI key could not be read (%s) - %s is used without a bearer until it is entered again", aerr.Message, rec.URL)
+		return rec.URL, ""
+	}
+	return rec.URL, key
+}
+
+// key unseals the record's key. An unreadable value is an error, never an empty key, for the
+// reason openTenantSecret gives.
+func (p *ComfyPanel) key(ctx context.Context, rec ComfyRecord) (string, *APIError) {
+	if strings.TrimSpace(rec.KeyEnc) == "" {
+		return "", nil
+	}
+	k, err := p.sealer.OpenTenantSecret(ctx, rec.KeyEnc, rec.KeyRef)
+	if err != nil {
+		return "", &APIError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed,
+			"the stored ComfyUI key could not be unsealed: " + err.Error()}
+	}
+	return strings.TrimSpace(k), nil
+}
+
+// Seal seals a plaintext key for a record.
+func (p *ComfyPanel) Seal(ctx context.Context, key string) (string, string, *APIError) {
+	enc, ref, err := p.sealer.SealTenantSecret(ctx, ComfyKeyRef, key)
+	if err != nil {
+		return "", "", &APIError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()}
+	}
+	return enc, ref, nil
+}
+
+// ComfyURLValid normalises a URL typed into the panel, or refuses it. http and https only,
+// a host, and no credentials, query or fragment: user:pass@ would put a secret where the panel,
+// the admin list and every log line show the URL, and the bearer field is where one belongs.
+func ComfyURLValid(raw string) (string, *APIError) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", &APIError{http.StatusBadRequest, errCodeEngineComfyURLInvalid, "the URL is empty"}
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", &APIError{http.StatusBadRequest, errCodeEngineComfyURLInvalid, "the URL cannot be parsed"}
+	}
+	if u.User != nil {
+		return "", &APIError{http.StatusBadRequest, errCodeEngineComfyURLCredentials,
+			"the URL carries credentials; put the bearer in the key field instead"}
+	}
+	if sc := strings.ToLower(u.Scheme); sc != "http" && sc != "https" {
+		return "", &APIError{http.StatusBadRequest, errCodeEngineComfyURLInvalid, "the URL must start with http:// or https://"}
+	}
+	if u.Hostname() == "" || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", &APIError{http.StatusBadRequest, errCodeEngineComfyURLInvalid,
+			"the URL must be a scheme, a host and optionally a port and a path"}
+	}
+	return strings.TrimRight(s, "/"), nil
+}
+
+// ComfyLanStatus is what the panel reads, as GET /api/admin/engines' `comfy_lan` and as the
+// answer to a save. It never carries the key — not the value, its length or a prefix — only
+// whether one is set.
+type ComfyLanStatus struct {
+	// Available is false where the panel can change nothing: no store, or a managed table row
+	// holds the image role (Source then says "table").
+	Available bool `json:"available"`
+	// Source is where the image row in effect comes from: "panel", "env", "table", "remote", or
+	// "" when there is none.
+	Source string `json:"source"`
+	// URL is the image row in effect.
+	URL         string `json:"url,omitempty"`
+	PanelURL    string `json:"panel_url,omitempty"`
+	PanelKeySet bool   `json:"panel_key_set"`
+	// EnvURL / EnvKeySet are what the Control Plane's environment declares, shown so the panel
+	// can say what clearing it falls back to.
+	EnvURL    string `json:"env_url,omitempty"`
+	EnvKeySet bool   `json:"env_key_set"`
+	// FallbackSource / FallbackURL are what removing the panel value returns the image role to:
+	// "env" (AF_COMFY_URL), "table" (an external row of the inline table) or "remote" (a
+	// borrowed row the table declared), or "" for nothing — in which case RemoteConfigured says
+	// whether a borrowed image engine may still arrive on the next catalogue poll.
+	FallbackSource   string `json:"fallback_source,omitempty"`
+	FallbackURL      string `json:"fallback_url,omitempty"`
+	RemoteConfigured bool   `json:"remote_configured"`
+	UpdatedBy        string `json:"updated_by,omitempty"`
+	UpdatedAt        string `json:"updated_at,omitempty"`
+}
+
+func (a Panel) comfyPanel() *ComfyPanel {
+	if a.Store == nil {
+		return nil
+	}
+	return NewComfyPanel(a.Store, a.Host)
+}
+
+func (a Panel) ComfyLanStatus(ctx context.Context) ComfyLanStatus {
+	out := ComfyLanStatus{
+		EnvURL: strings.TrimSpace(envx.Or("AF_COMFY_URL", "")),
+		EnvKeySet: strings.TrimSpace(envx.Or("AF_COMFY_API_KEY", "")) != "" ||
+			strings.TrimSpace(envx.Or(enginetable.APIKeyEnvName("image"), "")) != "",
+	}
+	if e := a.Reg.Get("image"); e != nil {
+		out.URL = e.Def.URL
+		switch {
+		case !e.Def.NotManagedHere():
+			out.Source = "table"
+		case e.Def.Remote():
+			out.Source = "remote"
+		case e.Def.Origin == engine.OriginPanel:
+			out.Source = "panel"
+		case e.Def.Origin == engine.OriginEnv:
+			out.Source = "env"
+		default:
+			out.Source = "table"
+		}
+	}
+	if a.Reg != nil && a.Reg.ComfyFallback != nil {
+		fb := a.Reg.ComfyFallback
+		out.FallbackURL = fb.URL
+		switch {
+		case fb.Origin == engine.OriginEnv:
+			out.FallbackSource = "env"
+		case fb.Remote():
+			out.FallbackSource = "remote"
+		default:
+			out.FallbackSource = "table"
+		}
+	}
+	out.RemoteConfigured = strings.TrimSpace(envx.Or("AF_REMOTE_ENGINE_URL", "")) != ""
+	p := a.comfyPanel()
+	out.Available = p != nil && a.Reg != nil && a.Reg.BuildComfy != nil && !a.Reg.ComfyManaged()
+	if p == nil {
+		return out
+	}
+	if rec, err := p.load(ctx); err == nil && rec.URL != "" {
+		out.PanelURL, out.PanelKeySet = rec.URL, rec.KeyEnc != ""
+		out.UpdatedBy, out.UpdatedAt = rec.By, rec.At
+	}
+	return out
+}
+
+// PutComfyLan (PUT /api/admin/engines/comfy-lan) saves the URL and, optionally, the key:
+// `{"url": "...", "key": "..."}` replaces the key, an absent or empty `key` keeps the stored one,
+// and `"clear_key": true` removes it. The URL is validated before anything is sealed or written.
+func (a Panel) PutComfyLan(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+	var b struct {
+		URL      string `json:"url"`
+		Key      string `json:"key"`
+		ClearKey bool   `json:"clear_key"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&b); err != nil {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "invalid JSON"})
+		return
+	}
+	u, aerr := ComfyURLValid(b.URL)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	newKey := strings.TrimSpace(b.Key)
+	if newKey != "" && b.ClearKey {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, errCodeEngineBadBody, "key and clear_key together"})
+		return
+	}
+	p, aerr := a.comfyWritable()
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	ctx := r.Context()
+	// One save at a time, from reading the stored key to swapping the row: two saves interleaved
+	// could leave the store saying one URL and the registry serving the other.
+	a.Reg.ComfyWriteMu.Lock()
+	defer a.Reg.ComfyWriteMu.Unlock()
+	prev, err := p.load(ctx)
+	if err != nil {
+		writeAPIErr(w, &APIError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()})
+		return
+	}
+	rec := ComfyRecord{URL: u, By: ident.ID, At: store.NowTS()}
+	key, keyAct := newKey, "set"
+	switch {
+	case b.ClearKey:
+		key, keyAct = "", "cleared"
+	case newKey == "":
+		// The stored key stays with the record as it is sealed; unsealed only to hand to the row.
+		if key, aerr = p.key(ctx, prev); aerr != nil {
+			writeAPIErr(w, aerr)
+			return
+		}
+		rec.KeyEnc, rec.KeyRef, keyAct = prev.KeyEnc, prev.KeyRef, "unchanged"
+	default:
+		if rec.KeyEnc, rec.KeyRef, aerr = p.Seal(ctx, newKey); aerr != nil {
+			writeAPIErr(w, aerr)
+			return
+		}
+	}
+	if aerr := a.saveAndApply(ctx, p, prev, rec, key); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	// What changed, never the key: whether one was set, cleared or left alone.
+	a.audit(ctx, ident, "engine.comfy_lan", "url="+u+" was="+engineComfyOr(prev.URL, "(none)")+" key="+keyAct)
+	log.Printf("engines: image now comes from the admin panel (%s, key %s)", u, keyAct)
+	writeJSON(w, http.StatusOK, a.ComfyLanStatus(ctx))
+}
+
+// saveAndApply stores rec and swaps the registry's row to match. When the registry refuses —
+// a managed row arrived between comfyWritable and the swap — the previous record is put back,
+// so the store never holds a panel value the process is not serving, and the caller answers 409.
+func (a Panel) saveAndApply(ctx context.Context, p *ComfyPanel, prev, rec ComfyRecord, key string) *APIError {
+	if aerr := p.Save(ctx, rec); aerr != nil {
+		return aerr
+	}
+	if !a.Reg.ApplyComfyPanel(rec.URL, key) {
+		if aerr := p.Save(context.WithoutCancel(ctx), prev); aerr != nil {
+			log.Printf("engines: a managed image row took the role during a panel save, and the previous panel value could not be restored: %s", aerr.Message)
+		}
+		return engineComfyManagedErr()
+	}
+	a.Host.CatalogChanged(context.WithoutCancel(ctx), "image")
+	return nil
+}
+
+// DeleteComfyLan (DELETE /api/admin/engines/comfy-lan) forgets the panel's URL and key; the role
+// falls back to AF_COMFY_URL, or goes away when there is none.
+func (a Panel) DeleteComfyLan(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+	p, aerr := a.comfyWritable()
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	ctx := r.Context()
+	a.Reg.ComfyWriteMu.Lock()
+	defer a.Reg.ComfyWriteMu.Unlock()
+	prev, err := p.load(ctx)
+	if err != nil {
+		writeAPIErr(w, &APIError{http.StatusInternalServerError, errCodeEngineComfyStoreFailed, err.Error()})
+		return
+	}
+	if aerr := a.saveAndApply(ctx, p, prev, ComfyRecord{}, ""); aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	a.audit(ctx, ident, "engine.comfy_lan", "url=(none) was="+engineComfyOr(prev.URL, "(none)")+" key=cleared")
+	log.Print("engines: the admin panel's ComfyUI URL was removed")
+	writeJSON(w, http.StatusOK, a.ComfyLanStatus(ctx))
+}
+
+// comfyWritable is the panel, or why it cannot be written.
+func (a Panel) comfyWritable() (*ComfyPanel, *APIError) {
+	p := a.comfyPanel()
+	if p == nil || a.Reg == nil || a.Reg.BuildComfy == nil {
+		return nil, &APIError{http.StatusConflict, errCodeEngineComfyUnsupported,
+			"this Control Plane has no store or no engine registry to keep a ComfyUI URL in"}
+	}
+	if a.Reg.ComfyManaged() {
+		return nil, engineComfyManagedErr()
+	}
+	return p, nil
+}
+
+func engineComfyManagedErr() *APIError {
+	return &APIError{http.StatusConflict, errCodeEngineComfyManaged,
+		"the image role is a managed engine in this deployment's engine table, which wins over the panel; take the role out of the stack to point it at a LAN ComfyUI"}
+}
+
+func engineComfyOr(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}

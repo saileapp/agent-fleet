@@ -1,13 +1,13 @@
 ---
 audience: "anyone running claude or opencode on Amazon Bedrock with one of their AWS profiles"
-source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, the claude launch dialog, and the route gateway in the workspace"
+source_of_truth: "the AWS profiles page of the Console's Settings, the claude launch dialog, and the route gateway in the workspace"
 ---
 
 # Amazon Bedrock route
 
 English | [日本語](bedrock-route.ja.md)
 
-Use an AWS profile in **Settings** → **AWS profiles/SSM** to run claude or opencode on Amazon Bedrock. The workspace gateway signs model calls with the profile's temporary AWS credentials and keeps the credentials out of the session.
+Use an AWS profile in **Settings** → **AWS profiles** to run claude or opencode on Amazon Bedrock. The workspace gateway signs model calls with the profile's temporary AWS credentials and keeps the credentials out of the session.
 
 ## Profile configuration
 
@@ -62,9 +62,11 @@ On a route that uses your AWS profile, the gateway waits up to 10 minutes for Be
 
 The limit applies only to the wait for response headers. A streamed answer that has started can run longer. `invoke` and `converse` send their headers with the finished answer, so for these two operations the limit includes the time Bedrock takes to generate it.
 
-The client can give up before the gateway does. In testing, Claude Code with its default wait settings gave up after 5 minutes without data and retried the call. With retries, a session can show working for longer than 10 minutes. Interrupt the turn to stop waiting.
-
 The limit is 10 minutes because a shorter one could cut off and fail a slow but valid call.
+
+A claude session on this route starts with Claude Code's wait limits raised to 20 minutes (`API_TIMEOUT_MS`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS`, `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS` and `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS`), so the gateway's 10-minute wait ends a silent call first. These values take priority over the same variables in your user, project and local settings files. An organization's managed settings still override them. The limits also cover a streamed answer that stops partway, which the gateway does not end, so Claude Code takes longer to give up on it. Interrupt the turn to stop waiting.
+
+opencode's own wait limits are not changed, and they have not been measured.
 
 ## Budgets and reservations
 
@@ -78,7 +80,7 @@ Claude Code requests tens of thousands of output tokens, so its reservation is s
 
 The **floor** is the lowest reservation across the listed models with one output token. A budget below the floor admits zero calls. `GET /api/admin/tenants/{slug}/provided-routes/deployment` reports each model's reservations and the floor in `reservations` and `floor_micro`.
 
-The claude launch dialog shows what is left of the budget. A model whose lowest reservation (with one output token) is above it cannot be selected. When this month's spend has used up the budget, the route stays listed with its reset time but cannot be selected. A harness that had no other usable route is not offered for launch: the ▼ quick menu lists it, inactive, with the reset time, and **Launch** still opens the dialog, which says why. The editor of a schedule whose run uses the agent it names (not an assistant or wake schedule, nor one that names no route and only sends to a pinned session) says the same, and the harness's card in **⚙ Settings → Agents** shows the reason in place of "Runs on". This holds also when the organization's route policy allows the harness no other route.
+The claude launch dialog shows what is left of the budget. A model whose lowest reservation (with one output token) is above it cannot be selected. When this month's spend has used up the budget, the route stays listed with its reset time but cannot be selected. A harness that had no other usable route is not offered for launch: the ▼ quick menu lists it, inactive, with the reset time, and **Launch** still opens the dialog, which says why. The editor of a schedule whose run uses the agent it names (not an assistant or wake schedule, nor one that names no route and only sends to a pinned session) says the same, and the harness's page in **⚙ Settings → Agents** shows the reason under "Model providers it can use". This holds also when the organization's route policy allows the harness no other route.
 
 The image studio's agent dialog, the message queue's agent pickers and the dialog that moves a session to another agent name no route (a queue run carries one only if the queue's settings or the memo already hold it). The move dialog never offers a harness that has only a provided route, whatever is left of the budget. While the organization restricts routes, the other two offer such a harness only when the provided route is saved as its default in **⚙ Settings → Agents** (or, for a queue, already held by it), and say that the budget is used up only then. Without a restriction they offer as before, and a used-up budget is named only where the queue's settings or the memo already hold the provided route, the one case where the reset lets its runs go through. A run on the provided route also needs a Bedrock model id: the queue's **Model** field and the image studio's agent dialog take one. A model that can be selected may still have a call refused, because the reservation grows with the requested output limit.
 

@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,7 +21,7 @@ import (
 func TestEngineGatewayHonoursTheMemberGrant(t *testing.T) {
 	g, mid := engineTenantGateFixture(t)
 	ctx := t.Context()
-	st := g.mgr.store
+	st := g.Store
 	mv, ok, err := st.GetMembershipByID(ctx, mid["allowed"])
 	if err != nil || !ok {
 		t.Fatalf("membership: %v %v", ok, err)
@@ -55,16 +56,35 @@ func TestEngineGatewayHonoursTheMemberGrant(t *testing.T) {
 	}
 }
 
+// grantReadFails is a store whose read of the member's grant fails.
+type grantReadFails struct{ store.Store }
+
+func (grantReadFails) GetMemberEngineAccess(context.Context, string, string) (store.EngineAccess, error) {
+	return store.EngineAccess{}, errors.New("read failed")
+}
+
+// A grant that cannot be read must not open the engine: the request is refused as an error.
+func TestEngineGateRefusesWhenTheGrantCannotBeRead(t *testing.T) {
+	g, mid := engineTenantGateFixture(t)
+	if code, _ := serveLLM(g, mid["allowed"]); code != http.StatusOK {
+		t.Fatalf("positive control: relay = %d, want 200", code)
+	}
+	g = testEngineGateway(t, &manager{store: grantReadFails{g.Store}}, g.Reg)
+	if code, body := serveLLM(g, mid["allowed"]); code != http.StatusInternalServerError {
+		t.Errorf("relay = %d %s, want 500", code, body)
+	}
+}
+
 // A grant can only narrow the super_admin's gate: a member ticked in a tenant denied the
 // role stays refused, and the message points at the tenant, not the tenant admin.
 func TestEngineMemberGrantCannotWidenTheTenantDenial(t *testing.T) {
 	g, mid := engineTenantGateFixture(t)
 	ctx := t.Context()
-	mv, _, _ := g.mgr.store.GetMembershipByID(ctx, mid["denied"])
-	if err := g.mgr.store.SetEngineMembersOnly(ctx, mv.TenantID, store.EngineAccessLLM, true); err != nil {
+	mv, _, _ := g.Store.GetMembershipByID(ctx, mid["denied"])
+	if err := g.Store.SetEngineMembersOnly(ctx, mv.TenantID, store.EngineAccessLLM, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.mgr.store.SetEngineGrant(ctx, mv.TenantID, mid["denied"], store.EngineAccessLLM, true); err != nil {
+	if err := g.Store.SetEngineGrant(ctx, mv.TenantID, mid["denied"], store.EngineAccessLLM, true); err != nil {
 		t.Fatal(err)
 	}
 	code, body := serveLLM(g, mid["denied"])
@@ -91,7 +111,7 @@ func TestMemberEngineGateForIsPerMemberFromOneTenantEntry(t *testing.T) {
 	invalidateTenantEngineLimits(tn.ID)
 	t.Cleanup(func() { invalidateTenantEngineLimits(tn.ID) })
 
-	if !memberEngineGateFor(ctx, mgr, mv).engineRoleAllowed(engineAPIImages) {
+	if !memberEngineGateFor(ctx, mgr, mv).EngineRoleAllowed(engineAPIImages) {
 		t.Fatal("positive control: an untouched tenant must allow image")
 	}
 	if err := st.SetEngineMembersOnly(ctx, tn.ID, store.EngineAccessImage, true); err != nil {
@@ -100,17 +120,17 @@ func TestMemberEngineGateForIsPerMemberFromOneTenantEntry(t *testing.T) {
 	if err := st.SetEngineGrant(ctx, tn.ID, mv.MembershipID, store.EngineAccessImage, true); err != nil {
 		t.Fatal(err)
 	}
-	if !memberEngineGateFor(ctx, mgr, other).engineRoleAllowed(engineAPIImages) {
+	if !memberEngineGateFor(ctx, mgr, other).EngineRoleAllowed(engineAPIImages) {
 		t.Fatal("the cache must still hold the old answer before invalidation")
 	}
 	invalidateTenantEngineLimits(tn.ID)
-	if !memberEngineGateFor(ctx, mgr, mv).engineRoleAllowed(engineAPIImages) {
+	if !memberEngineGateFor(ctx, mgr, mv).EngineRoleAllowed(engineAPIImages) {
 		t.Error("the granted member lost image")
 	}
-	if memberEngineGateFor(ctx, mgr, other).engineRoleAllowed(engineAPIImages) {
+	if memberEngineGateFor(ctx, mgr, other).EngineRoleAllowed(engineAPIImages) {
 		t.Error("the ungranted member kept image")
 	}
-	if !memberEngineGateFor(ctx, mgr, other).engineRoleAllowed(engineAPIChat) {
+	if !memberEngineGateFor(ctx, mgr, other).EngineRoleAllowed(engineAPIChat) {
 		t.Error("restricting image must leave llm open")
 	}
 }
@@ -159,6 +179,19 @@ func TestTenantEngineAccessAPI(t *testing.T) {
 	if w := callEngineAccess(mgr, http.MethodPut, "/members", boss,
 		`{"membership_id":"`+mv.MembershipID+`","role":"llm","granted":true}`); w.Code != http.StatusOK {
 		t.Fatalf("PUT grant = %d %s", w.Code, w.Body.String())
+	}
+
+	// false lifts the restriction or revokes the grant, so a body without the field must be
+	// refused rather than read as false. The GET below shows both survived.
+	for _, c := range []struct{ path, body string }{
+		{"", `{"role":"llm"}`},
+		{"", `{"role":"llm","members_only":null}`},
+		{"/members", `{"membership_id":"` + mv.MembershipID + `","role":"llm"}`},
+		{"/members", `{"membership_id":"` + mv.MembershipID + `","role":"llm","granted":null}`},
+	} {
+		if w := callEngineAccess(mgr, http.MethodPut, c.path, boss, c.body); w.Code != http.StatusBadRequest {
+			t.Errorf("PUT %s %s = %d %s, want 400", c.path, c.body, w.Code, w.Body.String())
+		}
 	}
 
 	// A membership of another tenant is not this tenant_admin's to grant.
@@ -213,6 +246,22 @@ func TestTenantEngineAccessAPI(t *testing.T) {
 	if !seen["tenant.engine_access"] || !seen["member.engine_access"] {
 		t.Errorf("audit actions = %v", seen)
 	}
+
+	// An explicit false is still honoured: it revokes the grant and lifts the restriction.
+	if w := callEngineAccess(mgr, http.MethodPut, "/members", boss,
+		`{"membership_id":"`+mv.MembershipID+`","role":"llm","granted":false}`); w.Code != http.StatusOK {
+		t.Fatalf("PUT granted=false = %d %s", w.Code, w.Body.String())
+	}
+	if w := callEngineAccess(mgr, http.MethodPut, "", boss, `{"role":"llm","members_only":false}`); w.Code != http.StatusOK {
+		t.Fatalf("PUT members_only=false = %d %s", w.Code, w.Body.String())
+	}
+	acc, err := st.GetEngineAccess(ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.MembersOnly["llm"] || acc.Grants[mv.MembershipID]["llm"] {
+		t.Errorf("after explicit false: %+v, want llm open and no grant", acc)
+	}
 }
 
 // tenantEngineAccessView decodes the GET response on the client's side of the wire.
@@ -232,11 +281,11 @@ type tenantEngineAccessView struct {
 func TestEnginePropsHonoursTheMemberGrant(t *testing.T) {
 	g, mid := engineTenantGateFixture(t)
 	ctx := t.Context()
-	mv, _, _ := g.mgr.store.GetMembershipByID(ctx, mid["allowed"])
+	mv, _, _ := g.Store.GetMembershipByID(ctx, mid["allowed"])
 	props := func() (int, string) {
-		tok := mintEngineSessionToken(g.reg.signKey, mid["allowed"], "sess-1", "llm", time.Now().Add(time.Hour))
+		tok := mintEngineSessionToken(g.Reg.SignKey, mid["allowed"], "sess-1", "llm", time.Now().Add(time.Hour))
 		rec := httptest.NewRecorder()
-		g.props(rec, propsRequest(tok))
+		g.Props(rec, propsRequest(tok))
 		return rec.Code, rec.Body.String()
 	}
 	// Positive control: before the restriction the gate lets it through (whatever the box
@@ -244,7 +293,7 @@ func TestEnginePropsHonoursTheMemberGrant(t *testing.T) {
 	if code, body := props(); code == http.StatusForbidden {
 		t.Fatalf("positive control: %d %s", code, body)
 	}
-	if err := g.mgr.store.SetEngineMembersOnly(ctx, mv.TenantID, store.EngineAccessLLM, true); err != nil {
+	if err := g.Store.SetEngineMembersOnly(ctx, mv.TenantID, store.EngineAccessLLM, true); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := props(); code != http.StatusForbidden || !strings.Contains(body, "tenant admin") {

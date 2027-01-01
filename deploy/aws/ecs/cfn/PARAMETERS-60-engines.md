@@ -554,7 +554,7 @@ though their names look like the block's. They feed the task definition and the 
 `AF_ENGINE_LLM_IDLE_SEC` — how long the engine goes unwanted before the controller stops it.
 Written into the SSM table rather than passed to 30-ingress, which has no room left for
 per-engine parameters (ADR 0071 decision 8). It is the default only: a super_admin can set the
-same figure per role in the Admin modal (**Stop after**, in minutes, floored at
+same figure per role under Admin (**Stop after**, in minutes, floored at
 `LlmStartDeadlineSec` and capped at 24 hours), and a saved value wins from the controller's next
 pass without a stack update.
 
@@ -706,7 +706,7 @@ hardware; the floor only keeps a card too small to load the checkpoint out.
 HALF the llm role's window on purpose: an image is a 21-second request with no conversation
 around it, while an LLM turn sits inside a session that thinks for minutes between requests.
 900 s is $0.31 of idle GPU against a ~300-second re-wake, which is the trade this number is
-making. As with `LlmIdleSec`, it is the default only — the Admin modal's **Stop after** overrides
+making. As with `LlmIdleSec`, it is the default only — Admin's **Stop after** overrides
 it per role from the controller's next pass.
 
 ### `ImageStartDeadlineSec`
@@ -1004,7 +1004,7 @@ publishes it: `<EnginesSsmParamName>/<role>/pending`, beside the active set it i
 - a failed write is logged and **not** fatal. The sync is what matters; the parameter is an
   optimisation of the refusal.
 
-The Control Plane reads it in `engine_pending.go` and answers `503 engine_waking` — the
+The Control Plane reads it in `internal/enginecatalog/pending.go` and answers `503 engine_waking` — the
 retryable refusal every caller in the fleet already handles — for a request naming a model
 whose files are on that list, instead of the engine's own bare 400 (ADR 0072 P2 欠落 7). 🔴 A
 parameter that is **absent or unreadable is UNKNOWN, never "still syncing"**: a deployment
@@ -1640,7 +1640,7 @@ EC2, not about who asked); the first gains a second role.
 
 ✅ **Declaring an offer needs no Control Plane restart**, as long as the CP is 0.20.0 or newer:
 the offers ride the engine table and the running CP takes them live on the same poll
-(`engine_table_reload.go`). What is no longer a pair with a `force-new-deployment` is a provider
+(`internal/enginerun/reload.go`). What is no longer a pair with a `force-new-deployment` is a provider
 rename — there are no provider names left to rename, which removes the whole class of failure
 where the CP watched a provider nobody used and the panel reported `box: null` for a box that was
 billing (measured 2026-09-11).
@@ -1814,7 +1814,7 @@ the bucket and each loader enumerates one directory — without downloading byte
 already owns: measured on af-sandbox 2026-09-15, every Anima and Krea 2 row held its 4.2 / 13.1 GB
 of weights under `image/checkpoints/split_files/…`. S3 copies large objects in parts by itself,
 so the ephemeral disk is not involved and `IngestDiskGiB` does not bound what can be moved. The
-Control Plane starts it as an ordinary ingest job (`engine_file_move.go`), so the panel watches
+Control Plane starts it as an ordinary ingest job (`internal/engineadmin/file_move.go`), so the panel watches
 it like any other and the catalogue change lands when the task does.
 
 ### `IngestCpu` / `IngestMemory` / `IngestDiskGiB`
@@ -1853,7 +1853,7 @@ grants them on every flavour (Sids `Ec2RunInPool` / `Ec2RunAmazonImage` / `Ec2Ru
 `Ec2RunForeignOwnedSnapshot` / `Ec2LaunchSupport`, `Ec2SlotPool`, `Ec2TagOnCreate`,
 `Ec2SlotPoolRead` and `EcsContainerInstances`). The EC2 writes are fenced to `af-pool` = this
 deployment's cluster, which the engine boxes carry from `CreateFleet`'s `TagSpecifications`
-(`engine_fleet.go` `tags`); a box bought without it could be neither launched nor terminated by
+(`internal/enginefleet/fleet.go` `tags`); a box bought without it could be neither launched nor terminated by
 the CP. The launch is also fenced on what it boots from (#1522): the image must be Amazon's
 (`ec2:Owner` = `amazon` or public), which the GPU parameter the launch templates resolve is, and
 no snapshot this account owns may be mapped. Pointing a launch template's `ImageId` at an AMI of

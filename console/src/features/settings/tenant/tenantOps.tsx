@@ -2,7 +2,7 @@
 //
 // For all three the CP returns "the whole deployment for a super_admin, their own tenant
 // for a tenant_admin" (GET /api/admin/sessions, /audit, /usage), so these views belong to
-// tenant administrators as well and must not live only in the admin modal.
+// tenant administrators as well and must not live only in the Deployment scope.
 //
 // isSuper only decides whether the tenant selector (i.e. whether to look across tenants)
 // is shown; the server always decides whose rows come back.
@@ -11,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { errText, rel } from "../../../core/api/client.ts";
 import { getAdminAudit, getAdminSessions, getAdminUsage, isOk, type AdminSessionRow, type AdminUsage, type AuditRow, type UsageTotal } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { StateIcon } from "../../../ui/WorkSpinner.tsx";
 import { RangePresets } from "../../../ui/RangePresets.tsx";
 import { MonthlyTrend, usageMonthRows } from "../../../ui/MonthlyTrend.tsx";
 import { MemberMonthlyTable, usageMemberRows } from "../../../ui/MemberMonthly.tsx";
@@ -128,7 +129,7 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
                 .sort((a, b) => compareText(tName(a[0]), tName(b[0])))
                 .map(([tslug, list]) => (
                   <div key={tslug || "_"} className="asx-group">
-                    {/* With a single tenant in view (the tenant settings modal, or an active
+                    {/* With a single tenant in view (tenant settings, or an active
                         filter) the header would just repeat the same name above every row. */}
                     {by.size > 1 && (
                       <div className="asx-group-head">
@@ -146,7 +147,7 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
                           <span className="as-name mono" title={s.dir || ""}>{s.label ? stripLabelTag(s.label) : s.name}</span>
                           <span className="as-repo muted">{s.repo || ""}</span>
                           <span className={stateClass("session-state", st.cls)}>
-                            <Icon name={st.icon} spin={st.spin} /> {st.text}
+                            <StateIcon state={st} seed={s.name} /> {st.text}
                           </span>
                           <span className="as-time muted">{s.started || ""}</span>
                         </div>

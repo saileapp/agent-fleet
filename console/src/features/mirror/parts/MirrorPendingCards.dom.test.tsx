@@ -7,7 +7,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MirrorPendingCards } from "./MirrorPendingCards.tsx";
 import { ToastProvider } from "../../../ui/ToastProvider.tsx";
+import { ConfirmProvider } from "../../../ui/ConfirmProvider.tsx";
 import { t } from "../../../lib/i18n/index.ts";
+import { setSetting } from "../../../lib/settings.ts";
 import type { Question } from "../transcript/types.ts";
 
 type Props = Parameters<typeof MirrorPendingCards>[0];
@@ -29,6 +31,12 @@ function render(
     turnBusy?: boolean;
     pendingPerm?: string;
     onOpenTerminal?: () => void;
+    termState?: string;
+    alive?: boolean;
+    pendingPlan?: string;
+    pendingApproval?: unknown;
+    carried?: unknown;
+    plan?: Props["plan"];
   } = {},
 ) {
   const actions = {
@@ -47,10 +55,12 @@ function render(
     pendingText: opts.pendingText ?? "",
     liveMode: null,
     liveText: "",
-    pendingPlan: null,
+    pendingPlan: opts.pendingPlan ?? null,
     pendingPerm: opts.pendingPerm ?? null,
-    pendingApproval: null,
-    carried: null,
+    pendingApproval: opts.pendingApproval ?? null,
+    termState: opts.termState ?? "",
+    alive: opts.alive ?? true,
+    carried: opts.carried ?? null,
     setCarried: noop,
     markRejected: noop,
     sending: false,
@@ -60,7 +70,7 @@ function render(
   root = createRoot(host);
   act(() =>
     root!.render(
-      <ToastProvider><MirrorPendingCards
+      <ToastProvider><ConfirmProvider><MirrorPendingCards
         session={"s-" + kind}
         sessionMeta={{ name: "s-" + kind, kind } as Props["sessionMeta"]}
         managed={false}
@@ -69,10 +79,10 @@ function render(
         translate={undefined as unknown as Props["translate"]}
         st={st as unknown as Props["st"]}
         actions={actions as unknown as Props["actions"]}
-        plan={plan}
+        plan={opts.plan ?? plan}
         questionInline={opts.questionInline}
         onOpenTerminal={opts.onOpenTerminal ?? noop}
-      /></ToastProvider>,
+      /></ConfirmProvider></ToastProvider>,
     ),
   );
   return actions;
@@ -147,6 +157,28 @@ describe("MirrorPendingCards typing row", () => {
     expect(document.querySelector(".mirror-typing")).not.toBeNull();
   });
 
+  it("shows the session's cat, and the dots when the cat is off", () => {
+    vi.stubGlobal("ImageData", class {});
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ putImageData() {}, clearRect() {} } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA");
+    try {
+      render("claude", null as unknown as Question[], { busy: true, turnBusy: true });
+      const row = document.querySelector(".mirror-typing")!;
+      expect(row.querySelector(".nyan-track")).not.toBeNull();
+      expect(row.querySelector(".typing-dots")).toBeNull();
+      act(() => setSetting("nyanSpinner", false));
+      expect(row.querySelector(".nyan-track")).toBeNull();
+      expect(row.querySelectorAll(".typing-dots i")).toHaveLength(3);
+      expect(row.querySelector(".codicon-loading")).toBeNull();
+    } finally {
+      // Before the setting goes back on: a cat mounted then would outlive the stubs below.
+      act(() => root?.unmount());
+      act(() => setSetting("nyanSpinner", true));
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("stays hidden while only background work runs", () => {
     render("claude", null as unknown as Question[], { busy: true, turnBusy: false });
     expect(document.querySelector(".mirror-typing")).toBeNull();
@@ -170,4 +202,82 @@ describe("MirrorPendingCards permission card", () => {
     expect(actions.sendRespond).not.toHaveBeenCalled();
     expect(actions.sendApproval).not.toHaveBeenCalled();
   });
+});
+
+// A screen of the CLI's own replaces the composer (terminalScreen.ts): a key sent from a card
+// would answer that screen, so every control is off until it is gone.
+describe("MirrorPendingCards while a terminal screen is up", () => {
+  const all = (sel: string) => Array.from(document.querySelectorAll<HTMLElement>(sel));
+
+  for (const termState of ["resume", "update", "connector_sign_in", "agy_setup"]) {
+    it(`${termState}: the question card and the stop button send nothing`, async () => {
+      const a = render("codex", Q(), { termState });
+      const controls = [...opts(), submit()!, cancel()!];
+      expect(controls.every((el) => el.matches(":disabled"))).toBe(true);
+      for (const el of controls) await click(el as HTMLButtonElement);
+      expect(a.sendSeq).not.toHaveBeenCalled();
+      expect(a.sendKeys).not.toHaveBeenCalled();
+      expect(a.sendInterrupt).not.toHaveBeenCalled();
+    });
+  }
+
+  it("holds the stop button of a running turn", async () => {
+    const a = render("claude", null as unknown as Question[], { termState: "connector_sign_in", turnBusy: true });
+    const stop = document.querySelector<HTMLButtonElement>(".mirror-stop")!;
+    expect(stop.matches(":disabled")).toBe(true);
+    await click(stop);
+    expect(a.sendInterrupt).not.toHaveBeenCalled();
+  });
+
+  it("holds the plan card", async () => {
+    const decidePlan = vi.fn();
+    const held = new Proxy({ decidePlan, planSendBlocked: "", rereview: null, reviewAuto: null, rereviewing: false }, {
+      get: (o, k) => (k in o ? o[k as keyof typeof o] : noop),
+    }) as unknown as Props["plan"];
+    render("claude", null as unknown as Question[], { termState: "resume", pendingPlan: "# Plan", plan: held });
+    const approve = document.querySelector<HTMLButtonElement>(".mt-plan-approve")!;
+    expect(approve.matches(":disabled")).toBe(true);
+    await click(approve);
+    expect(decidePlan).not.toHaveBeenCalled();
+  });
+
+  it("holds the carried card", () => {
+    render("claude", null as unknown as Question[], {
+      termState: "resume",
+      carried: { kind: "question", questions: Q() },
+    });
+    const controls = all(".mt-question button, .mt-question textarea");
+    expect(controls.length).toBeGreaterThan(2);
+    expect(controls.every((el) => el.matches(":disabled"))).toBe(true);
+  });
+
+  it("holds the approval card", async () => {
+    const a = render("codex", null as unknown as Question[], {
+      termState: "update",
+      pendingApproval: { id: "ap1", request: { command: "ls" } },
+    });
+    const buttons = all(".mt-perm button");
+    expect(buttons).toHaveLength(2);
+    for (const el of buttons) await click(el as HTMLButtonElement);
+    expect(a.sendApproval).not.toHaveBeenCalled();
+  });
+
+  it("leaves the permission card's way to the terminal open", async () => {
+    const onOpenTerminal = vi.fn();
+    render("claude", null as unknown as Question[], { termState: "resume", pendingPerm: "Bash", onOpenTerminal });
+    await click(document.querySelector<HTMLButtonElement>(".mt-perm button"));
+    expect(onOpenTerminal).toHaveBeenCalledOnce();
+  });
+
+  for (const [name, o] of [
+    ["compacting", { termState: "compacting" }],
+    ["a session that is not alive", { termState: "resume", alive: false }],
+  ] as const) {
+    it(`${name}: the card stays live`, async () => {
+      const a = render("codex", Q(), o);
+      await click(opts()[1]);
+      await click(submit());
+      expect(a.sendSeq).toHaveBeenCalledOnce();
+    });
+  }
 });

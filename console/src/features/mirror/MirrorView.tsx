@@ -18,6 +18,8 @@ import { prettyModel } from "../../lib/modelName.ts";
 import { MirrorToggle } from "./MirrorToggle.tsx";
 import { MirrorBanners } from "./parts/MirrorBanners.tsx";
 import { MoveLimitBanner } from "./parts/MoveLimitBanner.tsx";
+import { FirstPromptBand } from "../projects/FirstPromptBand.tsx";
+import { HeldBand } from "../projects/HeldBand.tsx";
 import { RouteSwitchBanner } from "./parts/RouteSwitchBanner.tsx";
 import { useMirrorTts } from "./parts/useMirrorTts.tsx";
 import { useMirrorScroll } from "./parts/useMirrorScroll.ts";
@@ -30,6 +32,7 @@ import {
   ResumeNotice,
   ResumingNotice,
   TerminalConnectorSignInNotice,
+  TerminalAgySetupNotice,
   TerminalResumeNotice,
   TerminalUpdateNotice,
   WsStoppedNotice,
@@ -54,7 +57,7 @@ import { DiscardNotice } from "./parts/DiscardNotice.tsx";
 import { PendingPeersNotice } from "./parts/PendingPeersNotice.tsx";
 import { BackgroundShellsPanel } from "./parts/BackgroundShellsPanel.tsx";
 import { WatchesPanel } from "./parts/WatchesPanel.tsx";
-import { CloudRunGroup, cloudRunCards, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
+import { CloudRunBadge, CloudRunGroup, cloudRunCards, codexLaunches, foldedRuns, placeRuns, toolKey } from "../cloudruns/cloudRuns.tsx";
 import { hideUnlinkedCodexCommands } from "../cloudruns/cloudRunsModel.ts";
 import { MirrorConfirmCards } from "../awsconfirm/AwsConfirmCard.tsx";
 import { useAwsConfirmStore } from "../awsconfirm/store.ts";
@@ -92,6 +95,7 @@ import { MirrorPendingCards } from "./parts/MirrorPendingCards.tsx";
 import { MirrorComposer } from "./parts/MirrorComposer.tsx";
 import { useSendQueue } from "./sendQueue/useSendQueue.ts";
 import { MirrorOverlays } from "./parts/MirrorOverlays.tsx";
+import { terminalScreenUp } from "./terminalScreen.ts";
 
 const q = encodeURIComponent;
 
@@ -334,7 +338,12 @@ function MirrorViewBody({
   const sendQueue = useSendQueue({
     session,
     busy: st.busy,
-    canSend: alive && !readOnly && !composerLocked && !st.sending && running,
+    // Not claimed at all under a terminal screen: a refused item would leave the queue paused.
+    // Only the poll reports one, so nothing drains before this session's first poll is in.
+    // Nor while a question waits without a card (codex Terminal): the next message is its answer,
+    // and that is for the member to send.
+    canSend: alive && !readOnly && !composerLocked && !st.sending && running && st.status !== "question" &&
+      st.stateSession === session && st.loaded && !terminalScreenUp(termState),
     sendItem: input.sendQueued,
   });
 
@@ -478,7 +487,10 @@ function MirrorViewBody({
 
   // Use the whole loaded window so a run whose tool call has not been paged in yet can
   // move into the work trace when that page arrives.
-  const placedRuns = useMemo(() => placeRuns(groups, cloudRuns), [groups, cloudRuns]);
+  const placedRuns = useMemo(
+    () => placeRuns(groups, cloudRuns, st.turnBusy, codexLaunches(dedup.turns)),
+    [groups, cloudRuns, st.turnBusy, dedup.turns],
+  );
   const toolNote = useMemo(() => {
     const { onTool } = placedRuns;
     if (!onTool.size) return undefined;
@@ -494,6 +506,14 @@ function MirrorViewBody({
     return (turn: Group) => {
       const runs = typeof turn.idx === "number" ? inWork.get(turn.idx) : undefined;
       return runs ? <CloudRunGroup runs={runs} placement="work" /> : null;
+    };
+  }, [placedRuns]);
+
+  const foldNote = useMemo(() => {
+    if (!placedRuns.onTool.size && !placedRuns.inWork.size) return undefined;
+    return (turn: Group, parts: number[], work: boolean) => {
+      const runs = typeof turn.idx === "number" ? foldedRuns(placedRuns, turn.idx, parts, work) : [];
+      return runs.length ? <CloudRunBadge runs={runs} /> : null;
     };
   }, [placedRuns]);
 
@@ -517,6 +537,7 @@ function MirrorViewBody({
     toolCard,
     toolNote,
     workNote,
+    foldNote,
     turnChanges: turnChangesById,
     maxSpend,
   });
@@ -650,6 +671,8 @@ function MirrorViewBody({
         state={status || sessionRow?.state || sessionMeta?.state}
         running={running}
       />
+      <FirstPromptBand session={sessionRow ?? sessionMeta} />
+      <HeldBand session={sessionRow ?? sessionMeta} />
       <RouteSwitchBanner session={sessionRow ?? sessionMeta} state={status || sessionRow?.state || sessionMeta?.state} />
 
       <div
@@ -723,6 +746,9 @@ function MirrorViewBody({
             {readOnly
               ? tr("mirror.no_history")
               : tr("mirror.no_conversation")}
+            {running && !readOnly && (sessionRow ?? sessionMeta)?.projectId && !(sessionRow ?? sessionMeta)?.projectPrompt && (
+              <p>{tr("pjx.insert_hint")}</p>
+            )}
           </div>
         ) : (
           <TranscriptView
@@ -811,6 +837,8 @@ function MirrorViewBody({
         <WsStoppedNotice />
       ) : alive && termState === "connector_sign_in" ? (
         <TerminalConnectorSignInNotice onOpenTerminal={() => onToggleMirror(false)} />
+      ) : alive && termState === "agy_setup" ? (
+        <TerminalAgySetupNotice onOpenTerminal={() => onToggleMirror(false)} />
       ) : termState === "resume" ? (
         <TerminalResumeNotice onOpenTerminal={() => onToggleMirror(false)} />
       ) : termState === "update" ? (
@@ -829,6 +857,7 @@ function MirrorViewBody({
       ) : (
         <MirrorComposer
           session={session}
+          projectId={(sessionRow ?? sessionMeta)?.projectId}
           settings={settings}
           agent={agent}
           managed={managed}

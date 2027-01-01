@@ -179,7 +179,9 @@ type LiveInfo struct {
 	RemoteURL      string                // claude Remote Control URL, "" otherwise
 	Context        *session.ContextUsage // context fill; nil = sessionx derives it from Transcript()
 	Resumable      bool                  // false = stopped agent whose working dir is gone
-	BackgroundBusy bool                  // idle turn, but work an earlier turn started still runs
+	// BackgroundBusy: the state does not say it, but work goes on. An idle session whose earlier
+	// turn left something running, or one that shows a question while its turn runs on.
+	BackgroundBusy bool
 	// BackgroundBusyReason names WHAT is running (claude.BGReason*): "process" | "subagent"
 	// | "shell". "" when nothing is. Display-only — the badge lights on BackgroundBusy.
 	BackgroundBusyReason string
@@ -190,6 +192,18 @@ type LiveInfo struct {
 	// TokenSpends is each recent reply's newly-consumed tokens, oldest first — the trend the
 	// overview card draws. nil leaves it to sessionx, as for LastSay.
 	TokenSpends []int
+}
+
+// AttachmentInstructor is a kind whose CLI needs its own words in front of the paths of attached
+// files, as the Console's buildImagePrompt writes them.
+type AttachmentInstructor interface{ AttachmentInstruction() string }
+
+// AttachmentEcho is a kind whose logged user turn holds more than the prompt of a Managed input
+// that had attachments: their paths, or the CLI's own tags for them.
+type AttachmentEcho interface {
+	// PromptOfTurn takes off the end of a logged text exactly what these attachments add to it.
+	// ok is false when the text does not end that way, or when they add nothing.
+	PromptOfTurn(text string, attachments []string) (prompt string, ok bool)
 }
 
 // Agent is the per-kind behavior seam. Implementations are stateless value types
@@ -417,6 +431,28 @@ type Answer struct {
 	// which need not be this answer's.
 	Ctx    *session.ContextUsage
 	Spends []int
+}
+
+// FinalAnswerReader is an optional Agent capability: the whole final text of the session's newest
+// turn, proven by the CLI's own log. Unlike AnswerReader it never falls back to an older turn or to
+// the session's state, because its reader quotes the text as what the work came to.
+//
+// The log must hold its own record that the turn completed, and that record must name the text or
+// stand right behind it. A turn that was interrupted, failed, still runs or was overtaken by
+// another one answers a zero FinalAnswer. ok=false says that the log could not be read far enough
+// to tell. A kind whose log has no such record does not implement it.
+type FinalAnswerReader interface {
+	FinalAnswer(m session.Meta) (ans FinalAnswer, ok bool)
+	// Conversation names the CLI's conversation that FinalAnswer reads, for comparison only. A session can go on
+	// with another one without a turn, and then the answer it gave before is no longer its last.
+	Conversation(m session.Meta) string
+}
+
+// FinalAnswer is a completed turn's final text; the zero value says that there is none.
+type FinalAnswer struct {
+	Text string
+	// At is when the log says the text or the turn's end was written, by this host's clock.
+	At time.Time
 }
 
 // SayMax caps the utterance a card shows in RUNES, here rather than in the Console: a card
@@ -654,6 +690,14 @@ type SubagentUsageReader interface {
 // launch (each kind's BuildLaunch turns ForkFrom into its CLI's fork invocation).
 type Forker interface {
 	ForkSource(m session.Meta) (string, error)
+}
+
+// ForkSourceChecker is implemented by a kind whose ForkSource can name a conversation that its
+// runtime still refuses to copy. The fork handler calls it with ForkSource's answer before anything
+// is created. It is apart from ForkSource because every session list poll reads ForkSource too, and
+// the extra read does not belong there.
+type ForkSourceChecker interface {
+	CheckForkSource(m session.Meta, src string) error
 }
 
 // ForkDiscarder is implemented by a kind whose launch of a fork writes state of its own under

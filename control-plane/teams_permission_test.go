@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/datalayout"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -22,7 +23,7 @@ import (
 type teamsScheduleFixture struct {
 	*mcpClientFixture
 	t       *testing.T
-	sched   *scheduler
+	sched   *schedsrv.Scheduler
 	slot    string
 	creates []map[string]any
 	fail    bool
@@ -88,10 +89,9 @@ func newTeamsScheduleFixture(t *testing.T) *teamsScheduleFixture {
 		t.Fatal(err)
 	}
 	f.give()
-	firer := newWakeFirer(mgr, time.Millisecond, 5*time.Second)
-	firer.readyInterval = time.Millisecond
-	t.Cleanup(firer.waitReleases)
-	f.sched = newScheduler(f.st, firer, time.Minute)
+	firer := schedsrv.NewWakeFirer(newScheduleCP(mgr), time.Millisecond, 5*time.Second)
+	t.Cleanup(firer.WaitReleases)
+	f.sched = schedsrv.New(f.st, firer, time.Minute)
 	return f
 }
 
@@ -138,14 +138,14 @@ func (f *teamsScheduleFixture) claim(m *mcpClientMember, id, slot string) teamsC
 	return out
 }
 
-func (f *teamsScheduleFixture) schedules(token bool, h func(a scheduleAPI) func(http.ResponseWriter, *http.Request, store.MembershipView)) *httptest.ResponseRecorder {
+func (f *teamsScheduleFixture) schedules(token bool, h func(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView)) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader("{}"))
 	r.SetPathValue("id", "sch_t")
 	w := httptest.NewRecorder()
-	api := newScheduleAPI(f.cfg.mgr)
+	api := schedsrv.NewAPI(newScheduleCP(f.cfg.mgr))
 	if token {
-		r.Header.Set("Authorization", "Bearer "+mintScheduleToken(scheduleSignKey(f.cfg.mgr.tokenSigningRoot()), f.alice.mem.ID))
-		api.withScheduleToken(h(api))(w, r)
+		r.Header.Set("Authorization", "Bearer "+schedsrv.MintToken(schedsrv.SignKey(f.cfg.mgr.tokenSigningRoot()), f.alice.mem.ID))
+		api.WithToken(h(api))(w, r)
 		return w
 	}
 	mv, _, err := f.st.GetMembershipByID(r.Context(), f.alice.mem.ID)
@@ -156,16 +156,16 @@ func (f *teamsScheduleFixture) schedules(token bool, h func(a scheduleAPI) func(
 	return w
 }
 
-func runNowOf(a scheduleAPI) func(http.ResponseWriter, *http.Request, store.MembershipView) {
-	return a.runNow
+func runNowOf(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
+	return a.RunNow
 }
 
-func resumeOf(a scheduleAPI) func(http.ResponseWriter, *http.Request, store.MembershipView) {
-	return a.resume
+func resumeOf(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
+	return a.Resume
 }
 
-func runsOf(a scheduleAPI) func(http.ResponseWriter, *http.Request, store.MembershipView) {
-	return a.runs
+func runsOf(a schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView) {
+	return a.Runs
 }
 
 func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
@@ -173,7 +173,7 @@ func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
 	if got := f.claim(f.alice, "post-0001", f.slot); got.State != "denied" {
 		t.Fatalf("before the run: %+v", got)
 	}
-	f.sched.tick(context.Background())
+	f.sched.Tick(context.Background())
 	if len(f.creates) != 1 || f.creates[0]["teams_run"] != true || f.creates[0]["schedule_slot"] != f.slot ||
 		!strings.Contains(f.creates[0]["initial_prompt"].(string), "team team, channel 19:c@thread.tacv2) without a confirmation, at most 1 time") {
 		t.Fatalf("creates = %v", f.creates)
@@ -212,7 +212,7 @@ func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
 	}
 
 	// The workspace may not move the time; the Console may, and its run posts nothing by itself.
-	for name, h := range map[string]func(scheduleAPI) func(http.ResponseWriter, *http.Request, store.MembershipView){"run now": runNowOf, "resume": resumeOf} {
+	for name, h := range map[string]func(schedsrv.API) func(http.ResponseWriter, *http.Request, store.MembershipView){"run now": runNowOf, "resume": resumeOf} {
 		if w := f.schedules(true, h); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "teams_permission") {
 			t.Fatalf("%s from the workspace: %d %s", name, w.Code, w.Body.String())
 		}
@@ -220,7 +220,7 @@ func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
 	if w := f.schedules(false, runNowOf); w.Code != http.StatusOK {
 		t.Fatalf("run now from the Console: %d %s", w.Code, w.Body.String())
 	}
-	f.sched.tickAt(context.Background(), time.Now().UTC().Add(time.Second))
+	f.sched.TickAt(context.Background(), time.Now().UTC().Add(time.Second))
 	if len(f.creates) != 2 || f.creates[1]["teams_run"] != nil || f.creates[1]["initial_prompt"] != "review" {
 		t.Fatalf("creates = %v", f.creates)
 	}
@@ -248,7 +248,7 @@ func TestTeamsTimedRunPostsAndRunNowDoesNot(t *testing.T) {
 func TestTeamsRunOfAFailedFireIsClosed(t *testing.T) {
 	f := newTeamsScheduleFixture(t)
 	f.fail = true
-	f.sched.tick(context.Background())
+	f.sched.Tick(context.Background())
 	if len(f.creates) != 1 {
 		t.Fatalf("creates = %v", f.creates)
 	}
@@ -311,7 +311,7 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 		r := f.asMember(httptest.NewRequest(http.MethodPut, "/api/schedules/sch_t/teams-permission", strings.NewReader(string(b))), m)
 		r.SetPathValue("id", "sch_t")
 		w := httptest.NewRecorder()
-		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newScheduleAPI(f.cfg.mgr)))(w, r)
+		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newTeamsPermissionAPI(f.cfg.mgr)))(w, r)
 		return w
 	}
 	for want, change := range map[string]func(*teamsPermissionIn){
@@ -336,9 +336,6 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 	if err != nil || !ok || p.RootID != "17" || p.PostsPerRun != 2 || p.RunSeconds != 600 || p.AccountID != "oid" {
 		t.Fatalf("permission = %+v %v %v", p, ok, err)
 	}
-	if n := teamsRunNote(p); !strings.Contains(n, "message 17") || strings.Contains(n, "post_message") || strings.Contains(n, "General") {
-		t.Errorf("note = %s", n)
-	}
 	self := func(in *teamsPermissionIn) {
 		in.TeamID, in.ChannelID, in.RootID = store.TeamsSelfTeam, store.TeamsSelfChannel, ""
 	}
@@ -353,12 +350,8 @@ func TestTeamsPermissionIsGivenForWhatWasShown(t *testing.T) {
 		t.Errorf("the own chat: %d %s", w.Code, w.Body.String())
 	}
 	p, _, _ = f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID)
-	if n := teamsRunNote(p); !strings.Contains(n, "send_to_self") || strings.Contains(n, "post_message") {
-		t.Errorf("note = %s", n)
-	}
-	var body map[string]any
-	if _ = json.Unmarshal(buildInjectBodyFor(store.Schedule{}, time.Now(), "note", p.Self()), &body); body["teams_run"] != true || body["teams_self"] != true {
-		t.Errorf("create = %v", body)
+	if !p.Self() {
+		t.Errorf("the permission for the own chat is %+v", p)
 	}
 	putTeamsApp(t, f.mcpClientFixture, teamsTestClient, "teams_post,teams_unattended")
 	f.after = "another"
@@ -425,7 +418,7 @@ func TestTeamsPermissionEndsWithASwitchThereAndBack(t *testing.T) {
 	r := f.asMember(httptest.NewRequest(http.MethodPut, "/api/schedules/sch_t/teams-permission", strings.NewReader(string(b))), f.alice)
 	r.SetPathValue("id", "sch_t")
 	w := httptest.NewRecorder()
-	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newScheduleAPI(f.cfg.mgr)))(w, r)
+	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.giveTeamsPermission(newTeamsPermissionAPI(f.cfg.mgr)))(w, r)
 	<-switched
 	if p, ok, err := f.st.GetTeamsPermission(context.Background(), "sch_t", f.alice.mem.ID); err != nil || ok {
 		t.Fatalf("give: %d; permission left = %+v %v", w.Code, p, err)
@@ -436,31 +429,16 @@ func TestTeamsPermissionEndsWithASwitchThereAndBack(t *testing.T) {
 func TestTeamsRunWaitsForItsSession(t *testing.T) {
 	f := newTeamsScheduleFixture(t)
 	f.garbled = true
-	f.sched.tick(context.Background())
+	f.sched.Tick(context.Background())
 	if got := f.claim(f.alice, "post-0001", f.slot); got.Reason != store.TeamsDenyBusy {
 		t.Fatalf("claim = %+v", got)
 	}
 	f.garbled = false
-	f.sched.tickAt(context.Background(), time.Now().UTC().Add(5*time.Minute))
+	f.sched.TickAt(context.Background(), time.Now().UTC().Add(5*time.Minute))
 	if len(f.creates) != 2 || f.creates[0]["idempotency_key"] != f.creates[1]["idempotency_key"] {
 		t.Fatalf("creates = %v", f.creates)
 	}
 	if got := f.claim(f.alice, "post-0001", f.slot); got.State != "go" {
 		t.Fatalf("claim after the retry = %+v", got)
-	}
-}
-
-func TestRunsInWeek(t *testing.T) {
-	now := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
-	for _, c := range []struct {
-		kind, spec string
-		want       int
-	}{
-		{"cron", "0 9 * * *", 7}, {"cron", "0 9 * * 1-5", 5}, {"cron", "*/30 * * * *", 7 * 48}, {"interval", "86400", 7},
-		{"once", "2026-12-23T09:00:00Z", 1}, {"once", "2027-02-01T09:00:00Z", 0}, {"cron", "* * * * *", 7 * 24 * 60},
-	} {
-		if got := runsInWeek(store.Schedule{SpecKind: c.kind, Spec: c.spec}, now); got != c.want {
-			t.Errorf("%s %s = %d, want %d", c.kind, c.spec, got, c.want)
-		}
 	}
 }

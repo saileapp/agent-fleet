@@ -6,14 +6,16 @@ import { Button } from "../../../ui/Button.tsx";
 import { ModelPicker } from "../../../ui/ModelPicker.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { agentLaunchDefault, useSettings, setSettings, streamReplies, ASSISTANT_RECOMMENDED_MODEL, CLAUDE_MODELS, type StreamRepliesMode } from "../../../lib/settings.ts";
-import { useAutoConcreteModel, useEffortOptions, useModelOptions, type ModelOption } from "../../../lib/agentModels.ts";
+import { requiresConcreteModel, useEffortOptions, useModelOptions, type ModelOption } from "../../../lib/agentModels.ts";
 import { modelMatchesHidden } from "../../../lib/modelDeny.ts";
 import { CLAUDE_CUSTOM_MODEL_PLACEHOLDER } from "./modelFallbacks.ts";
 import { forgetHiddenRepoModels } from "../../../lib/repoLast.ts";
 import type { SessionKind } from "../../../agents/kindTable.ts";
 import { agentOf, nonPlanModeLabel } from "../../../agents/registry.ts";
 import { Choice, OnOff, Select } from "../parts/controls.tsx";
-import { SettingRow, SettingsDisclosure } from "../parts/cardSettings.tsx";
+import { SettingRow } from "../parts/cardSettings.tsx";
+import { BEHAVIOR_TARGET } from "./agentPages.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export { SettingRow };
 
@@ -25,11 +27,17 @@ export type LoginFlow = { url: string; flow_id: string };
 // ended: the flow is over (expired, failed) and nothing is being waited for.
 export type DeviceFlow = LoginFlow & { status: string; user_code?: string; code?: string; instructions?: string; ended?: boolean };
 
-// CardSettings: the per-agent behavior-settings disclosure. Its body is the client launch
-// defaults (always usable) + any container-backed toggles the card passes.
-export function CardSettings({ children }: { children?: ReactNode }) {
+/** The behaviour settings of an agent's page: its default route (`head`), the client launch defaults,
+ *  and any container-backed toggles the agent has. */
+export function CardSettings({ head, children }: { head?: ReactNode; children?: ReactNode }) {
   const tr = useT();
-  return <SettingsDisclosure label={tr("agents.behavior")}>{children}</SettingsDisclosure>;
+  return (
+    <section className="ds-group agent-behavior" data-settings-target={BEHAVIOR_TARGET}>
+      <h4 className="ds-title">{tr("agents.behavior")}</h4>
+      {head}
+      {children}
+    </section>
+  );
 }
 
 // ThinkingRow: "expand thinking" (kind-scoped, off by default). The mirror renders its thinking
@@ -42,7 +50,7 @@ export function ThinkingRow({ kind }: { kind: string }) {
   const tr = useT();
   return (
     <>
-      <SettingRow label={tr("agents.expand_thinking")}>
+      <SettingRow data-settings-item={`agents.${kind}.thinking`} label={tr("agents.expand_thinking")}>
         <OnOff
           value={s.expandThinking[kind] === true}
           onChange={(v) => setSettings({ expandThinking: { ...s.expandThinking, [kind]: v } })}
@@ -67,7 +75,7 @@ export function StreamRepliesRow({ kind }: { kind: string }) {
   ];
   return (
     <>
-      <SettingRow label={tr("agents.stream_replies")}>
+      <SettingRow data-settings-item={`agents.${kind}.stream`} label={tr("agents.stream_replies")}>
         <Choice
           value={streamReplies(s, kind)}
           options={options}
@@ -124,14 +132,13 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
       ...(kind === "claude" ? { defaultModel: next.model } : {}),
     });
   };
-  // lcpp has no CLI-picked own default (requiresConcreteModel — docs/log/109): a stored
-  // default of "" is not a valid choice the way it is for codex/opencode, so once the live
-  // catalog settles, auto-pick its first entry here too — this row uses Choice/Select
-  // directly rather than ModelPicker, so it needs its own call.
-  useAutoConcreteModel(kind, row.model, (model) => update({ model, effort: "" }));
+  // A kind whose CLI has no default of its own (lcpp) has no "default" entry in its catalog. With
+  // nothing chosen the row says so, instead of a list showing its first model as if it were chosen.
+  // It must not save one by itself: showing a setting never writes it, and a launch picks its own.
+  const choices: ModelOption[] = requiresConcreteModel(kind) && !row.model && models.length > 0 ? [["", tr("agents.default_model_unset")], ...models] : models;
   return (
     <>
-      <SettingRow label={tr("agents.default_model")}>
+      <SettingRow data-settings-item={`agents.${kind}.model`} label={tr("agents.default_model")}>
         {/* opencode offers dozens of candidates and muse four long ones; neither fits a
             segmented control (tooWideForSegments). */}
         {kind === "claude" ? (
@@ -140,10 +147,10 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           // An empty catalog (lcpp with no reachable engine) would draw a segmented control
           // with no segments: a bare frame that reads as a rendering bug.
           <span className="muted">{tr("agents.default_model_none")}</span>
-        ) : tooWideForSegments(models) ? (
-          <Select value={row.model} options={models} onChange={(model) => update({ model, effort: "" })} />
+        ) : tooWideForSegments(choices) ? (
+          <Select value={row.model} options={choices} onChange={(model) => update({ model, effort: "" })} />
         ) : (
-          <Choice value={row.model} options={models} onChange={(model) => update({ model, effort: "" })} />
+          <Choice value={row.model} options={choices} onChange={(model) => update({ model, effort: "" })} />
         )}
       </SettingRow>
       {kind === "claude" && <ClaudeCustomModelsRow />}
@@ -153,7 +160,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           passes it on every muse spawn and refuses to switch it on without the member's mark. */}
       {kind === "muse" && (
         <>
-          <SettingRow label={tr("agents.muse_contributor")}>
+          <SettingRow data-settings-item="agents.muse.contributor" label={tr("agents.muse_contributor")}>
             <OnOff value={s.museContributorMode} onChange={(museContributorMode) => setSettings({ museContributorMode })} />
           </SettingRow>
           <p className="ps-note">{tr("agents.muse_contributor_note")}</p>
@@ -162,7 +169,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
       {/* agy bakes the effort equivalent into the model name ("(Medium)" and so on), so the row
           is omitted entirely. */}
       {desc.caps.effort && (
-        <SettingRow label={tr("agents.default_effort")}>
+        <SettingRow data-settings-item={`agents.${kind}.effort`} label={tr("agents.default_effort")}>
           {tooWideForSegments(efforts) ? (
             <Select value={row.effort} options={efforts} onChange={(effort) => update({ effort })} />
           ) : (
@@ -175,7 +182,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           supports tuiStartMode, i.e. launching in plan (cursor/copilot/kiro — the same gate as
           the launch UI). */}
       {(desc.caps.planMode || desc.caps.tuiStartMode) && (
-        <SettingRow label={tr("agents.start_mode")}>
+        <SettingRow data-settings-item={`agents.${kind}.start-mode`} label={tr("agents.start_mode")}>
           <Choice
             value={row.startMode}
             options={[["normal", nonPlanModeLabel(kind, row.skipPermissions) || tr("agents.mode_normal")], ["plan", "Plan"]]}
@@ -190,7 +197,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           allowing it off for a kind that cannot be answered would let a stuck session be
           created. */}
       {desc.caps.permissionChoice && (
-        <SettingRow label={tr("agents.skip_permissions")} sub={tr("agents.skip_permissions_sub")}>
+        <SettingRow data-settings-item={`agents.${kind}.permission-prompts`} label={tr("agents.skip_permissions")} sub={tr("agents.skip_permissions_sub")}>
           <OnOff value={!row.skipPermissions} onChange={(ask) => update({ skipPermissions: !ask })} />
         </SettingRow>
       )}
@@ -208,6 +215,7 @@ function ClaudeCustomModelsRow() {
   const s = useSettings();
   const tr = useT();
   const [value, setValue] = useState("");
+  useReportDirty(value !== "");
   const id = value.trim();
   const duplicate = s.claudeCustomModels.some((m) => m.toLowerCase() === id.toLowerCase());
   const valid = /^claude-[a-z0-9][a-z0-9._\-[\]]*$/i.test(id) && !duplicate;
@@ -217,7 +225,7 @@ function ClaudeCustomModelsRow() {
     setValue("");
   };
   return (
-    <SettingRow label={tr("agents.claude_custom_models")} sub={tr("agents.claude_custom_models_sub")}>
+    <SettingRow data-settings-item="agents.claude.custom-models" label={tr("agents.claude_custom_models")} sub={tr("agents.claude_custom_models_sub")}>
       <div className="hidden-models">
         {s.claudeCustomModels.length > 0 && (
           <div className="hm-chips">
@@ -298,7 +306,7 @@ function HiddenModelsRow({ kind }: { kind: string }) {
   };
 
   return (
-    <SettingRow label={tr("agents.hidden_models")} sub={tr("agents.hidden_models_sub")}>
+    <SettingRow data-settings-item={`agents.${kind}.hidden-models`} label={tr("agents.hidden_models")} sub={tr("agents.hidden_models_sub")}>
       <div className="hidden-models">
         {hidden.length > 0 && (
           <div className="hm-chips">
@@ -339,17 +347,19 @@ function HiddenModelsRow({ kind }: { kind: string }) {
 // RtkRow: the shared "RTK (token saving)" settings row — a toggle when the workspace
 // has rtk, else an "unavailable" note. Used by all three agent cards.
 export function RtkRow({
+  kind,
   available,
   value,
   onChange,
 }: {
+  kind: string;
   available?: boolean;
   value?: boolean;
   onChange: (v: boolean) => void;
 }) {
   const tr = useT();
   return (
-    <SettingRow label={tr("agents.rtk_row")}>
+    <SettingRow data-settings-item={`agents.${kind}.rtk`} label={tr("agents.rtk_row")}>
       {available ? (
         <OnOff value={value} onChange={onChange} />
       ) : (

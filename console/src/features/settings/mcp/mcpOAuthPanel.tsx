@@ -8,7 +8,7 @@ import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./mcpOAuthApi.ts";
-import { EXCHANGE_RECHECKS, EXCHANGE_RECHECK_MS, signInFinished, signInStillOpen, stepUpRequest } from "./mcpOAuth.ts";
+import { EXCHANGE_RECHECKS, EXCHANGE_RECHECK_MS, signInFinished, signInStillOpen, stepUpHidden, stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
@@ -19,6 +19,7 @@ import { issuerHostOf, verdictIsFor } from "./mcpCatalogWire.ts";
 import { isOk } from "../api.ts";
 import { openSignInTab } from "../parts/signInTab.ts";
 import type { ErrorReply } from "../api.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // The marker belongs to the previous attempt, and a new tab would copy it.
 function openTab(): Window | null {
@@ -550,11 +551,6 @@ const RELAY_NOTE = {
   needs_more_permission: "mcp.oauth_relay_note_connected",
 } as const satisfies Record<OAuthState, string>;
 
-// stepUpHidden: the server's latest refusal was for a permission its tenant does not distribute. A
-// step-up recorded for an earlier tool is not offered next to that, where the approval would read as
-// the answer to it; the set-change repair (setChange) is a separate condition and stays.
-export const stepUpHidden = (st: OAuthStatus | null | undefined) => st?.lastRefusal?.kind === "scope_not_distributed";
-
 // The servers one shared sign-in covers, when the panel stands for all of them rather than one.
 export interface OAuthGroupInfo {
   names: string[];
@@ -769,6 +765,7 @@ function ClientIdForm({
   const tr = useT();
   const [id, setId] = useState("");
   const [secret, setSecret] = useState("");
+  useReportDirty(id !== "" || secret !== "");
   return (
     <div className="mcp-oauth-client" data-testid="mcp-oauth-client">
       <div className="mcp-oauth-state">{tr("mcp.oauth_client_title")}</div>
@@ -813,6 +810,11 @@ export function GroupOAuthPanel({ rep, members, block, headingId }: { rep: McpSe
   );
 }
 
+// A step-up is kept per server: this server's own tool asked, and no other member is told about it.
+const stepUpAsked = (st: OAuthStatus | null | undefined) => st?.state === "needs_more_permission" && !st.setChange && !stepUpHidden(st);
+/** Whether what a server of a shared sign-in needs is on its own row (OAuthRowDiff), not the panel. */
+export const askedOnRow = (st: OAuthStatus | null | undefined) => !!st?.setChange || stepUpAsked(st);
+
 // OAuthRowDiff is all a member row of a shared sign-in says about it: that the grant does not
 // cover this server as it is now (it joined later, or its scopes grew), and the one action that
 // fixes it. Everything else is the group panel's.
@@ -820,8 +822,8 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
   const tr = useT();
   const { status, busy } = flow;
   // Either the grant does not cover this server as it is now, or this server's own tool asked for a
-  // permission (a step-up is kept per server: no other member is told about it).
-  const asked = status?.state === "needs_more_permission" && !status.setChange && !stepUpHidden(status);
+  // permission.
+  const asked = stepUpAsked(status);
   const aloneForm = !!flow.clientFor && !!flow.aloneRetry;
   if (!flow.active || !(status?.setChange || asked || aloneForm)) return null;
   const stepUp = stepUpRequest(status);

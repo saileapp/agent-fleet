@@ -8,7 +8,7 @@
 // types.ts, and the two only coexisted before because a value and a type can share a
 // name inside one file. Split across modules that overlap would be a trap.
 
-import { Fragment, memo, useEffect, useReducer, useRef, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useReducer, useRef, type ReactNode, useState } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import FileIcon from "../../../ui/FileIcon.tsx";
 import { fmtTok } from "../../../lib/fmttok.ts";
@@ -22,7 +22,7 @@ import { textOfParts, workSplit, type WorkSplit } from "../mirrorParts.ts";
 import { looksForeign, translatableTexts, turnTranslateKey } from "../translate.ts";
 import { authResolved, footTime } from "../turnTime.ts";
 import { canBranchFrom } from "../forkAt.ts";
-import { foldParts, mcpViaOf, noticeKindOf, peerIntentOf, peerSenderOf, spawnParentOf, spendOf, splitSessionEnvelope } from "./model.ts";
+import { foldParts, mcpViaOf, noticeKindOf, peerIntentOf, peerSenderOf, spawnParentOf, spendOf, splitProjectBlock, splitSessionEnvelope } from "./model.ts";
 import { paintTurnMarks } from "./markPaint.ts";
 import { chipPart, comparedFiles, turnFiles } from "./turnFiles.ts";
 import { ComparedFiles } from "./ComparedFiles.tsx";
@@ -195,7 +195,9 @@ function TranscriptTurnImpl({
   // session sent (peer, spawn): that one is written in whatever language the sending agent
   // drifted into, exactly like an answer. Only its body is sent; the envelope stays verbatim.
   const fromSession = fromPeer || fromSpawn || fromMcp;
-  const envelope = fromSession && !turn.bash && !turn.cmd ? splitSessionEnvelope(turn.text || "") : null;
+  // The project's text is shown apart, so it is not part of what is translated.
+  const project = isUser && turn.project ? splitProjectBlock(turn.text || "") : { block: "", task: turn.text || "" };
+  const envelope = fromSession && !turn.bash && !turn.cmd ? splitSessionEnvelope(project.task) : null;
   const tx = isUser ? (envelope?.body.trim() ? caps.translate : undefined) : caps.translate;
   // A reply that is over while background work keeps its trace unfolded is translated from its
   // final answer — the slice that will stay visible once it folds — rather than from the whole
@@ -238,9 +240,11 @@ function TranscriptTurnImpl({
   const copyParts = visibleParts;
   // A session message shown translated: the envelope as it was, then the translated body.
   const envelopeTx = envelope && txShown ? tx?.get(envelope.body) : undefined;
-  const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : turn.text || "";
+  // Copying takes the project's text along only while it is open.
+  const [projectOpen, setProjectOpen] = useState(false);
+  const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : project.task;
   const copyText = isUser
-    ? userText
+    ? project.block && projectOpen ? turn.text || "" : userText
     : txShown
     ? textOfParts(copyParts.map((p) => ({ ...p, text: translatedOf(p) ?? p.text })))
     : split
@@ -267,15 +271,26 @@ function TranscriptTurnImpl({
     });
   }
   const liftedCards = split ? [...toolCards].filter(([i]) => i < split.at) : [];
+  // A carded call draws no note, so the fold does not count it.
+  const workFoldNote = split
+    ? caps.foldNote?.(
+        turn,
+        turn.parts.slice(0, split.at).flatMap((p, i) => (p.kind === "tool" && !toolCards.has(i) ? [i] : [])),
+        true,
+      )
+    : null;
   // A run of tool traces with the carded calls taken out: each card stands on its own, and the
   // traces between two cards stay one foldable run.
   const renderToolRun = (tools: { p: Part; i: number }[], base: number, liftCards: boolean) => {
     const noteOf = caps.toolNote ? (i: number) => caps.toolNote!(turn, base + i) : undefined;
-    if (!toolCards.size) return <ToolRun key={"tr" + (base + tools[0].i)} tools={tools} onOpenDiff={caps.openDiff} noteOf={noteOf} />;
+    const foldNoteOf = (run: { i: number }[]) => caps.foldNote?.(turn, run.map((t) => base + t.i), false);
+    if (!toolCards.size)
+      return <ToolRun key={"tr" + (base + tools[0].i)} tools={tools} onOpenDiff={caps.openDiff} noteOf={noteOf} foldNote={foldNoteOf(tools)} />;
     const out: ReactNode[] = [];
     let run: { p: Part; i: number }[] = [];
     const flush = () => {
-      if (run.length) out.push(<ToolRun key={"tr" + (base + run[0].i)} tools={run} onOpenDiff={caps.openDiff} noteOf={noteOf} />);
+      if (run.length)
+        out.push(<ToolRun key={"tr" + (base + run[0].i)} tools={run} onOpenDiff={caps.openDiff} noteOf={noteOf} foldNote={foldNoteOf(run)} />);
       run = [];
     };
     for (const t of tools) {
@@ -711,6 +726,12 @@ function TranscriptTurnImpl({
               );
             return (
               <>
+                {project.block && (
+                  <details className="mt-project" open={projectOpen} onToggle={(e) => setProjectOpen(e.currentTarget.open)}>
+                    <summary>{tr("mirror.project_block")}</summary>
+                    <div className="mt-project-text">{project.block}</div>
+                  </details>
+                )}
                 {body && <FoldedUserText key={workId}>{body}</FoldedUserText>}
                 {renderAttachments(images, files)}
               </>
@@ -721,6 +742,7 @@ function TranscriptTurnImpl({
             <WorkDisclosure
               tools={split.tools}
               responses={split.responses}
+              foldNote={workFoldNote}
               open={workOpen}
               onToggle={() => {
                 work.current.open = !work.current.open;

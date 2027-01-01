@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -15,14 +13,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/envx"
 	"github.com/k-k1/agent-fleet/control-plane/internal/localredirect"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/pushsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sessionlimitsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 // buildMux returns a mux with every CP route registered, spread over per-feature
@@ -45,10 +52,12 @@ func buildMux(cfg config) *http.ServeMux {
 	registerProvidedRouteRoutes(mux, cfg)
 	// The credential policy's administration (ADR 0138 M1, internal/routepolicysrv).
 	routepolicysrv.Register(mux, cpRoutePolicy{memberAuth{cfg.mgr}})
+	// The Agent's pull of the member's session limit (internal/sessionlimitsrv).
+	sessionlimitsrv.Register(mux, cpSessionLimit{cpRoutePolicy{memberAuth{cfg.mgr}}})
 	registerEventsRoutes(mux, cfg)
 	registerSessionRoutes(mux, cfg)
 	registerAgentRelays(mux, cfg)
-	registerSessionShareRoutes(mux, cfg)
+	handoff := registerSessionShareRoutes(mux, cfg)
 	registerChatRoutes(mux, cfg)
 	registerTTSRoutes(mux, cfg)
 	registerSSMRoutes(mux, cfg)
@@ -56,7 +65,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerMemoRoutes(mux, cfg)
 	registerInboxRoutes(mux, cfg)
 	registerWorkItemRoutes(mux, cfg)
-	registerAssistantFactRoutes(mux, cfg)
+	registerAssistantFactRoutes(mux, cfg, handoff)
 	registerScheduleRoutes(mux, cfg)
 	registerWatchIngressRoutes(mux, cfg)
 	registerMCPServerRoutes(mux, cfg)
@@ -276,8 +285,7 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	exemptPrefix("/internal/")
 	tn := newTenantAPI(cfg.mgr)
 	adm := newAdminAPI(cfg.mgr)
-	eg := newEgressAPI(cfg.mgr, cfg.egressToken, cfg.egressProxyAddr, cfg.egressDedup, cfg.egressInfra)
-	eg.retention = cfg.egressEventRetention
+	eg := newEgressAPI(cfg)
 	mux.HandleFunc("GET /api/tenants", tn.withIdentity(tn.list))
 	mux.HandleFunc("GET /api/admin/tenants", adm.withIdentity(adm.listTenants))
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/members", adm.listMembers)
@@ -329,6 +337,8 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/external-memory", adm.setTenantExternalMemory)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/watch-sources", adm.tenantWatchSources)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/watch-sources", adm.setTenantWatchSources)
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/assistant-sources", adm.tenantAssistantSources)
+	mux.HandleFunc("PUT /api/admin/tenants/{slug}/assistant-sources", adm.setTenantAssistantSources)
 	// The tenant-wide switch for memo queues (ADR 0137): off until every CP runs this binary.
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/memo-queues", adm.tenantMemoQueues)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/memo-queues", adm.setTenantMemoQueues)
@@ -422,34 +432,34 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	// Cloud cost — the AWS invoice (docs/log/67 + ADR 0048). Deliberately NOT folded into
 	// /api/admin/usage: that one is occupancy in seconds and exists everywhere, this one
 	// is money and exists only on AWS. Same reason the Console gives them different names.
-	mux.HandleFunc("GET /api/cost/profile", adm.withIdentity(adm.costProfileHandler))                   // is there a bill here at all
-	mux.HandleFunc("GET /api/cost/me", adm.withMembership(adm.myCloudCost))                             // the caller's OWN attributed spend
-	mux.HandleFunc("GET /api/admin/cloud-cost", adm.cloudCost)                                          // per-member totals (+ shared, super_admin only)
-	mux.HandleFunc("GET /api/admin/sessions", adm.allSessions)                                          // deployment-wide session overview (super_admin / tenant_admin)
-	mux.HandleFunc("GET /api/admin/audit", adm.audit)                                                   // audit log ledger (super_admin / tenant_admin, docs/log/20 M1)
-	mux.HandleFunc("GET /api/admin/egress", eg.withSuperAdmin(eg.stats))                                // egress observation stats (super_admin, docs/log/20 M2)
-	mux.HandleFunc("GET /api/admin/egress/events", eg.withSuperAdmin(eg.events))                        // raw events with attribution (super_admin, ADR 0122)
-	mux.HandleFunc("POST /internal/egress", eg.ingest)                                                  // egress proxy -> CP ingestion (AF_EGRESS_TOKEN, docs/log/20 M2)
-	mux.HandleFunc("GET /internal/egress/policy", eg.policy)                                            // effective allowlist+mode -> proxy (docs/log/20 M3)
-	mux.HandleFunc("GET /api/admin/egress/allowlist", eg.withSuperAdmin(eg.allowlistList))              // allowlist entries (super_admin, docs/log/20 M3)
-	mux.HandleFunc("POST /api/admin/egress/allowlist", eg.withSuperAdmin(eg.allowlistAdd))              // add allowlist entry (super_admin)
-	mux.HandleFunc("POST /api/admin/egress/allowlist/{id}/state", eg.withSuperAdmin(eg.allowlistState)) // approve/retire (super_admin)
-	mux.HandleFunc("GET /api/admin/egress/mode", eg.withSuperAdmin(eg.mode))                            // read egress mode (super_admin)
-	mux.HandleFunc("PUT /api/admin/egress/mode", eg.withSuperAdmin(eg.mode))                            // set log-only/enforce (super_admin)
+	mux.HandleFunc("GET /api/cost/profile", adm.withIdentity(adm.costProfileHandler))                    // is there a bill here at all
+	mux.HandleFunc("GET /api/cost/me", adm.withMembership(adm.myCloudCost))                              // the caller's OWN attributed spend
+	mux.HandleFunc("GET /api/admin/cloud-cost", adm.cloudCost)                                           // per-member totals (+ shared, super_admin only)
+	mux.HandleFunc("GET /api/admin/sessions", adm.allSessions)                                           // deployment-wide session overview (super_admin / tenant_admin)
+	mux.HandleFunc("GET /api/admin/audit", adm.audit)                                                    // audit log ledger (super_admin / tenant_admin, docs/log/20 M1)
+	mux.HandleFunc("GET /api/admin/egress", adm.withSuperAdmin(eg.Stats))                                // egress observation stats (super_admin, docs/log/20 M2)
+	mux.HandleFunc("GET /api/admin/egress/events", adm.withSuperAdmin(eg.Events))                        // raw events with attribution (super_admin, ADR 0122)
+	mux.HandleFunc("POST /internal/egress", eg.Ingest)                                                   // egress proxy -> CP ingestion (AF_EGRESS_TOKEN, docs/log/20 M2)
+	mux.HandleFunc("GET /internal/egress/policy", eg.Policy)                                             // effective allowlist+mode -> proxy (docs/log/20 M3)
+	mux.HandleFunc("GET /api/admin/egress/allowlist", adm.withSuperAdmin(eg.AllowlistList))              // allowlist entries (super_admin, docs/log/20 M3)
+	mux.HandleFunc("POST /api/admin/egress/allowlist", adm.withSuperAdmin(eg.AllowlistAdd))              // add allowlist entry (super_admin)
+	mux.HandleFunc("POST /api/admin/egress/allowlist/{id}/state", adm.withSuperAdmin(eg.AllowlistState)) // approve/retire (super_admin)
+	mux.HandleFunc("GET /api/admin/egress/mode", adm.withSuperAdmin(eg.Mode))                            // read egress mode (super_admin)
+	mux.HandleFunc("PUT /api/admin/egress/mode", adm.withSuperAdmin(eg.Mode))                            // set log-only/enforce (super_admin)
 	// Member face (docs/log/48 §9): "can a workspace reach this MCP server's host, and if not,
 	// let me ask". The write produces a PROPOSED entry only — approval stays super_admin
-	// on the routes above, so this cannot widen egress (egress_member.go).
-	mux.HandleFunc("GET /api/egress/check", eg.withMembership(eg.checkHosts)) // per-host verdict + deployment mode
-	mux.HandleFunc("POST /api/egress/propose", eg.withMembership(eg.propose)) // request an allowlist entry (proposed)
+	// on the routes above, so this cannot widen egress (internal/egresssrv/member.go).
+	mux.HandleFunc("GET /api/egress/check", adm.withMembership(eg.CheckHosts)) // per-host verdict + deployment mode
+	mux.HandleFunc("POST /api/egress/propose", adm.withMembership(eg.Propose)) // request an allowlist entry (proposed)
 }
 
 // Personal Access Tokens (Console-issued) for the MCP endpoint (docs/0006).
 func registerPATRoutes(mux *http.ServeMux, cfg config) {
 	pat := newPATAPI(cfg.mgr)
-	apps := mcpConnectedAPI{memberAuth{cfg.mgr}}
-	mux.HandleFunc("GET /api/mcp-oauth/grants", apps.withIdentity(apps.list))
-	mux.HandleFunc("GET /api/mcp-oauth/grants/{id}/calls", apps.withIdentity(apps.calls))
-	mux.HandleFunc("DELETE /api/mcp-oauth/grants/{id}", apps.withIdentity(apps.revoke))
+	auth, apps := memberAuth{cfg.mgr}, newMCPConnected(cfg.mgr)
+	mux.HandleFunc("GET /api/mcp-oauth/grants", auth.withIdentity(apps.List))
+	mux.HandleFunc("GET /api/mcp-oauth/grants/{id}/calls", auth.withIdentity(apps.Calls))
+	mux.HandleFunc("DELETE /api/mcp-oauth/grants/{id}", auth.withIdentity(apps.Revoke))
 	mux.HandleFunc("GET /api/pat", pat.withIdentity(pat.list))
 	mux.HandleFunc("POST /api/pat", pat.withIdentity(pat.create))
 	mux.HandleFunc("GET /api/pat/{id}/calls", pat.withIdentity(pat.calls))
@@ -467,10 +477,10 @@ func registerMCPRoutes(mux *http.ServeMux, cfg config) {
 	// Registered whether or not the OAuth server is served, so the list can be prepared first.
 	trusted := memberAuth{cfg.mgr}
 	for _, m := range []string{"GET", "PUT", "DELETE"} {
-		mux.HandleFunc(m+" /api/admin/mcp-oauth/trusted-hosts", trusted.withSuperAdmin(oauth.trustedAdmin)) // trusted MCP OAuth client hosts (super_admin, ADR 0118)
+		mux.HandleFunc(m+" /api/admin/mcp-oauth/trusted-hosts", trusted.withSuperAdmin(oauth.TrustedAdmin)) // trusted MCP OAuth client hosts (super_admin, ADR 0118)
 	}
 	if envx.Or("AF_MCP_ENABLED", "") == "true" {
-		oauth.mountMCP(mux, mcpsrv.New(cpDeps{cfg.mgr}))
+		oauth.MountMCP(mux, mcpsrv.New(cpDeps{cfg.mgr}))
 		log.Printf("MCP endpoint enabled at /mcp and %s", mcpsrv.MemoryPath)
 	}
 }
@@ -515,6 +525,9 @@ func registerSessionRoutes(mux *http.ServeMux, cfg config) {
 	rest := proxy.withResolved(proxy.rest)
 	mux.HandleFunc("GET /api/sessions", ws.withResolved(ws.sessionsList))
 	mux.HandleFunc("POST /api/sessions", ws.withResolved(ws.sessionCreate))
+	mux.HandleFunc("POST /api/projects/launch", ws.withResolved(ws.sessionCreate))
+	mux.HandleFunc("POST /api/projects/resume", ws.withResolved(ws.sessionStart))
+	mux.HandleFunc("POST /api/projects/take-up", ws.withResolved(ws.sessionStart))
 	mux.HandleFunc("POST /api/sessions/{name}/fork", ws.withResolved(ws.sessionFork))
 	// Move to another agent kind (ADR 0115). The move and its retry create a session, so they
 	// take fork's route through the quota check; the rest are relayed as they are (sessionRelays).
@@ -547,7 +560,7 @@ func registerSessionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/sessions/{name}/plan-reviewer", jsonSameOriginOnly(rest))
 }
 
-func registerSessionShareRoutes(mux *http.ServeMux, cfg config) {
+func registerSessionShareRoutes(mux *http.ServeMux, cfg config) sessionHandoffAPI {
 	a := newSessionShareAPI(cfg.mgr)
 	mux.HandleFunc("GET /api/session-shares", a.withMembership(a.listOwned))
 	mux.HandleFunc("GET /api/session-share-recipients", a.withMembership(a.searchRecipients))
@@ -585,6 +598,7 @@ func registerSessionShareRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/session-handoff-offers/{id}/give-back", h.withMembership(h.giveBack))
 	mux.HandleFunc("POST /api/session-handoff-offers/{id}/accept", h.withMembership(h.accept))
 	mux.HandleFunc("POST /api/session-handoff-offers/{id}/decline", h.withMembership(h.decline))
+	return h
 }
 
 // Assistant chat (docs/log/19) — headless-CLI LLM chat/translation, proxied to the
@@ -647,30 +661,142 @@ func registerGCPRoutes(mux *http.ServeMux, cfg config) {
 // the allowlist stays out of the picture.
 func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 	wi := newWorkItemsAPI(cfg.mgr)
-	mux.HandleFunc("GET /api/work-items", wi.withResolved(wi.list))
-	mux.HandleFunc("POST /api/work-items/refresh", wi.withResolved(wi.refresh))
+	mux.HandleFunc("GET /api/work-items", wi.onWorkspace(wi.List))
+	mux.HandleFunc("POST /api/work-items/refresh", wi.onWorkspace(wi.Refresh))
 	// Write-back (docs/log/80 §80.10): only once a human has approved the draft. The CP
 	// relays it to the Agent.
-	mux.HandleFunc("POST /api/work-items/comment", wi.withResolved(wi.comment))
-	mux.HandleFunc("POST /api/work-items/detail", wi.withResolved(wi.detail))
+	mux.HandleFunc("POST /api/work-items/comment", wi.onWorkspace(wi.Comment))
+	mux.HandleFunc("POST /api/work-items/detail", wi.onWorkspace(wi.Detail))
 	// The second write-back (ADR 0061, 2026-10-25 note on #2632): a confirmed merge of a GitHub
 	// pull request. Console only; there is deliberately no MCP tool for it.
-	mux.HandleFunc("POST /api/work-items/merge", wi.withResolved(wi.merge))
-	mux.HandleFunc("GET /api/work-items/jira-projects", wi.withResolved(wi.jiraProjectsList))
-	mux.HandleFunc("POST /api/work-items/search", wi.withResolved(wi.search))
-	mux.HandleFunc("GET /api/work-item-queries", wi.withMembership(wi.listQueries))
-	mux.HandleFunc("POST /api/work-item-queries", wi.withMembership(wi.createQuery))
-	mux.HandleFunc("PATCH /api/work-item-queries/{id}", wi.withMembership(wi.updateQuery))
-	mux.HandleFunc("DELETE /api/work-item-queries/{id}", wi.withMembership(wi.deleteQuery))
-	mux.HandleFunc("POST /api/work-item-sessions", wi.withMembership(wi.createSession))
-	mux.HandleFunc("DELETE /api/work-item-sessions/{id}", wi.withMembership(wi.deleteSession))
+	mux.HandleFunc("POST /api/work-items/merge", wi.onWorkspace(wi.Merge))
+	mux.HandleFunc("GET /api/work-items/jira-projects", wi.onWorkspace(wi.JiraProjects))
+	mux.HandleFunc("POST /api/work-items/search", wi.onWorkspace(wi.Search))
+	mux.HandleFunc("GET /api/work-item-queries", wi.withMembership(wi.ListQueries))
+	mux.HandleFunc("POST /api/work-item-queries", wi.withMembership(wi.CreateQuery))
+	mux.HandleFunc("PATCH /api/work-item-queries/{id}", wi.withMembership(wi.UpdateQuery))
+	mux.HandleFunc("DELETE /api/work-item-queries/{id}", wi.withMembership(wi.DeleteQuery))
+	mux.HandleFunc("POST /api/work-item-sessions", wi.withMembership(wi.CreateSession))
+	mux.HandleFunc("DELETE /api/work-item-sessions/{id}", wi.withMembership(wi.DeleteSession))
 }
 
-// The Control Plane's facts for the renewed Assistant (ADR 0159 decision 3). They come from its
-// database alone, so the route never builds, starts or asks a workspace.
-func registerAssistantFactRoutes(mux *http.ServeMux, cfg config) {
-	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: scheduleNotifyStatus, Hidden: isWakeSchedule})
+// The renewed Assistant (ADR 0159). The Control Plane's facts come from its database alone; the main
+// conversation adds what a running Agent answers. None of the routes starts a workspace: the start a member
+// allowed for the daily summary is the scheduler's.
+func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff sessionHandoffAPI) {
+	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: schedsrv.NotifyStatus, Hidden: schedsrv.IsWake})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
+	// assistantBridge answers the member whose Agent asks, by its bridge token.
+	assistantBridge := func(w http.ResponseWriter, r *http.Request) (store.MembershipView, bool) {
+		tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		mid, ok := cfg.mgr.verifyBridge(r.Context(), assistfacts.SignKey(cfg.mgr.tokenSigningRoot()), tok, assistfacts.VerifyToken)
+		var mv store.MembershipView
+		if ok {
+			var err error
+			if mv, ok, err = cfg.mgr.store.GetMembershipByID(r.Context(), mid); err != nil {
+				writeAPIErr(w, internalErr(err))
+				return mv, false
+			}
+		}
+		if !ok {
+			writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid assistant token"})
+		}
+		return mv, ok
+	}
+	mux.HandleFunc("GET /internal/assistant-facts", func(w http.ResponseWriter, r *http.Request) {
+		if mv, ok := assistantBridge(w, r); ok {
+			c.Handle(w, r, store.Identity{}, mv)
+		}
+	})
+	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
+		defer untrack()
+		var ws *resolved
+		find := func(ctx context.Context) (runtime.Runtime, error) {
+			var err error
+			if ws, err = cfg.mgr.existing(ctx, ident, mv); err != nil || ws == nil {
+				return nil, err
+			}
+			return ws.rt, nil
+		}
+		sign := func(body []byte) (string, string) {
+			return memberOriginHeader, cfg.mgr.signAssistantMain(r, ws, body)
+		}
+		audience := func(ctx context.Context, at assistfacts.Place) ([]string, error) {
+			res, aerr := cfg.mgr.resolveByMembership(ctx, ident.ID, mv.MembershipID)
+			if aerr != nil {
+				return nil, fmt.Errorf("%s: %s", aerr.code, aerr.message)
+			}
+			return handoff.launchAudience(r.WithContext(ctx), res, at)
+		}
+		c.HandleMain(w, r.WithContext(ctx), mv, find, audience, sign, agentHTTPClient)
+	}))
+	switches := schedsrv.AssistantSwitches{Store: cfg.mgr.store, Available: func() bool { return schedsrv.Running }, Client: agentHTTPClient, Now: time.Now}
+	// withAgent hands a member's write the workspace it goes to, marked as theirs like a relayed one.
+	withAgent := func(h func(http.ResponseWriter, *http.Request, store.MembershipView, schedsrv.AssistantAgent)) http.HandlerFunc {
+		return memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+			if aerr := memberOriginRequestCheck(r); aerr != nil {
+				writeAPIErr(w, aerr)
+				return
+			}
+			res, err := cfg.mgr.existing(r.Context(), ident, mv)
+			if err != nil {
+				writeAPIErr(w, internalErr(err))
+				return
+			}
+			var agent schedsrv.AssistantAgent
+			if res != nil {
+				agent.RT = res.rt
+				agent.Sign = func(body []byte) (string, string) {
+					return memberOriginHeader, cfg.mgr.signAssistantVoice(res, body)
+				}
+			}
+			h(w, r, mv, agent)
+		})
+	}
+	mux.HandleFunc("GET /api/assistant/wake", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		switches.Get(w, r, mv)
+	}))
+	mux.HandleFunc("POST /api/assistant/wake", withAgent(switches.Set))
+	mux.HandleFunc("POST /api/assistant/voice", withAgent(switches.Voice))
+	mux.HandleFunc("POST /internal/assistant-switches", func(w http.ResponseWriter, r *http.Request) {
+		if mv, ok := assistantBridge(w, r); ok {
+			switches.Internal(w, r, mv.MembershipID)
+		}
+	})
+	mux.HandleFunc("POST /api/assistant/answer", handoff.withExisting(handoff.assistantAnswer))
+	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
+}
+
+// signAssistantMain marks the Control Plane's facts and a press on "New summary" as the member's. "" is
+// no mark: another page than the Console sent the request, or signing is off. The view is answered all
+// the same.
+func (m *manager) signAssistantMain(r *http.Request, res *resolved, body []byte) string {
+	aerr := memberOriginRequestCheck(r)
+	if aerr == nil && res.ws.MembershipID != res.mv.MembershipID {
+		aerr = &apiError{http.StatusForbidden, "forbidden", "not the member's own workspace"}
+	}
+	mark := ""
+	if aerr == nil {
+		mark, aerr = m.memberOriginSign(res, http.MethodPost, "/assistant/main", "", body, time.Now())
+	}
+	if aerr != nil {
+		log.Printf("assistant: the request goes unmarked: %s", aerr.message)
+	}
+	return mark
+}
+
+// signAssistantVoice marks a change of the Assistant's voice as the member's. The caller has checked
+// the request itself. "" is no mark, which the Agent refuses.
+func (m *manager) signAssistantVoice(res *resolved, body []byte) string {
+	if res.ws.MembershipID != res.mv.MembershipID {
+		return ""
+	}
+	mark, aerr := m.memberOriginSign(res, http.MethodPost, "/assistant/voice", "", body, time.Now())
+	if aerr != nil {
+		log.Printf("assistant: the change goes unmarked: %s", aerr.message)
+	}
+	return mark
 }
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {
@@ -678,10 +804,10 @@ func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 }
 
 // Scheduled execution (docs/log/38 + ADR0021) — operator-authored cron/interval/once tasks.
-// Definitions live in the CP DB; the scheduler goroutine (scheduler.go) drives them.
-// Two faces share the same membership-scoped scheduleAPI handlers:
+// Definitions live in the CP DB; the scheduler goroutine (internal/schedsrv/scheduler.go) drives them.
+// Two faces share the same membership-scoped API handlers:
 //   - /internal/* (operator token, session-exempt): the operator MCP writes here via its
-//     AF_SCHEDULE_TOKEN Bearer (schedule_bridge.go). Full CRUD incl. create/update, whose
+//     AF_SCHEDULE_TOKEN Bearer (internal/schedsrv/bridge.go). Full CRUD incl. create/update, whose
 //     NL->spec translation is the operator LLM's job.
 //   - /api/schedules* (gateway member auth, P5 Console GUI): read + manage only (list /
 //     runs / pause / resume / run-now / delete). Create/edit stay operator-only because a
@@ -689,55 +815,57 @@ func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 //
 // The member handlers take (w, r, mv); scheduleMember adapts withMembership's (id, mv) form.
 func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
-	s := newScheduleAPI(cfg.mgr)
-	mux.HandleFunc("GET /internal/schedules", s.withScheduleToken(s.list))
-	mux.HandleFunc("POST /internal/schedules", s.withScheduleToken(s.create))
-	// The one token write that is not held: the CP builds the whole row (schedule_limit_resume.go).
-	mux.HandleFunc("POST /internal/schedules/limit-resume", s.withScheduleToken(s.createLimitResume))
+	s := schedsrv.NewAPI(newScheduleCP(cfg.mgr))
+	auth := memberAuth{cfg.mgr}
+	tp := newTeamsPermissionAPI(cfg.mgr)
+	mux.HandleFunc("GET /internal/schedules", s.WithToken(s.List))
+	mux.HandleFunc("POST /internal/schedules", s.WithToken(s.Create))
+	// The one token write that is not held: the CP builds the whole row (internal/schedsrv/schedule.go).
+	mux.HandleFunc("POST /internal/schedules/limit-resume", s.WithToken(s.CreateLimitResume))
 	// The booking of a request whose answer the Agent lost (#6941).
-	mux.HandleFunc("GET /internal/schedules/limit-resume", s.withScheduleToken(s.limitResumeByOp))
-	mux.HandleFunc("PATCH /internal/schedules/{id}", s.withScheduleToken(s.update))
-	mux.HandleFunc("DELETE /internal/schedules/{id}", s.withScheduleToken(s.delete))
-	mux.HandleFunc("DELETE /internal/schedules/{id}/unless-paused", s.withScheduleToken(s.deleteUnlessPaused))
-	mux.HandleFunc("DELETE /internal/schedules/{id}/limit-resume", s.withScheduleToken(s.deleteLimitResume))
-	mux.HandleFunc("POST /internal/schedules/{id}/pause", s.withScheduleToken(s.pause))
-	mux.HandleFunc("POST /internal/schedules/{id}/resume", s.withScheduleToken(s.resume))
-	mux.HandleFunc("POST /internal/schedules/{id}/run-now", s.withScheduleToken(s.runNow))
-	mux.HandleFunc("GET /internal/schedules/{id}/runs", s.withScheduleToken(s.runs))
+	mux.HandleFunc("GET /internal/schedules/limit-resume", s.WithToken(s.LimitResumeByOp))
+	mux.HandleFunc("PATCH /internal/schedules/{id}", s.WithToken(s.Update))
+	mux.HandleFunc("DELETE /internal/schedules/{id}", s.WithToken(s.Delete))
+	mux.HandleFunc("DELETE /internal/schedules/{id}/unless-paused", s.WithToken(s.DeleteUnlessPaused))
+	mux.HandleFunc("DELETE /internal/schedules/{id}/limit-resume", s.WithToken(s.DeleteLimitResume))
+	mux.HandleFunc("POST /internal/schedules/{id}/pause", s.WithToken(s.Pause))
+	mux.HandleFunc("POST /internal/schedules/{id}/resume", s.WithToken(s.Resume))
+	mux.HandleFunc("POST /internal/schedules/{id}/run-now", s.WithToken(s.RunNow))
+	mux.HandleFunc("GET /internal/schedules/{id}/runs", s.WithToken(s.Runs))
 	// Whether a booking has run and how it ended, read by the Agent's usage-limit resume (#5693).
-	mux.HandleFunc("GET /internal/schedules/{id}/outcome", s.withScheduleToken(s.outcome))
+	mux.HandleFunc("GET /internal/schedules/{id}/outcome", s.WithToken(s.Outcome))
 	// The Agent's report that a fired run's prompt was dropped before it ran (#1257).
-	mux.HandleFunc("POST /internal/schedules/{id}/runs/not-executed", s.withScheduleToken(s.runNotExecuted))
+	mux.HandleFunc("POST /internal/schedules/{id}/runs/not-executed", s.WithToken(s.RunNotExecuted))
 	// The Agent's report that a run answered with the silent sentinel (#1560).
-	mux.HandleFunc("POST /internal/schedules/{id}/runs/silent", s.withScheduleToken(s.runSilent))
+	mux.HandleFunc("POST /internal/schedules/{id}/runs/silent", s.WithToken(s.RunSilent))
 	// The hidden wake-only target of ADR 0133 §7: booked and cancelled by the Agent's watch engine,
-	// never listed or reachable through the schedule routes above (schedule.go, scheduler_wake.go).
-	mux.HandleFunc("POST /internal/wakes", s.withScheduleToken(s.createWake))
-	mux.HandleFunc("DELETE /internal/wakes/{id}", s.withScheduleToken(s.deleteWake))
+	// never listed or reachable through the schedule routes above (internal/schedsrv).
+	mux.HandleFunc("POST /internal/wakes", s.WithToken(s.CreateWake))
+	mux.HandleFunc("DELETE /internal/wakes/{id}", s.WithToken(s.DeleteWake))
 
 	// Console member routes (P5): the logged-in member manages their own schedules. No
 	// create here — authoring a schedule from natural language is the operator's NL->spec
 	// translation. update IS exposed (P5.2 detail/edit modal): the Console form edits the
 	// STRUCTURED fields directly (spec_kind/spec/tz/label/prompt/wake/agent/model), which
 	// needs no NL translation — the same structured patch the operator's update tool sends.
-	mux.HandleFunc("GET /api/schedules", scheduleMember(s, s.list))
-	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(s, s.runs))
-	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(s, s.update))
-	mux.HandleFunc("POST /api/schedules/{id}/approve", scheduleMember(s, s.approve))
-	mux.HandleFunc("POST /api/schedules/{id}/pause", scheduleMember(s, s.pause))
-	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(s, s.resume))
-	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(s, s.runNow))
-	mux.HandleFunc("DELETE /api/schedules/{id}", scheduleMember(s, s.delete))
+	mux.HandleFunc("GET /api/schedules", scheduleMember(auth, s.List))
+	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(auth, s.Runs))
+	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(auth, s.Update))
+	mux.HandleFunc("POST /api/schedules/{id}/approve", scheduleMember(auth, s.Approve))
+	mux.HandleFunc("POST /api/schedules/{id}/pause", scheduleMember(auth, s.Pause))
+	mux.HandleFunc("POST /api/schedules/{id}/resume", scheduleMember(auth, s.Resume))
+	mux.HandleFunc("POST /api/schedules/{id}/run-now", scheduleMember(auth, s.RunNow))
+	mux.HandleFunc("DELETE /api/schedules/{id}", scheduleMember(auth, s.Delete))
 	// The permission to post to Teams without a card (ADR 0154 decision 8): member only, on purpose.
-	mux.HandleFunc("GET /api/schedules/{id}/teams-permission", scheduleMember(s, s.teamsPermission))
-	mux.HandleFunc("DELETE /api/schedules/{id}/teams-permission", scheduleMember(s, s.stopTeamsPermission))
+	mux.HandleFunc("GET /api/schedules/{id}/teams-permission", scheduleMember(auth, tp.teamsPermission))
+	mux.HandleFunc("DELETE /api/schedules/{id}/teams-permission", scheduleMember(auth, tp.stopTeamsPermission))
 }
 
 // scheduleMember wraps a membership-scoped schedule handler in the gateway member auth so
 // the Console can reach it, dropping the Identity that withMembership also resolves (the
 // schedule handlers key everything off mv.MembershipID).
-func scheduleMember(s scheduleAPI, h func(http.ResponseWriter, *http.Request, store.MembershipView)) http.HandlerFunc {
-	return s.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+func scheduleMember(auth memberAuth, h func(http.ResponseWriter, *http.Request, store.MembershipView)) http.HandlerFunc {
+	return auth.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
 		h(w, r, mv)
 	})
 }
@@ -829,17 +957,17 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	// only in the Agent process's memory, so a wake-triggered task swap mid-flow
 	// silently drops it otherwise.
 	restLogin := proxy.withResolved(proxy.restLoginFlow)
-	// OAuth sign-in for MCP servers that require it (ADR 0119 P2, oauth_mcp_client.go). start
+	// OAuth sign-in for MCP servers that require it (ADR 0119 P2, internal/mcpsignin). start
 	// and disconnect are CP handlers (state, session binding, audit); status and the member's
 	// client id are plain proxies. The Agent's /oauth/callback is never proxied from the Console.
-	withRes := proxy.withResolved
-	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/start", withRes(cfg.handleMCPClientOAuthStart))
-	mux.HandleFunc("DELETE /api/mcp-servers/{id}/oauth", withRes(cfg.handleMCPClientOAuthDisconnect))
+	withRes, signIn := proxy.withResolved, newMCPSignIn(cfg)
+	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/start", withRes(onSignInWorkspace(signIn.Start)))
+	mux.HandleFunc("DELETE /api/mcp-servers/{id}/oauth", withRes(onSignInWorkspace(signIn.Disconnect)))
 	// The callback sits under the auth-exempt /oauth2/ prefix and gates on the session itself.
 	// The CIMD document is exempted by its exact path: nothing else under /oauth/ is public.
-	mux.HandleFunc("GET "+mcpClientOAuthCallbackPath, cfg.handleMCPClientOAuthCallback)
-	exemptExact(mcpClientOAuthCIMDPath)
-	mux.HandleFunc("GET "+mcpClientOAuthCIMDPath, cfg.handleMCPClientOAuthCIMD)
+	mux.HandleFunc("GET "+mcpsignin.CallbackPath, signIn.Callback)
+	exemptExact(mcpsignin.CIMDPath)
+	mux.HandleFunc("GET "+mcpsignin.CIMDPath, signIn.CIMD)
 	// A Bitbucket connect or disconnect changes what the member may post, so the cached
 	// posting capability is withdrawn on both sides of the Agent's answer (#2709).
 	bbReset := proxy.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
@@ -847,9 +975,9 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 			rest(w, r)
 			return
 		}
-		resetWorkItemCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
+		workitemsrv.ResetCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
 		rest(w, r)
-		resetWorkItemCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
+		workitemsrv.ResetCommentCapability(r.Context(), cfg.mgr.store, res.mv.MembershipID)
 	})
 	// A member may mark an MCP server as a watch source only while the tenant allows it (ADR 0133
 	// §8); the Agent enforces the switch too.
@@ -861,17 +989,18 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	// the tenant's, and the tenant's row lives in the CP's database. GitHub's device
 	// flow used to be proxied to the Agent (restLogin), which is why the paths keep
 	// their shape — the Console calls exactly the same two endpoints.
-	mux.HandleFunc("POST /api/connections/git/github/oauth/start", cfg.handleGithubDeviceStart)
-	mux.HandleFunc("POST /api/connections/git/github/oauth/poll", cfg.handleGithubDevicePoll)
-	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", cfg.handleBitbucketOAuthStart)
-	mux.HandleFunc("GET /api/oauth/bitbucket/callback", cfg.handleBitbucketOAuthCallback)
-	mux.HandleFunc("GET /api/oauth/jira/callback", cfg.handleJiraOAuthCallback)
-	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(cfg.handleTeamsOAuthStart))
+	conn := cfg.connections()
+	mux.HandleFunc("POST /api/connections/git/github/oauth/start", conn.GitHubStart)
+	mux.HandleFunc("POST /api/connections/git/github/oauth/poll", conn.GitHubPoll)
+	mux.HandleFunc("GET /api/connections/git/bitbucket/oauth/start", conn.BitbucketStart)
+	mux.HandleFunc("GET /api/oauth/bitbucket/callback", conn.BitbucketCallback)
+	mux.HandleFunc("GET /api/oauth/jira/callback", conn.JiraCallback)
+	mux.HandleFunc("POST /api/connections/teams/oauth/start", withRes(onSignInWorkspace(cfg.teams().Start)))
 	mux.HandleFunc("DELETE /api/connections/teams", proxy.withResolved(cfg.teamsDisconnect(rest)))
 	mux.HandleFunc("POST /api/connections/teams/confirm", proxy.withResolved(cfg.teamsConfirm(rest)))
 	// Beside its GET and DELETE in registerScheduleRoutes; this one asks the Agent for the destination.
-	mux.HandleFunc("PUT /api/schedules/{id}/teams-permission", withRes(cfg.giveTeamsPermission(newScheduleAPI(cfg.mgr))))
-	mux.HandleFunc("GET "+teamsOAuthCallbackPath, cfg.handleTeamsOAuthCallback)
+	mux.HandleFunc("PUT /api/schedules/{id}/teams-permission", withRes(cfg.giveTeamsPermission(newTeamsPermissionAPI(cfg.mgr))))
+	mux.HandleFunc("GET "+teamssignin.CallbackPath, cfg.teams().Callback)
 	// Which OAuth buttons this member's tenant can offer (docs/log/71 §71.4). CP-native and
 	// separate from GET /api/connections on purpose: that one is proxied to the Agent
 	// and answers 502 while the workspace is stopped, which is exactly when this tab is
@@ -885,8 +1014,8 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	gob := newGitOAuthBridgeAPI(cfg.mgr)
 	mux.HandleFunc("POST /internal/git-oauth/bitbucket/refresh", gob.withGitOAuthToken(gob.refreshBitbucket))
 	mux.HandleFunc("POST /internal/git-oauth/jira/refresh", gob.withGitOAuthToken(gob.refreshJira))
-	mux.HandleFunc("POST /internal/teams/oauth/token", gob.withGitOAuthToken(gob.teamsToken))
-	mux.HandleFunc("GET /internal/teams/app", gob.withGitOAuthToken(gob.teamsAppState))
+	mux.HandleFunc("POST /internal/teams/oauth/token", gob.withGitOAuthToken(cfg.teams().Token))
+	mux.HandleFunc("GET /internal/teams/app", gob.withGitOAuthToken(cfg.teams().AppState))
 	// Posts of a schedule the member permitted beforehand (teams_permission.go).
 	mux.HandleFunc("POST /internal/teams/posts/claim", gob.withGitOAuthToken(gob.teamsClaim))
 	mux.HandleFunc("POST /internal/teams/posts/{id}/report", gob.withGitOAuthToken(gob.teamsReport))
@@ -942,8 +1071,8 @@ func registerConnectionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /api/connections/codex/device/poll", restLogin)
 	// OAuth (docs/log/80 §80.17): the CP builds the authorize URL on start, then receives
 	// the callback and passes the token to the Agent (same shape as Bitbucket,
-	// oauth_jira.go). Only the site choice is a Console -> Agent proxy.
-	mux.HandleFunc("POST /api/connections/jira/oauth/start", cfg.handleJiraOAuthStart)
+	// internal/connectsrv). Only the site choice is a Console -> Agent proxy.
+	mux.HandleFunc("POST /api/connections/jira/oauth/start", conn.JiraStart)
 }
 
 // Internal git provider (docs/reference/internal-git-provider, ADR 0010).
@@ -1156,7 +1285,7 @@ func (d watchDeps) TeamsClientID(ctx context.Context, tenantID string) (string, 
 }
 func (d watchDeps) AgentClient() *http.Client { return agentHTTPClient }
 func (d watchDeps) RecordPRRead(ctx context.Context, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
-	return recordWatchPRRead(ctx, d.m.store, membershipID, key, r, readAt)
+	return workitemsrv.RecordWatchPRRead(ctx, d.m.store, membershipID, key, r, readAt)
 }
 func (d watchDeps) AgentEndpoint(ws store.Workspace) (string, string) {
 	rt := d.m.runtimeFor(ws, noSecretKeys)

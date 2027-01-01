@@ -192,6 +192,17 @@ describe("RepoRow ▼ quick-launch menu", () => {
     useWorkspaceStore.setState({ state: "…" });
   });
 
+  it("closes when a scroll moves the row, and hands focus back to ▼", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    await openCaret();
+    const caret = host.querySelector<HTMLButtonElement>(".launch-caret")!;
+    items()[0].focus();
+    vi.spyOn(host.querySelector<HTMLElement>(".launch-wrap")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+    await act(async () => { host.dispatchEvent(new Event("scroll")); });
+    expect(document.querySelector(".launch-menu")).toBeNull();
+    expect(document.activeElement).toBe(caret);
+  });
+
   it("lists the kinds and no studio entry or separator while there is no image engine", async () => {
     useWorkspaceStore.setState({ state: "running" });
     await openCaret();
@@ -209,6 +220,34 @@ describe("RepoRow ▼ quick-launch menu", () => {
     await act(async () => items().at(-1)!.click());
     expect(document.querySelector(".launch-menu")).toBeNull();
     await vi.waitFor(() => expect(document.body.textContent).toContain("studio-modal:app@wip-x"));
+  });
+});
+
+describe("RepoRow right-click menu under a scroll", () => {
+  const menu = () => document.querySelector(".repo-ctxmenu");
+  const moveRow = () =>
+    vi.spyOn(host.querySelector<HTMLElement>(".repo-row")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+  const scroll = () => act(async () => { host.dispatchEvent(new Event("scroll")); });
+
+  it("closes when a scroll moves the row, and hands focus back without scrolling to it", async () => {
+    await render(WT);
+    const card = host.querySelector<HTMLElement>(".repo-card")!;
+    card.focus();
+    await openMenu();
+    menuItems()[0].focus();
+    const focus = vi.spyOn(card, "focus");
+    moveRow();
+    await scroll();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(card);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("stays open while the row does not move, as when its heading is pinned", async () => {
+    await render(WT);
+    await openMenu();
+    await scroll();
+    expect(menu()).not.toBeNull();
   });
 });
 

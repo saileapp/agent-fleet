@@ -7,6 +7,9 @@ package main
 const (
 	errCodeQuotaSessions = "quota_sessions"
 
+	// A write that names another user than the one signed in (internal/writegate emits the literal).
+	errCodeSignedInAsOther = "signed_in_as_other"
+
 	// The owner's workspace is running but its session catalog could not be read
 	// (catalogSyncAPIError). Distinct from workspace_not_running, which sends the owner to
 	// start a workspace that is already up.
@@ -99,7 +102,7 @@ const (
 	// the button again may fix.
 	errCodeEngineDiscoverUnsupported = "engine_discover_unsupported"
 	errCodeEngineDiscoverUnreachable = "engine_discover_unreachable"
-	// The Civitai Red search source (engine_civitai_red.go). Two codes because the two refusals
+	// The Civitai Red search source (internal/engineadmin/civitai_red.go). Two codes because the two refusals
 	// are answered by different people: `off` is a search for a source this deployment does not
 	// offer, which a granted tenant_admin can reach and whose answer is "not here"; `unavailable`
 	// is an attempt to MOVE the switch on a deployment that has none, and the reader's next act

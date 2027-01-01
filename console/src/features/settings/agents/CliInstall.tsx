@@ -11,10 +11,10 @@ import { startCliInstall } from "./agentsApi.ts";
 const getInstall = { grok: getGrokInstall, kiro: getKiroInstall, muse: getMuseInstall } as const;
 
 // On-demand CLI install and update for the harnesses whose binary is not in the image (Grok Build,
-// Kiro, Muse Code), drawn on the harness's Agents card. The sign-in that needs the binary stays on Model
-// credentials. The Agent runs the install in the background and GET reports state=installing
-// while it does, so a remount (switching tabs mid-download) resumes the progress from that
-// answer instead of offering a second install.
+// Kiro, Muse Code), drawn on the agent's page above the sign-in that needs the binary. The Agent
+// runs the install in the background and GET reports state=installing while it does, so a remount
+// (switching tabs mid-download) resumes the progress from that answer instead of offering a second
+// install.
 //
 // Nothing is drawn until the first GET answers: an unknown install state must not read as "not
 // installed" and put an install button in front of a member who has the binary. `supported` is the
@@ -73,7 +73,7 @@ export function CliInstall({ kind, running, supported }: { kind: CliInstallKind;
           polling.current = false;
           setInst(p); // the answer already carries the new version facts: no flash of the old state
           setInstalling(null);
-          reload(); // Model credentials now sees the binary
+          reload(); // the sign-in card now sees the binary
           return { stop: true };
         }
         if (p && p.state === "error") {
@@ -132,7 +132,7 @@ export function CliInstall({ kind, running, supported }: { kind: CliInstallKind;
   if (!missing && !update && installing === null) return null;
 
   return (
-    <div className="p-body" data-testid={`cli-install-${kind}`}>
+    <div className="p-body" data-testid={`cli-install-${kind}`} data-settings-item={`agents.${kind}.install`}>
       {installing === "installing" ? (
         <p className="ps-note ps-note-warn">{tr(updateKind ? `agents.${updateKind}_updating` : `agents.${kind}_installing`)}</p>
       ) : (

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudlogin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
@@ -86,12 +87,29 @@ type Fact struct {
 	ObservedAt string `json:"observedAt"`
 	Seen       string `json:"seen"`
 
+	// EndedAt is the end of the turn a "turn_failed" is about, in the form of status.WorkEnd.At.
+	EndedAt string `json:"-"`
+	// Work is where work on a pull request can start, nil when no single working copy follows from it.
+	Work *Work `json:"-"`
+	// Answer is the question of a session that one press can answer, nil when the session has to be opened.
+	Answer *sessionx.AskOffer `json:"-"`
+
 	source string
 	mark   mark
 	// unknown are the reasons this observation could not judge: their absence says nothing (ledger.go).
 	unknown []string
 	// superseded: a newer read of the subject was told before, and its place is a gap (Ledger.version).
 	superseded bool
+}
+
+// Work is the working copy that has a pull request's branch checked out.
+type Work struct {
+	// Session is the newest session of the pull request there.
+	Session string
+	Folder  string
+	Branch  string
+	// Beside counts the sessions that run there now, none of them busy.
+	Beside int
 }
 
 // SessionRef names a session and the label the Console shows for it.
@@ -125,7 +143,8 @@ type Snapshot struct {
 	Facts       []Fact    `json:"facts"`
 	Sources     []Source  `json:"sources"`
 	Extracts    []Extract `json:"extracts,omitempty"`
-	// ExtractsLeft counts the sessions that would have had an extract but for the limit.
+	// ExtractsLeft counts the sessions left out because of the limits, some of them without
+	// knowing whether they had anything to quote.
 	ExtractsLeft int `json:"extractsLeft,omitempty"`
 }
 
@@ -136,6 +155,13 @@ type Reads struct {
 	Ask      func(m session.Meta, alive bool) (sessionx.Ask, bool)
 	// TurnEnd is the end of the session's newest turn as recorded or observed.
 	TurnEnd func(m session.Meta) status.TurnEndRead
+	// TurnStart is when the session's newest turn started, "" when none was seen.
+	TurnStart func(m session.Meta) string
+	// Answer is the final text of the session's newest turn. has is false for a kind that cannot
+	// prove one, read is false when its log could not be read far enough to tell.
+	Answer func(m session.Meta) (ans agents.FinalAnswer, read, has bool)
+	// Conversation names the conversation Answer reads.
+	Conversation func(m session.Meta) string
 	// Current reports that m still names a session of this workspace: not moved, archived, retired
 	// or replaced since m was read.
 	Current func(m session.Meta) bool
@@ -211,6 +237,11 @@ func (c *Collector) Collect(ctx context.Context, extracts bool) (Snapshot, error
 }
 
 func (c *Collector) collect(ctx context.Context, extracts bool) (Snapshot, error) {
+	unlock, err := c.reads.Ledger.lock()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer unlock()
 	// The turn and the end of ctx can come together, and the list below does things (it stamps, it
 	// tells): nothing of it for a caller who has gone.
 	if err := ctx.Err(); err != nil {

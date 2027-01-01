@@ -1,6 +1,6 @@
 // The Active view (ADR 0145): which sessions it lists, under which heading, and what a folded
 // parent says.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Session } from "../../types/session.ts";
@@ -46,7 +46,9 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("../repos/store.ts");
 const { spacesOwner, useSpacesStore } = await import("../spaces/store.ts");
+const { useFilesStore } = await import("../files/store.ts");
 const { setSettings } = await import("../../lib/settings.ts");
+const { useProjectsStore } = await import("../projects/store.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -85,6 +87,7 @@ beforeEach(() => {
   setSettings({ workingSets: [], workingSetActive: "" });
   // The default state is unsettled ("…"): each test says what it needs.
   useWorkspaceStore.setState({ state: "running" });
+  useProjectsStore.setState({ owner: null, projects: null, error: "" });
   // The names are the Sessions view's to ask for; this view only reads what is there.
   useSpacesStore.setState({ spaces: LIST.spaces, owner: spacesOwner(), failures: 0, failOwner: "" });
   setFoldScope({ user: "u", tenant: "t1" });
@@ -208,6 +211,38 @@ describe("ActiveSection", () => {
     setSettings({ workingSets: [{ id: "w1", name: "Mine", repos: [], convs: [], sessions: [], schedules: [] }], workingSetActive: "w1" });
     await render([sess("old", { repo: "app", alive: false })]);
     expect(host.querySelector(".section-empty")?.textContent).toContain("The workspace is stopped");
+  });
+
+  it("groups a project's sessions with a button that opens its pane, and folds by the project's id", async () => {
+    useProjectsStore.setState({
+      owner: foldScopeKey(),
+      projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "", pause: { at: "2026-12-01T00:00:00Z", lifted: "", stopping: false, stopped: [] } }],
+    });
+    await render([
+      sess("lead", { projectId: "prj_1", coordinator: true, alive: false }),
+      sess("worker", { repo: "app", projectId: "prj_1" }),
+      sess("plain", { repo: "app" }),
+    ]);
+    expect(heads()).toEqual(["Shop", "app"]);
+    expect(cards()).toEqual(["lead", "worker", "plain"]);
+    const group = host.querySelector<HTMLElement>('[data-active-group="p:prj_1"]')!;
+    expect(group.querySelector(".act-gfold")!.getAttribute("aria-label")).toContain("Paused");
+    // A worker's card names its repository, which the project heading does not.
+    expect([...group.querySelectorAll(".ovw-project")].map((e) => e.textContent)).toEqual(["app"]);
+    await act(async () => group.querySelector<HTMLButtonElement>('button[aria-label="Open Shop\'s pane"]')!.click());
+    const views = useLayoutStore.getState().layout.cols.flatMap((c) => c.cells.flatMap((x) => x.views.map((v) => v.content)));
+    expect(views).toContainEqual({ kind: "project", projectId: "prj_1" });
+
+    await act(async () => group.querySelector<HTMLButtonElement>(".act-gfold")!.click());
+    expect(cards()).toEqual(["plain"]);
+    expect(JSON.parse(readFoldValue(ACTIVE_GROUPS_FOLDED_KEY) || "[]")).toEqual(["p:prj_1"]);
+  });
+
+  it("draws a stopped workspace without project groups", async () => {
+    useProjectsStore.setState({ owner: foldScopeKey(), projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "" }] });
+    useWorkspaceStore.setState({ state: "stopped" });
+    await render([sess("worker", { repo: "app", projectId: "prj_1", alive: false, stoppedAt: new Date().toISOString() })]);
+    expect(heads()).toEqual(["app"]);
   });
 
   it("asks the server for nothing", async () => {
@@ -453,6 +488,17 @@ describe("ActiveSection", () => {
       expect(document.activeElement).toBe(mainButton());
     });
 
+    it("closes the ▼ menu when a scroll moves the heading, and hands focus back to ▼", async () => {
+      await render(inSpace);
+      await act(async () => caretButton().click());
+      expect(kindItems()).not.toHaveLength(0);
+      vi.spyOn(heading().querySelector<HTMLElement>(".launch-split")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+      await act(async () => { host.dispatchEvent(new Event("scroll")); });
+      expect(kindItems()).toHaveLength(0);
+      expect(caretButton().getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(caretButton());
+    });
+
     it("quick-launches a kind into the space, in a split pane on Ctrl-click, leaving the fold alone", async () => {
       rail.launchKinds = ["claude", "shell", "ssm"];
       await render(inSpace);
@@ -613,6 +659,34 @@ describe("ActiveSection", () => {
       expect(document.activeElement).toBe(cloneItems()[0]);
       return button;
     }
+
+    it.each(["main", "caret"] as const)("closes the clone menu of %s when a scroll moves the heading", async (part) => {
+      const button = await openCloneMenu(part);
+      vi.spyOn(host.querySelector<HTMLElement>(".launch-split")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+      await act(async () => { host.dispatchEvent(new Event("scroll")); });
+      expect(anyMenu()).toBe(0);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(button);
+    });
+
+    it("closes the kind menu when a scroll moves the heading, and hands focus back to ▼", async () => {
+      useReposStore.setState({ repos: [worktree, base] });
+      await render([sess("wt", { repo: worktree.name, worktree: true })]);
+      await act(async () => caretButton().click());
+      expect(kindItems()).not.toHaveLength(0);
+      vi.spyOn(host.querySelector<HTMLElement>(".launch-split")!, "getBoundingClientRect").mockReturnValue({ top: -40, left: 0 } as DOMRect);
+      await act(async () => { host.dispatchEvent(new Event("scroll")); });
+      expect(anyMenu()).toBe(0);
+      expect(document.activeElement).toBe(caretButton());
+    });
+
+    it("marks the headings with a launch button, which wrap their counts, and no other", async () => {
+      useReposStore.setState({ repos: [worktree, base] });
+      await render([sess("wt", { repo: worktree.name, worktree: true }), sess("sp", { space: "q3-abcdef" }), sess("home")]);
+      const titles = [...host.querySelectorAll(".act-gtitle")];
+      expect(titles).toHaveLength(3);
+      for (const title of titles) expect(title.classList.contains("act-gtitle--launch")).toBe(!!title.querySelector(".launch-split"));
+    });
 
     it("is the Repositories row's split button: same classes, play icon, Launch label and a caret", async () => {
       useReposStore.setState({ repos: [worktree, base] });
@@ -1489,5 +1563,101 @@ describe("ActiveSection", () => {
       await render(list);
       expect(host.querySelector(".ui-section-count")?.textContent).toBe("1");
     });
+  });
+});
+
+// #7522: a space heading has its own menu, with the folder entries of the Sessions view's row.
+describe("Active space heading menu", () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  beforeEach(() => {
+    writeText.mockClear();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    useFilesStore.setState({ reveal: { path: null, n: 0, focus: false } });
+  });
+  const inSpace = () => render([sess("sp", { space: "q3-abcdef" })]);
+  const menu = () => document.body.querySelector(".act-gmenu");
+  const items = () => [...document.body.querySelectorAll<HTMLButtonElement>(".act-gmenu [role=menuitem]")];
+  const item = (label: string) => items().find((b) => b.textContent?.trim() === label)!;
+  const rightClick = () =>
+    act(async () => {
+      host.querySelector(".act-gtitle")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    });
+  const click = async (label: string) => {
+    await act(async () => item(label).click());
+    await flush();
+  };
+
+  it("copies the space's path and its folder name, and opens the folder", async () => {
+    await inSpace();
+    await rightClick();
+    expect(items().map((b) => b.textContent?.trim())).toEqual(["Open the folder", "Copy the path", "Copy the directory name"]);
+    expect(menu()?.getAttribute("aria-label")).toContain("Q3 report");
+    await click("Copy the path");
+    expect(writeText).toHaveBeenLastCalledWith("/home/dev/spaces/q3-abcdef");
+    expect(menu()).toBeNull();
+    await rightClick();
+    await click("Copy the directory name");
+    expect(writeText).toHaveBeenLastCalledWith("q3-abcdef");
+    await rightClick();
+    await click("Open the folder");
+    expect(useFilesStore.getState().reveal.path).toBe("spaces/q3-abcdef");
+  });
+
+  it("opens from the Menu key on the heading", async () => {
+    await inSpace();
+    await act(async () => {
+      host.querySelector(".act-gfold")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true }));
+    });
+    expect(item("Copy the path")).toBeTruthy();
+  });
+
+  it("still copies while the workspace is stopped, but does not open the folder", async () => {
+    useWorkspaceStore.setState({ state: "stopped" });
+    await render([sess("sp", { space: "q3-abcdef", alive: false, stoppedAt: new Date().toISOString() })]);
+    await rightClick();
+    expect(item("Open the folder").disabled).toBe(true);
+    await click("Copy the path");
+    expect(writeText).toHaveBeenLastCalledWith("/home/dev/spaces/q3-abcdef");
+  });
+
+  it("offers only the folder name for a space the list does not name", async () => {
+    useSpacesStore.setState({ spaces: [] });
+    await inSpace();
+    await rightClick();
+    expect(item("Open the folder").disabled).toBe(true);
+    expect(item("Copy the path").disabled).toBe(true);
+    expect(item("Copy the directory name").disabled).toBe(false);
+  });
+
+  it("does not open from the Launch menu's portal", async () => {
+    rail.launchKinds = ["claude", "codex"];
+    await inSpace();
+    await act(async () => host.querySelector<HTMLElement>(".act-gtitle .launch-caret")!.click());
+    const launch = document.body.querySelector<HTMLElement>('.launch-menu [role^="menuitem"]')!;
+    await act(async () => {
+      launch.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      launch.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true }));
+    });
+    expect(menu()).toBeNull();
+  });
+
+  it("closes when its heading leaves the list", async () => {
+    await inSpace();
+    await rightClick();
+    await render([sess("home")]);
+    expect(menu()).toBeNull();
+  });
+
+  it("moves the focus on when the focused item turns disabled", async () => {
+    // The roving hook skips items with no layout box, which in jsdom is every one.
+    const layout = vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) {
+      return this.parentElement;
+    });
+    onTestFinished(() => layout.mockRestore());
+    await render([sess("sp", { space: "q3-abcdef", alive: false, stoppedAt: new Date().toISOString() })]);
+    await rightClick();
+    expect(document.activeElement).toBe(item("Open the folder"));
+    await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+    expect(document.activeElement).toBe(item("Copy the path"));
   });
 });

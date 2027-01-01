@@ -73,6 +73,9 @@ func RunSessionStatusHook(args []string) {
 	var codexTurn string
 	if sid == "" || codexMarker {
 		in := decodeHookStdin()
+		if codexMarker && in.agentID != "" && state == "idle" {
+			return // a subagent stopped: the session's own turn goes on
+		}
 		if codexMarker {
 			// codex: status stays keyed by the baked-in slot sid; only capture codex's
 			// own session id for `codex resume`. The question/plan/permission payloads
@@ -206,7 +209,14 @@ func RunSessionStatusHook(args []string) {
 		if h.agentID == "" {
 			status.ResetCalls(sid)
 		}
-		status.PersistTurnEndFor(sid, state, turnEndReasonFor(notifyState), turnPromptID(sid, h))
+		end := status.EndedTurn{Reason: turnEndReasonFor(notifyState), PromptID: turnPromptID(sid, h)}
+		if codexTurn != "" { // "" for a subagent's hook
+			end.Turn = codexTurn
+			if end.Reason == "" && status.FirstWorkOpen(sid) {
+				end.Question = openQuestionOf(sid)
+			}
+		}
+		status.PersistEndedTurn(sid, state, end)
 		if !codexMarker {
 			// A finished turn means the transcript has real content; a later missing jsonl is
 			// then a deletion, not a session that never talked (claude.ErrTranscriptLost).
@@ -332,10 +342,11 @@ func RecordTurnOutcome(sid string, endedAt time.Time, reason string, run agents.
 }
 
 func RecordSessionNotification(sid, previous, state, turnText string) {
-	RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, "")
+	RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, agents.TurnEnd{})
 }
 
-func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, endedAt string) {
+func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText string, end agents.TurnEnd) {
+	endedAt := end.At
 	kind := ""
 	reason := ""
 	switch {
@@ -488,7 +499,12 @@ func RecordSessionNotificationWithTurnEnd(sid, previous, state, turnText, endedA
 					key = ev.CreatedAt
 				}
 			}
-			_ = notice.PutOnce("answer-ready:"+m.Name+":"+key, ev)
+			key = "answer-ready:" + m.Name + ":" + key
+			// A turn that failed or was cut off closes the questions it asked.
+			if reason == "" && notifyTurnEndOnQuestion(m, end, key, ev) {
+				break
+			}
+			_ = notice.PutOnce(key, ev)
 		default:
 			_ = notice.Put(ev)
 		}

@@ -101,6 +101,8 @@ type CP interface {
 	TenantSel(r *http.Request) string
 
 	// --- CP→Agent ---------------------------------------------------------------
+	// AgentTextWhole also reports whether the complete response arrived within the relay cap.
+	AgentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error)
 	// AgentText performs an authenticated CP→Agent request and returns the body.
 	AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error)
 
@@ -136,7 +138,7 @@ type CP interface {
 	MemoDelete(ctx context.Context, membershipID, id string) error
 
 	// --- Policy and primary sources (a copy becomes a second source of truth) ---
-	// ScopeRank is the PAT scope ladder (pat.go). Taken from the CP because a tier
+	// ScopeRank is the PAT scope ladder (internal/patscope). Taken from the CP because a tier
 	// inserted there must move this package's tool visibility with it.
 	ScopeRank(scope string) int
 	// HashPAT is the PAT storage hash. Taken from the CP for the same reason a
@@ -144,7 +146,7 @@ type CP interface {
 	HashPAT(token string) string
 	// TenantLimits parses tenant.limits JSON. mcpsrv only reports two of the quotas.
 	TenantLimits(raw string) (maxWorkspaces, maxSessions int)
-	// EgressDefaults is the built-in egress allowlist (egress_policy.go): the product
+	// EgressDefaults is the built-in egress allowlist (internal/egresssrv/policy.go): the product
 	// defaults and the CP's own hosts, reported verbatim by the list_allowlist tool.
 	EgressDefaults() []string
 	// HostStats is the super_admin-only host load/memory reading (metrics.go).

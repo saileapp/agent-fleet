@@ -226,7 +226,7 @@ func TestDiscardBeforeCommitIsNeverSent(t *testing.T) {
 	if !ok || json.Unmarshal(raw, &p) != nil || p.TurnID != "turn_external" {
 		t.Fatalf("turn/interrupt = %s, want the taken-over turn stopped", raw)
 	}
-	dispatchNotification(rpcMsg{Method: "turn/completed", Params: json.RawMessage(
+	dispatchNotification(nil, rpcMsg{Method: "turn/completed", Params: json.RawMessage(
 		`{"threadId":"thr_test","turn":{"id":"turn_external","status":"interrupted"}}`)})
 	waitCodexState(t, h, agents.TurnCancelled)
 	waitPumpDone(t, h)
@@ -466,7 +466,7 @@ func TestFirstStopOnATakenOverTurnKeepsTheQueue(t *testing.T) {
 		t.Fatalf("stop = %+v, want a first stop discarding nothing", res)
 	}
 	waitCodexCalls(t, m, "turn/interrupt", 1)
-	dispatchNotification(rpcMsg{Method: "turn/completed", Params: json.RawMessage(
+	dispatchNotification(nil, rpcMsg{Method: "turn/completed", Params: json.RawMessage(
 		`{"threadId":"thr_test","turn":{"id":"turn_external","status":"interrupted"}}`)})
 	completeTurn(t, m, h, 1)
 	waitPumpDone(t, h)
@@ -577,7 +577,13 @@ func TestDropHandleBeforeTheTurnWaiterIsInstalled(t *testing.T) {
 
 	DropHandle(h.name)
 	done := make(chan struct{})
-	go func() { h.runTurn(taken, gen, lease); close(done) }()
+	go func() {
+		defer close(done)
+		h.runTurn(taken, gen, lease)
+		h.mu.Lock()
+		h.pumping = false // this goroutine stands in for the pump
+		h.mu.Unlock()
+	}()
 	t.Cleanup(func() { h.runtimeLost(); <-done })
 	waitCodexCalls(t, m, "turn/start", 1)
 	waitCodexCalls(t, m, "turn/interrupt", 1)

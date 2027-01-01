@@ -388,6 +388,11 @@ func dropHandle(name string) {
 		return
 	}
 	h.Down()()
+	// Saved inputs wait for the next start. One whose save failed is only in this queue, and
+	// goes with it.
+	h.mu.Lock()
+	h.q.DropAll()
+	h.mu.Unlock()
 	handlesMu.Lock()
 	if handles[name] == h {
 		delete(handles, name)
@@ -631,7 +636,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		return agents.TurnFailed
 	}
 	if !attempted {
-		attempt.waitGate = errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded) || errors.Is(err, errChatGPTChanging)
+		attempt.waitGate = errors.Is(err, routepolicy.ErrUnconfirmed) || errors.Is(err, routepolicy.ErrUnrecorded) || errors.Is(err, errChatGPTChanging) || errors.Is(err, errHeldBack)
 		if revoked || routepolicy.Cancelled(ctx) || errors.Is(err, routepolicy.ErrCancelled) {
 			stopRevoked(child)
 		}
@@ -643,6 +648,7 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 		return agents.TurnUnknown
 	}
 	agents.MarkTurnStartRun(sid, t.In)
+	agents.NoteInputTaken(h.q.Name(), t.In)
 	h.mu.Lock()
 	stop := h.q.Received(t)
 	if !stop && ctx.Err() == nil {
@@ -677,6 +683,9 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 	return agents.TurnCancelled
 }
 
+// errHeldBack sends an input back to the queue, whose next Take lets it wait and goes on.
+var errHeldBack = errors.New("the project was paused before the input was sent")
+
 func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents.Taken, attempt *promptAttempt, write func() (bool, error)) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -706,6 +715,9 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 					h.revokeLocked()
 					return ref
 				}
+			}
+			if h.q.HeldBackNow(t.In) { // the wait for the policy can be long
+				return errHeldBack
 			}
 			var err error
 			attempt.attempted, err = write()

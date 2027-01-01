@@ -30,8 +30,9 @@ type kindCatalogWire struct {
 }
 
 // memberAccessWire is the member-facing summary behind the launch dialog's one line and the
-// "hidden by your own settings" line. It is booleans only on purpose: a member's screens never
-// name a layer or list a hidden item (D10a), so nothing here could.
+// "hidden by your own settings" line. A member's screens never name a layer or list an item the
+// policy hides (D10a), so nothing here says that one is hidden by the policy: the only kinds named
+// are ones it allows (OffByOwnSettings).
 type memberAccessWire struct {
 	// NoRouteAvailable: no harness has a route the policy allows. The member is sent to an
 	// administrator.
@@ -43,6 +44,10 @@ type memberAccessWire struct {
 	// SomeOffByOwnSettings: the member's own switches hide at least one harness the policy
 	// allows. A harness the policy forbids anyway never counts, so this cannot reveal one.
 	SomeOffByOwnSettings bool `json:"someOffByOwnSettings"`
+	// OffByOwnSettings are the harnesses SomeOffByOwnSettings counts, in the catalogue's order. The
+	// settings keep a page for each, or the member could not switch it on again there. One the
+	// policy forbids is never in it.
+	OffByOwnSettings []string `json:"offByOwnSettings,omitempty"`
 	// PolicyConfirmed: the held policy is confirmed and recorded (routepolicy Gate), so the kinds
 	// and routes beside it are filtered by the policy in force. False while it cannot be: the
 	// catalogue may then be unfiltered (no policy held yet) or filtered by a stale one, and a
@@ -90,6 +95,13 @@ type kindEntryWire struct {
 	// (agents.CredentialResolver), sorted. Live only. Absent when the kind has no resolver or did
 	// not answer within usableRoutesBudget (unknown, not "none"); an empty list is "none".
 	UsableRoutes *[]string `json:"usableRoutes,omitempty"`
+	// CoordinatorDrivers are the execution methods ("tui", "managed") under which a session of the
+	// kind can be a project's coordinator (agents.Coordinating). Live only: the Console offers none
+	// where the Agent could not start one.
+	CoordinatorDrivers []string `json:"coordinatorDrivers,omitempty"`
+	// CoordinatorOpens says that the Agent writes a coordinator's first prompt itself, so that the
+	// Console asks for none. Absent from an Agent that refuses a launch without a task.
+	CoordinatorOpens bool `json:"coordinatorOpens,omitempty"`
 	// Chat says whether the kind's assistant chat backend is offered: true when it has one and the
 	// policy allows one of the backend's routes. Absent for a kind with no chat backend. Live only.
 	Chat *bool `json:"chat,omitempty"`
@@ -216,6 +228,8 @@ func buildKindCatalog(live bool) kindCatalogWire {
 		e.InstructionsReason = instrUnsupportedOf(k)
 		if live {
 			e.InstructionDelivery = instrDeliveryOf(k)
+			e.CoordinatorDrivers = sessionx.CoordinatorDrivers(k)
+			e.CoordinatorOpens = len(e.CoordinatorDrivers) > 0
 			if ro, ok := sessionx.AgentOf(k).(agents.RouteOfferer); ok {
 				e.Routes = slices.Sorted(slices.Values(ro.OfferedRoutes()))
 			} else if ra, ok := sessionx.AgentOf(k).(agents.RouteAdapter); ok {
@@ -269,21 +283,23 @@ func buildKindCatalog(live bool) kindCatalogWire {
 // memberAccessOf folds the policy and the member's switches into memberAccessWire, over the kinds
 // that run on a model (a kind with no route, shell or ssm, is not a harness here).
 func memberAccessOf(kinds []string, hide routepolicy.Policy, hiding bool, switchedOff func(string) bool) memberAccessWire {
-	allowed, on := 0, 0
+	allowed := 0
+	var off []string
 	for _, k := range kinds {
 		rs := listedRoutesOf(k)
 		if len(rs) == 0 || hiding && hide.HidesKind(rs) {
 			continue
 		}
 		allowed++
-		if !switchedOff(k) {
-			on++
+		if switchedOff(k) {
+			off = append(off, k)
 		}
 	}
 	return memberAccessWire{
 		NoRouteAvailable:     allowed == 0,
-		AllOffByOwnSettings:  allowed > 0 && on == 0,
-		SomeOffByOwnSettings: on < allowed,
+		AllOffByOwnSettings:  allowed > 0 && len(off) == allowed,
+		SomeOffByOwnSettings: len(off) > 0,
+		OffByOwnSettings:     off,
 	}
 }
 

@@ -9,10 +9,13 @@
 import { useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Icon } from "../../ui/Icon.tsx";
+import { useProjectLabel } from "../projects/useLeftProjects.ts";
+import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useT } from "../../lib/i18n/index.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { stateClass, displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -55,7 +58,9 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
   const tr = useT();
   const menuRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const rowRef = useRef<HTMLLIElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  useCloseOnAnchorScroll(rowRef, menuOpen, () => setMenuOpen(false));
   const myShares = useMySharesStore((st) => st.shares);
   const isShared = myShares.some((sh) => sh.scope.type === "session" && sh.scope.key === s.name);
 
@@ -103,10 +108,12 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
   // Every PR of the session merged and nothing going on in it (#3131): offer to archive it,
   // never do it unasked. Not on a read-only row, and not while the workspace is stopped, when
   // the archive cannot reach the Agent.
+  const projectName = useProjectLabel(s.projectId);
   const tidy = !readOnly && running && actions && offersMergedTidy(s) ? () => void actions.archiveMerged(s) : undefined;
 
   return (
     <li
+      ref={rowRef}
       // In a tree (a level was given) a listitem around the treeitem would hide its level; in the
       // plain history list the item stays a listitem, as it was.
       role={level !== undefined ? "presentation" : undefined}
@@ -120,7 +127,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
         (lineage ? " lineage" : "") +
         (needsYou ? " sess-needs-you" : "") +
         (unread ? " sess-unread" : "") +
-        (links || s.movedTo || s.moving ? " sess-has-links" : "")
+        (links || projectName || s.movedTo || s.moving ? " sess-has-links" : "")
       }
       style={lineage ? ({ "--sess-lineage": lineage } as CSSProperties) : undefined}
       onMouseEnter={open ? () => setHover({ session: s.name }) : undefined}
@@ -226,7 +233,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
         )}
         {isShared && <Icon name="broadcast" className="sess-shared" title={tr("srow.shared_badge")} />}
         <span className={stateClass("session-state", st.cls) + (loud ? "" : " mini")} title={st.text}>
-          <Icon name={st.icon} spin={st.spin} />
+          <StateIcon state={st} seed={s.name} />
           {/* The rail is narrow, so a chip whose wording names both the run state and what is
               waiting shows its short form here and keeps the full one in the tooltip. */}
           {loud && <> {st.short ?? st.text}</>}
@@ -274,6 +281,12 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
             keepOpenRefs={[menuRef]}
             onClose={() => setMenuOpen(false)}
           />
+        </div>
+      )}
+      {projectName && (
+        <div className="sess-project-line" title={tr("pjx.of_project", { name: projectName })}>
+          <Icon name="project" />
+          <span>{projectName}</span>
         </div>
       )}
       {links && <SessionLinks s={s} running={running} onTidy={tidy} />}

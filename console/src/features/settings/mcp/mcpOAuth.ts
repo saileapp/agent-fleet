@@ -1,5 +1,5 @@
 // Sign-in for registered MCP servers that require OAuth (ADR 0119 P2): the pure parts. The wire is the
-// Control Plane's (control-plane/oauth_mcp_client.go): start / disconnect / client id go through
+// Control Plane's (control-plane/internal/mcpsignin): start / disconnect / client id go through
 // POST|DELETE|PUT api/mcp-servers/{id}/oauth…, the status is the Agent's (GET …/oauth), and the
 // browser comes back to `/?mcp_oauth=ok|failed&server=&reason=&registration=`. Everything in
 // that query is untrusted text: it is read against closed sets and shown only as our own words.
@@ -160,8 +160,8 @@ export function safeAuthorizeUrl(raw: unknown): string | null {
 
 // --- the return from the authorization server ---------------------------------------------
 
-// The reasons the callback's redirect may carry (control-plane/oauth_mcp_client.go
-// mcpClientOAuthReasons). Each has a text under mcp.oauth_return_reason_<reason> (except "failed", which
+// The reasons the callback's redirect may carry (control-plane/internal/mcpsignin
+// reasons). Each has a text under mcp.oauth_return_reason_<reason> (except "failed", which
 // shows mcp.oauth_return_failed_generic); anything else reads as "failed".
 export const RETURN_REASONS = [
   "state_unknown",
@@ -224,3 +224,8 @@ export const takeReturn = (): OAuthReturn | null => {
   lastReturn = null;
   return r;
 };
+
+// stepUpHidden: the server's latest refusal was for a permission its tenant does not distribute. A
+// step-up recorded for an earlier tool is not offered next to that, where the approval would read as
+// the answer to it; the set-change repair (setChange) is a separate condition and stays.
+export const stepUpHidden = (st: OAuthStatus | null | undefined) => st?.lastRefusal?.kind === "scope_not_distributed";

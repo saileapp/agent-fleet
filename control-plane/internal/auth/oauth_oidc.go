@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -134,7 +135,7 @@ type OIDCProvider struct {
 	AllowedTIDs   map[string]bool
 	AllowEmails   map[string]bool
 	AllowDomains  map[string]bool
-	DeployAllowed func(email string) bool
+	DeployAllowed func(ctx context.Context, email string) bool
 	DBAllowed     func(ctx context.Context, email string) bool
 
 	HTTPClient *http.Client
@@ -148,11 +149,17 @@ type OIDCProvider struct {
 	// (AF_OIDC_<ID>_PKCE=off). PKCE is on by default: it is what stops an authorization
 	// code that leaks to another browser from being redeemed there.
 	NoPKCE bool
+	// Row names the tenant_idp row and the stored secret this provider was built from; zero for an
+	// env-configured one.
+	Row TenantSecretRef
 
 	mu    sync.Mutex
 	ep    Endpoints
 	epExp time.Time // discovery cache expiry; zero+filled ep = seeded statically
 }
+
+// TenantSecretRef names one stored client secret of a tenant-defined sign-in method.
+type TenantSecretRef struct{ TenantID, RowID, SecretRev string }
 
 func (p *OIDCProvider) ID() string { return p.ProviderID }
 
@@ -451,6 +458,14 @@ func decodeIDTokenClaims(idToken string) (oidcClaims, error) {
 	return c, nil
 }
 
+// ErrClientSecretExpired: the IdP refused the client secret as expired, so nobody can sign in with
+// the method until it is replaced.
+var ErrClientSecretExpired = errors.New("the client secret has expired")
+
+// aadstsSecretExpired is Entra's number for a client secret past its expiry. Its OAuth error is the
+// same invalid_client that a wrong secret gets.
+const aadstsSecretExpired = 7000222
+
 // Exchange is the plain code exchange, without a verifier or nonce.
 func (p *OIDCProvider) Exchange(ctx context.Context, code, redirectURI string) (Principal, error) {
 	return p.ExchangeFlow(ctx, code, redirectURI, FlowParams{})
@@ -487,9 +502,13 @@ func (p *OIDCProvider) ExchangeFlow(ctx context.Context, code, redirectURI strin
 		IDToken     string `json:"id_token"`
 		Error       string `json:"error"`
 		ErrorDesc   string `json:"error_description"`
+		ErrorCodes  []int  `json:"error_codes"` // Entra only
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tok)
 	if tok.Error != "" {
+		if slices.Contains(tok.ErrorCodes, aadstsSecretExpired) {
+			return Principal{}, fmt.Errorf("token endpoint: %s (%s): %w", tok.Error, tok.ErrorDesc, ErrClientSecretExpired)
+		}
 		return Principal{}, fmt.Errorf("token endpoint: %s (%s)", tok.Error, tok.ErrorDesc)
 	}
 	if tok.AccessToken == "" && tok.IDToken == "" {
@@ -617,7 +636,7 @@ func (p *OIDCProvider) Allowed(ctx context.Context, pr Principal) (bool, error) 
 		if p.AllowEmails[email] || p.AllowDomains[email[at+1:]] {
 			return true, nil
 		}
-	} else if p.DeployAllowed != nil && p.DeployAllowed(email) {
+	} else if p.DeployAllowed != nil && p.DeployAllowed(ctx, email) {
 		return true, nil
 	}
 	return p.DBAllowed != nil && p.DBAllowed(ctx, email), nil
@@ -654,7 +673,7 @@ func emailLike(s string) string {
 // newGoogleProvider builds the historical Google login as one instance of the
 // generic client. Its env names, scope, prompt and endpoints are unchanged, so an
 // existing deployment behaves exactly as before (acceptance criterion 6).
-func newGoogleProvider(clientID, clientSecret string, deployAllowed func(string) bool, dbAllowed func(context.Context, string) bool) *OIDCProvider {
+func newGoogleProvider(clientID, clientSecret string, deployAllowed func(context.Context, string) bool, dbAllowed func(context.Context, string) bool) *OIDCProvider {
 	p := &OIDCProvider{
 		ProviderID:    GoogleProviderID,
 		LabelJA:       LoginText["ja"].Signin,
@@ -761,7 +780,7 @@ type Deployment struct {
 	// gate (config.emailAllowed / config.tenantEmailAllowed): the env allowlists,
 	// and the database-derived one that lets an invite-run deployment stop
 	// maintaining them (docs/log/61 §61.9.6).
-	DeployAllowed func(string) bool
+	DeployAllowed func(context.Context, string) bool
 	DBAllowed     func(context.Context, string) bool
 	// HasAllowlist mirrors config.hasDeploymentAllowlist() — the GitHub adapter is
 	// the conditional door and needs to know whether anything else guards it.

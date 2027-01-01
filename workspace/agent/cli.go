@@ -18,9 +18,11 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bootinstall"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/browserx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpuprof"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/ghrun"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/keepsignins"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
@@ -84,6 +86,13 @@ var subcommands = []subcommand{
 		operands: "<verb>",
 		summary:  "AF agent memory: changes|import-sources|import --project <slug> [--dry-run]",
 		run:      afmemory.Run,
+	},
+	{
+		// What the resident Agent spends its CPU on, for a report about a busy host (#7430).
+		name:     "cpu-profile",
+		operands: "[--seconds N] [-o FILE]",
+		summary:  "record a CPU profile of this workspace's running Agent (function names only)",
+		run:      cpuprof.Run,
 	},
 	{
 		// Behind the af-watch-hook PATH shim (ADR 0133 step 4): a webhook hook for a private
@@ -196,6 +205,15 @@ var subcommands = []subcommand{
 		summary:  "install one pinned agent CLI into ~/.local and record the outcome",
 		hidden:   true,
 		run:      bootinstall.Run,
+	},
+	{
+		// The entrypoint runs it before any agent CLI, where a volume outlives the home
+		// (AF_WS_KEEP): copies the sign-ins the entrypoint cannot link there, or puts them back
+		// into a home built new.
+		name:    "keep-sign-ins",
+		summary: "copy the sign-ins to the volume that outlives the home, or back from it",
+		hidden:  true,
+		run:     keepsignins.Run,
 	},
 	{
 		// Removes superseded copilot / cursor versions from home. The entrypoint runs it ahead of
@@ -378,6 +396,18 @@ var subcommands = []subcommand{
 		summary: "claude hook: forward a PushNotification to the notification center",
 		hidden:  true,
 		run:     sessionx.RunPushNotificationHook,
+	},
+	{
+		name:    claude.ProjectHookSubcommand,
+		summary: "claude hook: present a coordinator's project again after a compaction",
+		hidden:  true,
+		run:     sessionx.RunProjectBlockHook,
+	},
+	{
+		name:    claude.ProjectGuardSubcommand,
+		summary: "claude hook: refuse a coordinator's edit of a repository file",
+		hidden:  true,
+		run:     sessionx.RunProjectGuardHook,
 	},
 	{
 		// The pane program of an opencode 2 Terminal session on af's shared serve: PUTs the

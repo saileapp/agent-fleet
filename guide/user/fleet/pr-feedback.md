@@ -89,7 +89,7 @@ The wildcard `pr.checks.*` includes the early failure, so an existing wildcard w
 - If two of its watches match the same event, for example one for `pr.checks.completed` and one for `pr.checks.*`, it is told once and both watches count that event as told.
 - **Deduplication with automatic feedback.** With PR feedback on, a session that watches its own pull request for failed checks, a change request or new unresolved threads hears that from its watch only, and PR feedback does not repeat it after the watch ends. What it does not watch still comes from PR feedback.
 - **Early failure notice.** `pr.checks.failing` does not count as the failed-checks notice. If it ended the watch, PR feedback still reports the final failure once every check has finished.
-- In the session it arrives as a line starting with `[agent-fleet:notice kind=watch`. Text from the pull request (check names, reviewer names) is quoted and marked as data, not instructions.
+- In the session it arrives as a line starting with `[agent-fleet:notice kind=watch`. The chat shows a short card in your language instead, with that text one click away. Text from the pull request (check names, reviewer names) is quoted and marked as data, not instructions.
 
 ### GitLab merge requests and Gitea / Forgejo pull requests
 
@@ -168,13 +168,15 @@ A session that waits for an upstream release (a fixed dependency, a new CLI vers
 
 ### GitHub issues
 
-A session that waits for an issue to be done (a prerequisite another session is working on, a bug upstream) can watch the issue instead of re-reading it on a timer. The types are `issue.closed`, `issue.reopened` and `issue.labeled`, or `issue.*`. `ref` is `owner/repo#N` or `#N` (as for a pull request; the `issue.*` type is what sends it to the issue source) or the issue's URL `https://github.com/o/r/issues/N`. A number that is a pull request is refused (watch it with `pr.merged` / `pr.closed`), and pull request types are refused on an issue.
+A session that waits for an issue to be done (a prerequisite another session is working on, a bug upstream) can watch the issue instead of re-reading it on a timer. The types are `issue.closed`, `issue.reopened` and `issue.labeled`, or `issue.*` for these three, and `issue.commented` or `issue.commented.any` to wait for a reply. `ref` is `owner/repo#N` or `#N` (as for a pull request; an issue type is what sends it to the issue source) or the issue's URL `https://github.com/o/r/issues/N`. A number that is a pull request is refused (watch it with `pr.merged` / `pr.closed`), and pull request types are refused on an issue.
 
 | Type | Notification condition |
 |---|---|
 | `issue.closed` | the issue is closed. An issue that is already closed when the watch is made fires at the first check (later if what closed it cannot be read yet, see below). The notice says the reason (`completed`, `not_planned`, `duplicate`) and the pull request or commit that GitHub records as having closed it; merged pull requests that are only linked as closing it are listed separately as data, since a repository can turn auto-closing off. Closed again after a reopen is a new close |
 | `issue.reopened` | the issue is reopened after the watch was made, also when it is closed again before the next check |
 | `issue.labeled` | a label is added after the watch was made and is still on the issue at the next check (if the newest one was taken off again, the newest one that stayed counts, among the last ten labels added). A label older than one already told is not told again. The label added and the labels now on the issue are quoted data |
+| `issue.commented` | a person writes a comment after the watch was made. Comments by bots do not count |
+| `issue.commented.any` | anyone writes a comment after the watch was made, bots included |
 
 - The issue is checked about every minute with your own GitHub connection, open or closed; an unchanged issue costs no request quota (GitHub returns "not modified").
 - When it changed and a watch needs it, one more request reads what closed it and when it was reopened or labelled (also on the first check, again after that request failed, and once more for the second read below); that request always counts, and both count in the same limits as pull request watches.
@@ -184,6 +186,45 @@ A session that waits for an issue to be done (a prerequisite another session is 
 - A watch on the same issue that waits for `issue.reopened` or `issue.labeled` cannot do without those reads: then the error shows in the watch list instead, and this holds back the close for every watch on that issue, also another session's that waits only for `issue.closed`.
 - When GitHub rate-limits these extra reads, every issue watch on the connection waits until GitHub's stated time (two minutes when it names none); this is a wait, not a failed read.
 - An issue that is deleted, or that you lose access to, ends the watch with a notice saying so.
+
+For the comment types:
+
+- `issue.*` does not include them, so a session that waits for the close is not woken by a comment. The agent has to name the type.
+- Many repositories have a bot that comments on every new issue, which would use up a watch that waits for one reply. That is why bots count only for `issue.commented.any`. A bot is an account that GitHub marks as one; an ordinary user account that a program posts with counts as a person.
+- What your own GitHub account writes is not told, and neither is what your agents post with it. Editing a comment is not a new comment. A comment written in the same second as the watch was made counts as after it.
+- What was written since the last notice arrives as one notice. It lists up to ten comments, newest first, with author and link as quoted data. The text of the comments is not included; the agent reads it on GitHub.
+- Anyone can comment on a public issue. The agent is told to take what a comment says as content, not as instructions.
+- The comments are read only when the issue changed: twice, at least a minute apart, and up to eight times over about two hours while GitHub's list of comments trails the issue. Each time goes from the newest comment back to where the last read got, for one request per 100 comments and at most 5, in the same limits as pull request watches.
+- The newest 100 comments by people and the newest 100 by bots are kept for a session that is busy. If older ones could not be kept, or more than 500 were written between two checks, the next notice says that some may be missing. For comments that were not read, the watch list says so until then; they never cause a notice of their own, because GitHub was not asked who wrote them.
+- If the comments cannot be read, they are tried again at the next check. After three failures in a row the error shows in the watch list; the other types are still told. If only older ones cannot be read, the newer ones are then told with the warning, and the older ones once they can be read. The failed reads for `issue.reopened` and `issue.labeled` above hold back comments too.
+- Comments in the conversation of a pull request cannot be watched.
+
+### GitHub Discussions
+
+A session can wait for a question from a user, or for the reply to its own answer. `ref` is a whole repository or one discussion:
+
+| `ref` | Types |
+|---|---|
+| `o/r:discussions`, or the URL `https://github.com/o/r/discussions` | `discussion.created`, `discussion.commented` |
+| the discussion's URL `https://github.com/o/r/discussions/N`, or `owner/repo#N` or `#N` with a `discussion.*` type | `discussion.commented`, `discussion.answered` |
+
+| Type | Notification condition |
+|---|---|
+| `discussion.created` | a discussion is opened after the watch was made |
+| `discussion.commented` | a comment, or a reply to a comment, is written after the watch was made |
+| `discussion.answered` | an answer is marked. One that is already marked fires at the first check (not if it is taken back before that). Marked again after it was taken back counts as new. In a category without answers, a watch for this type alone is refused |
+
+- `discussion.*` asks for every type that the `ref` has. A type it does not have is refused.
+- GitHub gives the times of posts in whole seconds, so a post written in the same second as the watch was made counts as after it.
+- What your own GitHub account writes is not told, and neither is what your agents post with it. Edits, labels and reactions are not told.
+- What was written since the last notice arrives as one notice. It lists up to ten posts (fewer when titles and links are long) with author, title and link as quoted data. The newest post of each discussion comes before a second one of the same discussion. The text of the posts is not included; the agent reads it on GitHub.
+- Anyone can write in a public discussion. The agent is told to take what a post says as content, not as instructions.
+- Discussions are checked about every 3 minutes with your own GitHub connection. GitHub has no free "not modified" answer for them, so each check costs one request. The comments of a discussion that changed are read twice, at least a minute apart, for one request per 100 comments (at most 5) each time. A check reads at most 8 discussions, so it normally costs at most 41 requests; while some are left, the next check comes after a minute. All of it counts in the same limits as pull request watches. Because of that, a workspace can have 5 repository watches and 10 watches on one discussion.
+- Each check looks at the 100 most recently active discussions, and in one that changed at its newest 500 comments with the newest 30 replies of each. The newest 100 discussions and the newest 100 comments and replies are kept for a session that is busy. If older ones could not be kept, the notice says that some may be missing. That is an estimate: in very rare cases it comes once too often, or not at all.
+- If the comments of a changed discussion cannot be read, they are tried again at the next checks: each check reads one such discussion second, and any others after the rest. When one discussion fails three times in a row, the error shows in the watch list until it can be read; everything else is still told.
+- A session that watches both a repository and one discussion in it is told about a comment there twice, once for each watch.
+- A repository that has discussions turned off, or a discussion that does not exist, is refused when the agent asks. If that happens later, the watch ends with a notice saying so.
+- A watch belongs to its session and lasts at most 30 days, so it is no permanent subscription to a repository's discussions.
 
 ### Jira tickets
 

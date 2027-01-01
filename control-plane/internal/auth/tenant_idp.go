@@ -107,8 +107,27 @@ type tenantProviderSnapshot struct {
 // GitHub row, its org-membership cache, which is what stands between a refresh and
 // making everyone sign in again (oauth_github.go: an empty cache answers reauth).
 type builtProvider struct {
-	updatedAt string
-	prov      LoginProvider
+	def  tenantIdPDef
+	prov LoginProvider
+}
+
+// tenantIdPDef is what a provider is built from; the provider is rebuilt when it differs.
+// The row's updated_at cannot stand in for it: it has a resolution of one second, so a second
+// edit within that second carries the same value.
+type tenantIdPDef struct {
+	row    store.TenantIdP
+	tenant store.TenantRef
+}
+
+// newTenantIdPDef clears the columns that are written while the definition stays the same, or
+// those writes would drop the caches builtProvider keeps. A column added to the row counts as
+// part of the definition until it is cleared here.
+func newTenantIdPDef(row store.TenantIdP, tn store.TenantRef) tenantIdPDef {
+	// SecretRev names the secret and survives a re-seal (rewrap-keys); the sealed text does not.
+	row.SecretEnc, row.KeyRef = "", ""
+	// Written when the issuer refuses the secret, which is no edit.
+	row.SecretRefusedAt = ""
+	return tenantIdPDef{row: row, tenant: tn}
 }
 
 type TenantIdPRegistry struct {
@@ -120,9 +139,9 @@ type TenantIdPRegistry struct {
 	snap  *tenantProviderSnapshot
 	exp   time.Time
 	built map[string]builtProvider
-	// warned remembers which rows we already complained about, so a permanently
+	// warned remembers which definitions we already complained about, so a permanently
 	// broken row logs once rather than every 30 seconds.
-	warned map[string]string
+	warned map[string]tenantIdPDef
 }
 
 // TenantRuleTTL is short on purpose: it bounds how long a rule change takes to
@@ -138,7 +157,7 @@ const TenantRuleTTL = 30 * time.Second
 func NewTenantIdPRegistry(st TenantIdPStoreView, secret func(context.Context, string, string) (string, error)) *TenantIdPRegistry {
 	return &TenantIdPRegistry{
 		store: st, secret: secret, ttl: TenantRuleTTL,
-		built: map[string]builtProvider{}, warned: map[string]string{},
+		built: map[string]builtProvider{}, warned: map[string]tenantIdPDef{},
 	}
 }
 
@@ -155,7 +174,8 @@ func (r *TenantIdPRegistry) Invalidate() {
 	r.mu.Unlock()
 }
 
-// snapshot returns the active tenant providers, refreshing when stale.
+// snapshot returns the active tenant providers, refreshing when stale or when ctx asks for a
+// fresh read (WithFreshEntryReads).
 //
 // The failure policy is tenant_login.go's, for the same reason: a database blip
 // must not silently log every subsidiary out (their sessions are re-checked on
@@ -167,7 +187,7 @@ func (r *TenantIdPRegistry) snapshot(ctx context.Context) *tenantProviderSnapsho
 		return nil
 	}
 	r.mu.Lock()
-	if r.snap != nil && time.Now().Before(r.exp) {
+	if r.snap != nil && time.Now().Before(r.exp) && !FreshEntryReads(ctx) {
 		s := r.snap
 		r.mu.Unlock()
 		return s
@@ -177,6 +197,8 @@ func (r *TenantIdPRegistry) snapshot(ctx context.Context) *tenantProviderSnapsho
 	rows, tenants, err := r.store.ListActiveTenantIdPs(ctx)
 	if err != nil {
 		log.Printf("tenant idp: %v (using the previous snapshot)", err)
+		// The caller may judge on an outdated definition: an entry-gate "no" built on it is not final.
+		NoteEntryReadFault(ctx)
 		r.mu.Lock()
 		s := r.snap
 		r.mu.Unlock()
@@ -196,14 +218,15 @@ func (r *TenantIdPRegistry) snapshot(ctx context.Context) *tenantProviderSnapsho
 			continue // tenant vanished between the join and here
 		}
 		id := TenantProviderID(tn.Slug, row.Name)
+		def := newTenantIdPDef(row, tn)
 		p, ok := r.built[id]
-		if !ok || p.updatedAt != row.UpdatedAt {
+		if !ok || p.def != def {
 			secret, err := r.secret(ctx, row.SecretEnc, row.KeyRef)
 			if err == nil {
 				var prov LoginProvider
 				prov, err = BuildTenantProvider(row, tn, secret)
 				if err == nil {
-					p = builtProvider{updatedAt: row.UpdatedAt, prov: prov}
+					p = builtProvider{def: def, prov: prov}
 				}
 			}
 			if err != nil {
@@ -211,8 +234,8 @@ func (r *TenantIdPRegistry) snapshot(ctx context.Context) *tenantProviderSnapsho
 				// the row is dropped rather than fatal — but it is dropped LOUDLY: from
 				// the tenant's point of view an approved IdP that shows no button is
 				// otherwise indistinguishable from one that was never approved.
-				if r.warned[id] != row.UpdatedAt {
-					r.warned[id] = row.UpdatedAt
+				if r.warned[id] != def {
+					r.warned[id] = def
 					log.Printf("WARNING: tenant login provider %q is unusable and its button is hidden: %v", id, err)
 				}
 				continue
@@ -341,6 +364,7 @@ func BuildTenantProvider(row store.TenantIdP, tn store.TenantRef, secret string)
 		// is never redirected, and discovery may not point the endpoints off the issuer's site.
 		HTTPClient:       NewTenantHTTPClient(oidcClientTimeout),
 		PinEndpointHosts: true,
+		Row:              TenantSecretRef{TenantID: row.TenantID, RowID: row.ID, SecretRev: row.SecretRev},
 	}, nil
 }
 

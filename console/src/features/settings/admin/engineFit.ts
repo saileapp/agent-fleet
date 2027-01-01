@@ -94,7 +94,7 @@ export function modelFit(
  * itself.
  *
  * 🔴 This exists because the field used to be pre-filled with the model's published CEILING, and
- * the CP sends that value labelled "a ceiling, not a setting" (`engine_admin.go`, which notes the
+ * the CP sends that value labelled "a ceiling, not a setting" (`internal/engineadmin/admin.go`, which notes the
  * 30B here publishes 262144 and is run at 32768). The panel then priced the KV cache at the
  * ceiling: 66,560 MiB for a 27B (measured 2026-09-18), which reads as "this will never run" for a
  * model that runs fine at 32768.
@@ -178,7 +178,7 @@ export function refitWindows(models: EngineModel[], cardMiB: number): WindowRefi
       out.push({ id: model.id, from: model.context_tokens, to: 0, blocked: "header" });
       continue;
     }
-    // 🔴 `vram_mib` is NOT the weights. engine_class.go's engineModelVramNeed returns it as the
+    // 🔴 `vram_mib` is NOT the weights. the Control Plane's enginecatalog.VramNeed returns it as the
     // operator's measurement of the WHOLE demand and stops there — cache included, at whatever
     // window they measured it at. Feeding it in here as the weights and adding a cache on top
     // double-counts, and a row measured at 20,000 MiB on a 24 GB card came out as 4,096 tokens

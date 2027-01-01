@@ -6,13 +6,14 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"net/http"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -103,7 +104,7 @@ func (c memoCPAdapter) AgentRelayClient() *http.Client    { return agentRelayCli
 func (c memoCPAdapter) AgentLongCallClient() *http.Client { return agentLongCallClient }
 
 func (c memoCPAdapter) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
-	return agentTextWhole(ctx, rt, method, path, body)
+	return agentsession.TextWhole(ctx, agentHTTPClient, rt, method, path, body)
 }
 
 func (c memoCPAdapter) AgentNotice(membershipID string, n memosrv.AgentNotice) store.Notification {
@@ -123,22 +124,25 @@ func (c memoCPAdapter) TouchWorkspace(ctx context.Context, workspaceID string) e
 	return c.m.touchWorkspace(ctx, workspaceID)
 }
 
-// memoWakerAdapter answers memosrv.Waker from the scheduler's wakeFirer.
-type memoWakerAdapter struct{ f *wakeFirer }
+// memoWakerAdapter answers memosrv.Waker from the scheduler's WakeFirer.
+type memoWakerAdapter struct {
+	m *manager
+	f *schedsrv.WakeFirer
+}
 
-func (w memoWakerAdapter) ScheduleRelease(release func()) { w.f.scheduleRelease(release) }
+func (w memoWakerAdapter) ScheduleRelease(release func()) { w.f.ScheduleRelease(release) }
 
 func (w memoWakerAdapter) StartUnattended(ctx context.Context, res *memosrv.Workspace) *memosrv.APIError {
-	return memoErr(w.f.wsAPI.ensureWorkspaceStartedUnattended(ctx, resolvedOf(res)))
+	return memoErr(newWorkspaceAPI(w.m, true).ensureWorkspaceStartedUnattended(ctx, resolvedOf(res)))
 }
 
 func (w memoWakerAdapter) AwaitAgentReady(ctx context.Context, rt runtime.Runtime) error {
-	return w.f.awaitAgentReady(ctx, rt)
+	return w.f.AwaitAgentReady(ctx, rt)
 }
 
 // memoQueueRunnerFor is the queue runner that wakes and waits through f.
-func memoQueueRunnerFor(m *manager, f *wakeFirer) *memosrv.QueueRunner {
-	return memosrv.NewQueueRunner(newMemoCP(m), memoWakerAdapter{f}, f.readyTimeout)
+func memoQueueRunnerFor(m *manager, f *schedsrv.WakeFirer) *memosrv.QueueRunner {
+	return memosrv.NewQueueRunner(newMemoCP(m), memoWakerAdapter{m, f}, f.ReadyTimeout)
 }
 
 func (d cpDeps) memos() memosrv.MCPFace { return memosrv.MCPFace{CP: newMemoCP(d.m)} }

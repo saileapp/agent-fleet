@@ -119,7 +119,9 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   セッション（shell・SSM）や Agent Fleet の外での変更を拾う唯一の道でもある。自動の読み直しで
   **増えた行**は数秒だけ強調される（`.fs-new`）。
 - **ネットワークへの扉は `core/api/client.ts` だけ。** これが `window.fetch` を差し替えるので、素の
-  `fetch` を含む全リクエストが `X-AF-Tenant` ヘッダを運ぶ。WebSocket・新しいタブ・ダウンロードは
+  `fetch` を含む全リクエストが `X-AF-Tenant` ヘッダを運び、Control Plane への書き込みはさらに
+  `X-AF-User`（そのページを開いているユーザー）を運ぶ。後から送る書き込みは、作った時点の両方を
+  固定して持つ。WebSocket・新しいタブ・ダウンロードは
   ヘッダを運べないので `?tenant=` を付ける（[05 §5.4](05-api.ja.md#54-横断規約)）。呼び出し側が
   頼ってよい規則:
   - `api()` は **HTTP エラーで reject しない**。`{error: {code, …}}` で resolve する。reject するのは
@@ -222,20 +224,52 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
     なっていた。対処は両側から: 転写は折り返し（`overflow-wrap: anywhere`）、縦に読む面は
     `[data-swipe-y]` を宣言して、そこでの横のはみ出しは定義上事故とする。**判定自体は緩めない
     こと**: コードや diff のビューは本当に両方向へ動く。
-- **設定のダイアログは 3 つ**: 個人の設定・テナント設定（テナント管理者のもの）・管理（配備の
-  管理者のもの）。どのタブがあってどこにあるかは [guide/ref/settings.ja.md](../../guide/ref/settings.ja.md)。
+- **設定は 1 つの全画面**（ADR 0162）: 個人の設定、テナント設定（テナント管理者のもの）、
+  管理（配備の管理者のもの）がある。どのタブがあってどこにあるかは [guide/ref/settings.ja.md](../../guide/ref/settings.ja.md)。
   変更するときの規則:
-  - 個人の設定はグループ分けしたレール（`features/settings/SettingsDialog.tsx` の `GROUPS`）。スマホ
-    ではレール → 内容とドリルする。セクションのキーはディープリンクの id（`openSettings(section)`）
-    なので、レールを組み替えても保つ。どのセクションがどのグループにあるかは
-    `settingsRail.dom.test.tsx` が固定している。
+  - 画面には範囲のバーがあり、範囲ごとにグループ分けしたレールがある
+    （`features/settings/SettingsScreen.tsx` の `GROUPS`）。スマホではレール → 内容とドリルする。
+    セクションのキーはディープリンクの id（`openSettings(section)`）なので、レールを組み替えても保つ。
+    どのセクションがどの範囲のどのグループにあるかは `settingsRail.dom.test.tsx` が固定している。
+    範囲はセクションから決まる。範囲を指定したり保存したりはしない。
+  - テナントのページは `features/settings/tenant/useTenantPages.tsx`、配備のページは
+    `features/settings/admin/useAdminPages.tsx` が出し、画面へは同じ形（`parts/orgPages.ts`）で渡す。
+    キーは個人のページと重なる（`mcp`・`usage`）ので、だれのページを出しているかはストアの
+    `settingsArea` が持つ。
+    画面の上部には、編集しているテナントの名前を常に出す。スマホでページの中にいるときも同じ。
+  - 画面の実体は、ウィンドウと同じ大きさの `ui/Modal` である。作業画面は後ろでマウントされたままで、
+    戻る・Esc・フォーカスの戻り先は、ほかのダイアログと同じ仕組みで動く。
+  - 保存するまで入力を持つフォームは、`useReportDirty` か `useReportEdited`（`parts/dirtyScope.tsx`）で
+    それを知らせる。ページを離れるときに確認を出すためである。別のテナントやメンバーへ移るときも含め、離れる操作はすべて
+    `features/settings/store.ts` の `leaveSettingsPage` を通す。画面の後ろに何かを出す処理は
+    `closeSettingsThen` に渡す。`closeSettings()` の次の行に書くと、利用者が残ったときにも動いてしまう。
+  - 設定はどれも `features/settings/items` に項目を持ち、要素に `data-settings-item` を付ける。
+    Console の URL の `?settings=<id>` でその項目が開く（`items/link.ts`）。項目を隠すものは、
+    その項目のために開くこと: 折りたたみは `holds` で中身を示し、ビューのあるページの項目は
+    `view` を、別の設定で隠れる項目は `needs` でその設定を、一部の配備にしか無いものが要る
+    項目は `requires` でそれを示す。
+  - テナント設定と管理画面にも項目があり、別のリスト（`items/tenant.ts`・`items/deployment.ts`）に
+    置く。どの項目も、見える人の役割を持ち、値は持たない。設定の提案・バックアップ・復元が読むのは、
+    個人設定のリストだけである。これらも `?settings=<id>` で開く。`tenant.*` の項目は `&tenant=<slug>`
+    でテナントを指し、無ければそこで最後に使ったテナントで開く。リンクで権限は増えない: 管理していない
+    テナントは断り、管理画面はデプロイメント管理者以外には何も見せない。
+    `<scope>.<section>`（`tenant.network`）は、ページ全体を指す。
+  - 設定の検索（`features/settings/search`）は 3 つのリストすべてを探す。テナント設定と管理画面のどの項目を
+    見つけるかは `orgGates.ts` が、まず役割、次に配備の答えで決める。一部の配備でしか描かれない
+    ページや項目は、ここにも足す。
+  - アシスタントの回答の中の `[…](?settings=<id>)` は、その設定へのリンクになる
+    （`viewer/parts/mdSettingsLinks.ts`）。案内役のアシスタントは id を
+    `workspace/agent/knowledge/settings-links.md` から取る。このファイルは `items/linksDoc.test.ts` が
+    リストから作り、照合する。リストやラベルを変えたら、`AF_UPDATE_SETTINGS_LINKS=1` でそのテストを動かす。
+  - **設定は、表示しただけでは保存しない。** リンクは開くだけである
+    （`SettingsScreen.item.dom.test.tsx` と `orgItemLink.dom.test.tsx` が全ページを開き、書き込みが無いことを確かめる）。
   - 配備にその能力が無いタブは出さない — 例えば AWS の請求が無い配備のクラウド費用、発行されない
     配備のプレビュー用サブドメイン。
-  - 管理機能は別のダイアログで、個人の設定には混ぜない。
-  - **テナント設定と管理のダイアログは器を共有し、テナント 1 つ分の面は 1 つのコンポーネント**
+  - 管理機能は個人の設定には混ぜない。専用の範囲を持つ。
+  - **テナント 1 つ分の面は、テナント設定でも管理でも 1 つのコンポーネント**
     （`features/settings/tenant/tenantScope.tsx`）。管理のレールは 2 段で、テナントを開くとレールごと
     そのテナントへ入れ替わる。同じテナントを別の入口から見ているだけなので、IA を二重にしない。
-  - ダイアログが何を出し何を隠すかは案内にすぎない。**権限を決めるのはサーバ。**
+  - 画面が何を出し何を隠すかは案内にすぎない。**権限を決めるのはサーバ。**
 
 ## 2.6 表示の仕組み
 
@@ -251,11 +285,17 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   （`console/scripts/kindcolor/`）。
 - **アイコンは役割で分ける**: クロームは `currentColor` に従う単色の codicon、ファイル種別は拡張子で
   引くカラー SVG（`lib/fileicons.ts`・`ui/FileIcon.tsx`）。
-- **UI 設定は利用者ごとにサーバへ保存する**（`GET/PUT /api/env/ui-prefs`、`lib/settings.ts`）。
-  `localStorage` を即時のキャッシュにし、debounce した `PUT` で永続化する。起動時に
+- **UI 設定は利用者ごとにサーバへ保存する**（`GET /api/env/ui-prefs`、
+  `POST /api/env/ui-prefs/edit`、`lib/settings.ts`）。
+  `localStorage` を即時のキャッシュにし、debounce した保存で永続化する。起動時に
   `hydrateUIPrefs()` がサーバの写しを優先してマージする。ただしまだ保存していないローカルの変更は
-  残り、次の保存で送られる。読み取りの失敗を「サーバが空」と取り違えることはしない。いくつかの
-  キーは**端末ローカル**でブラウザの外へ出ない — 例えばテーマ・面の色・レイアウトのプロファイル・
+  残り、次の保存で送られる。読み取りの失敗を「サーバが空」と取り違えることはしない。
+  保存で送るのは、サーバの写しと違う場所だけで、それぞれに最後に読んだ値を添える
+  （`lib/settings/edits.ts`）。そのどれかを別のタブや端末が先に変えていたら、Agent は何も保存しない
+  （409）。タブは写しを読み直し、同じ設定は相手の値を残して利用者に知らせ
+  （`prefsConflictToast.ts`）、残りを送る。学習した返信のように自然に増えるデータは、知らせずに
+  送り直す。この経路が無い古い Agent には、ワークスペースが再起動するまで `PUT` で全体を送る。
+  いくつかのキーは**端末ローカル**でブラウザの外へ出ない — 例えばテーマ・面の色・レイアウトのプロファイル・
   読み上げのスイッチ（`DEVICE_LOCAL`）。保存に失敗すると Console がそう表示する（`PrefsSyncBanner`）。
 - **スマホは監視と軽い操作のため。** スマホの境目は 760 px（`lib/device.ts` の `MOBILE_QUERY`、CSS の
   メディアクエリでも同じ値）。スマホだけの振る舞いはその分岐の中に留め、デスクトップの DOM と CSS
@@ -328,5 +368,9 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   headless Chromium での検査 2 つ（`pdf:check`・`doc:check`）・ビルドを走らせる。
 - `package.json` のほかのスクリプト（スクリーンショット・ミラーやビューアのスクロール検査・コントラスト
   検査など）も実物の headless ブラウザを動かすが、手で走らせるもので CI には入っていない。
+  設定のページや共通の行を変えたら `npm run build && npm run settings:widths` を走らせる。設定の
+  全ページを 390・585・800・1280 px で開き、1 行数文字につぶれた文字、はみ出し、数文字での省略を
+  失敗にする（`--locale en`・`--only <page,page>`、画像は `--out <dir>`）。崩れていた 4 ページ分は
+  `e2e.yml` でも走る（#7603）。
 - **エンドツーエンド**: `console-e2e/`（Playwright）。実物のブラウザから CP を通って実物のコンテナまで
   （[10 §10.4](10-development.ja.md#104-テスト)）。

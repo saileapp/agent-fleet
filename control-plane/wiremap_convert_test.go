@@ -22,7 +22,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/wiretest"
+	"github.com/k-k1/agent-fleet/control-plane/internal/workitemsrv"
 )
 
 // wiremapConvertedMarker is the mark that has to appear in the doc comment of every type
@@ -75,31 +77,31 @@ func wiremapConvertedWireTypes(t *testing.T, root string) []string {
 	return out
 }
 
-// --- (1) egressAPI.checkHosts (Console: EgressCheck) ---
+// --- (1) egresssrv.API.CheckHosts (Console: EgressCheck) ---
 
 type egressCheckIn struct {
 	Configured bool
 	Mode       string
 	Enforce    bool
-	Hosts      map[string]egressHostVerdict
+	Hosts      map[string]egresssrv.HostVerdict
 }
 
 func TestWireEquivEgressCheck(t *testing.T) {
 	inputs := []egressCheckIn{
 		{Configured: true, Mode: "enforce", Enforce: true,
-			Hosts: map[string]egressHostVerdict{"a.example": {Host: "a.example", Allowed: true, Proposed: false}}},
+			Hosts: map[string]egresssrv.HostVerdict{"a.example": {Host: "a.example", Allowed: true, Proposed: false}}},
 		// The caller has already make()d it, so it is never nil there; but an empty map
 		// and a nil map are `{}` and `null` on the wire, so measure both.
-		{Configured: false, Mode: "log-only", Enforce: false, Hosts: map[string]egressHostVerdict{}},
+		{Configured: false, Mode: "log-only", Enforce: false, Hosts: map[string]egresssrv.HostVerdict{}},
 	}
-	got := wiretest.AssertEquiv(t, "egressAPI.checkHosts", inputs,
-		func(in egressCheckIn) any { // old (copy of the map literal in egress_member.go)
+	got := wiretest.AssertEquiv(t, "egresssrv.API.CheckHosts", inputs,
+		func(in egressCheckIn) any { // old (copy of the map literal in internal/egresssrv/member.go)
 			return map[string]any{
 				"configured": in.Configured, "mode": in.Mode, "enforce": in.Enforce, "hosts": in.Hosts,
 			}
 		},
 		func(in egressCheckIn) any {
-			return egressCheckWire{
+			return egresssrv.CheckWire{
 				Configured: in.Configured, Mode: in.Mode, Enforce: in.Enforce, Hosts: in.Hosts,
 			}
 		})
@@ -171,14 +173,14 @@ func TestWireEquivUpdateStatus(t *testing.T) {
 	t.Logf("comparison mode: %s", got)
 }
 
-// --- (4) workItemsAPI.workItemsPayload (Console: WorkItemPayload) ---
+// --- (4) workitemsrv.API.Payload (Console: WorkItemPayload) ---
 //
 // A shape function, so this one conversion types three sites (list x1 / refresh x2).
 
 type workItemsPayloadIn struct {
-	Items     []workItemDTO
-	Queries   []workItemQueryDTO
-	Sessions  []workItemSessionDTO
+	Items     []workitemsrv.ItemDTO
+	Queries   []workitemsrv.QueryDTO
+	Sessions  []workitemsrv.SessionDTO
 	FetchedAt string
 	Running   bool
 }
@@ -186,29 +188,29 @@ type workItemsPayloadIn struct {
 func TestWireEquivWorkItemsPayload(t *testing.T) {
 	inputs := []workItemsPayloadIn{
 		{
-			Items:     []workItemDTO{{ID: "i1", Labels: []string{"bug"}}},
-			Queries:   []workItemQueryDTO{{ID: "q1", Enabled: true}},
-			Sessions:  []workItemSessionDTO{{ID: "s1"}},
+			Items:     []workitemsrv.ItemDTO{{ID: "i1", Labels: []string{"bug"}}},
+			Queries:   []workitemsrv.QueryDTO{{ID: "q1", Enabled: true}},
+			Sessions:  []workitemsrv.SessionDTO{{ID: "s1"}},
 			FetchedAt: "2026-09-03T00:00:00Z", Running: true,
 		},
 		// Production has already done make(…, 0, n), so an empty slice goes out. A nil
 		// slice is `null` and an empty slice is `[]` — different, so measure both (the
 		// zero-value case, everything nil, is added by the harness itself).
 		{
-			Items:    []workItemDTO{},
-			Queries:  []workItemQueryDTO{},
-			Sessions: []workItemSessionDTO{},
+			Items:    []workitemsrv.ItemDTO{},
+			Queries:  []workitemsrv.QueryDTO{},
+			Sessions: []workitemsrv.SessionDTO{},
 		},
 	}
-	got := wiretest.AssertEquiv(t, "workItemsAPI.workItemsPayload", inputs,
-		func(in workItemsPayloadIn) any { // old (copy of the map literal in workitems.go)
+	got := wiretest.AssertEquiv(t, "workitemsrv.API.Payload", inputs,
+		func(in workItemsPayloadIn) any { // old (copy of the map literal in internal/workitemsrv/api.go)
 			return map[string]any{
 				"items": in.Items, "queries": in.Queries, "sessions": in.Sessions,
 				"fetchedAt": in.FetchedAt, "running": in.Running,
 			}
 		},
 		func(in workItemsPayloadIn) any {
-			return workItemsPayloadWire{
+			return workitemsrv.PayloadWire{
 				Items: in.Items, Queries: in.Queries, Sessions: in.Sessions,
 				FetchedAt: in.FetchedAt, Running: in.Running,
 			}
@@ -454,10 +456,10 @@ func TestWireHandoffKeyCountsAreIndependentlyFixed(t *testing.T) {
 func TestWireEquivConvertedSitesAreAllCovered(t *testing.T) {
 	// converted wire type -> name of its equivalence test. Add a type, add it here too.
 	covered := map[string]string{
-		"egressCheckWire":       "TestWireEquivEgressCheck",
+		"CheckWire":             "TestWireEquivEgressCheck",
 		"hostStatsWire":         "TestWireEquivHostStats",
 		"hostUpdateStatusWire":  "TestWireEquivUpdateStatus",
-		"workItemsPayloadWire":  "TestWireEquivWorkItemsPayload",
+		"PayloadWire":           "TestWireEquivWorkItemsPayload",
 		"gitBlobWire":           "TestWireEquivGitBlob",
 		"internalRepoWire":      "TestWireEquivInternalRepo",
 		"handoffOfferWire":      "TestWireEquivHandoffOfferCreate",

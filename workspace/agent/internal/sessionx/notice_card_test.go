@@ -87,6 +87,7 @@ func TestSharedCopyNoticeIsServedAsData(t *testing.T) {
 
 func TestPRFeedbackNoticesAreServedAsData(t *testing.T) {
 	f := newWatchFixture(t)
+	publishSession(t, "a")
 	s := newWatchSink()
 	const pr = "https://github.com/o/r/pull/7"
 	sub := watch.Subscription{Owner: "a", Source: "github", Ref: "o/r#7", URL: pr, Builtin: prFeedbackCIPurpose}
@@ -113,19 +114,43 @@ func TestPRFeedbackNoticesAreServedAsData(t *testing.T) {
 	}})
 }
 
-// A session's own watch has no data yet: the mirror keeps showing its text.
-func TestWatchNoticeIsServedAsText(t *testing.T) {
+func TestWatchNoticeIsServedAsData(t *testing.T) {
 	f := newWatchFixture(t)
-	if err := newWatchSink().Inject(watch.Subscription{ID: "w1", Owner: "a"}, []watch.Event{{Source: "github", Type: "pr.merged"}}); err != nil {
-		t.Fatal(err)
+	publishSession(t, "a")
+	const pr = "https://github.com/o/r/pull/7"
+	at := time.Date(2026, 1, 1, 2, 3, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		sub  watch.Subscription
+		ev   watch.Event
+		want *transcript.Notice
+	}{
+		{watch.Subscription{URL: pr}, watch.Event{Source: "github", Type: "pr.checks.completed", Ref: "o/r#7", Result: "passed"},
+			&transcript.Notice{Events: []transcript.NoticeEvent{{Source: "github", Type: "pr.checks.completed", Ref: "o/r#7", URL: pr, Result: "passed"}}}},
+		// A child's watch delivered here names the child.
+		{watch.Subscription{Requester: "kid"}, watch.Event{Source: "github", Type: "pr.merged", Ref: "o/r#7"},
+			&transcript.Notice{Sessions: []string{"kid"}, Events: []transcript.NoticeEvent{{Source: "github", Type: "pr.merged", Ref: "o/r#7"}}}},
+		{watch.Subscription{Name: "Team > General"}, watch.Event{Source: "teams", Type: "teams.mention",
+			Data: []watch.DataItem{{Text: "thread 1: Alice", Role: watch.RoleMention, Name: "Alice", At: at, Key: "1/2"}}},
+			&transcript.Notice{Events: []transcript.NoticeEvent{{Source: "teams", Type: "teams.mention", Name: "Team > General",
+				Items: []transcript.NoticeItem{{Role: "mention", Text: "Alice", At: "2026-01-01T02:03:00Z"}}}}}},
+	} {
+		tc.sub.ID, tc.sub.Owner, tc.want.Kind = "w1", "a", "watch"
+		if err := newWatchSink().Inject(tc.sub, []watch.Event{tc.ev}); err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimPrefix(f.sent[len(f.sent)-1], "a|")
+		if text != watch.Notice(tc.sub, tc.ev) {
+			t.Errorf("the agent was given %q", text)
+		}
+		wantNotice(t, "a", text, tc.want)
 	}
-	wantNotice(t, "a", strings.TrimPrefix(f.sent[0], "a|"), nil)
 }
 
 // The usage-limit resume arrives as a schedule's prompt. Only the fixed wording behind the Agent's
 // prefix is a notice: another schedule, or a member's text that opens the same way, is not.
 func TestLimitResumeIsServedAsDataByItsFixedWording(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "lim")
 	resume := rateLimitResumeNotice + rateLimitResumeBodyFor("ja")
 	for _, tc := range []struct {
 		text, source string
@@ -149,6 +174,7 @@ func TestLimitResumeIsServedAsDataByItsFixedWording(t *testing.T) {
 // older Agent gains its data, and one sent again by someone else loses it.
 func TestRecordAgainReplacesTheNoticeData(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "again")
 	recordInjection("again", backgroundWakeNotice, TurnSourceNotice)
 	wantNotice(t, "again", backgroundWakeNotice, nil)
 	n := &transcript.Notice{Kind: transcript.NoticeBackgroundDone}
@@ -163,6 +189,7 @@ func TestRecordAgainReplacesTheNoticeData(t *testing.T) {
 // A record written before notices had data still badges its turn, and has no card.
 func TestRecordWithoutNoticeDataStillBadges(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "old")
 	recordInjection("old", "seed", TurnSourceNotice)
 	if err := os.WriteFile(injectionStore.Path("old"), []byte(`[{"text":"[agent-fleet:notice kind=stalled-tree reply=none] x","source":"notice"}]`), 0o600); err != nil {
 		t.Fatal(err)

@@ -2,18 +2,16 @@ package codex
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
 
-// rolloutPath finds a session's rollout by globbing sessions/*/*/*/rollout-*<id>.jsonl, and
-// Go's Glob answers that with one directory read per date level entry: (3 + number of day
-// directories) opens per call. ~/.codex lives on a network mount, and the notification outbox
+// rolloutPath finds a session's rollout by searching sessions/*/*/*/rollout-*<id>.jsonl, which
+// looks at every date directory (rollout_dirs.go keeps the listings of the unchanged ones). ~/.codex lives on a network mount, and the notification outbox
 // drain (GET /notifications → PendingQuestionID) calls through here for every codex session
-// every few seconds. Measured on one production box: 34 sessions × (12 directory opens + 1
-// rollout open) = 442 opens per drain.
+// every few seconds. Measured on one production box before both: 34 sessions × (12
+// directory opens + 1 rollout open) = 442 opens per drain.
 //
 // The id → rollout mapping is stable (codex writes a session's rollout into the date directory
 // of its start and leaves it), so a found path is remembered and confirmed with one Lstat.
@@ -65,8 +63,8 @@ const rolloutMemoTTL = time.Hour
 
 var rolloutPaths rolloutMemo
 
-// rolloutGlob is the search seam; tests count its calls.
-var rolloutGlob = filepath.Glob
+// rolloutSearch is the search seam; tests count its calls.
+var rolloutSearch = findRollouts
 
 func (m *rolloutMemo) lookup(key string, search func() string) string {
 	if p, ok := m.remembered(key); ok {
@@ -102,17 +100,21 @@ func (m *rolloutMemo) remember(key, path string) {
 	m.mu.Unlock()
 }
 
-// questionScan is the file-derived half of PendingQuestionID: the request_user_input calls
-// still open at the end of the rollout's tail, valid while the file's size and mtime hold.
+// questionScan is the file-derived half of PendingQuestionID: the questions
+// still open at the end of the rollout, valid while the file's size and mtime hold. An append is
+// folded into it: an async question stays open while codex writes on, and rereading the tail
+// alone would lose it behind one inline image.
 // Only this half is cached. The route-dependent half (the pane's start time) is applied on
 // every call, so no input other than the file can make the cached part stale. The design errs
 // toward nothing: an append changes the size, so a new question or its answer is seen on the
 // next call; the one blind spot is a same-size, same-mtime rewrite, which an append-only
 // rollout does not do.
 type questionScan struct {
-	size    int64
-	mtime   time.Time
-	askedAt map[string]string
+	size  int64
+	mtime time.Time
+	head  []byte // the file's identity (sameHead)
+	off   int64  // bytes folded into open; always ends on a line boundary
+	open  askScan
 }
 
 var (

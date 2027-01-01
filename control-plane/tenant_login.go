@@ -6,10 +6,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -36,13 +36,6 @@ import (
 // called directly on internal/auth (the alias_auth.go layer was reclaimed).
 
 // tenantLoginStore is the narrow store view this cache needs.
-// entryReadFaults counts reads behind the entry gate that failed and were answered as "no" (the
-// allowlist file, the tenant rules snapshot, the roster lookup). The gate's bool cannot say so
-// itself; identityStillAllowed compares the count around its own judgment and, if it moved, does
-// not treat a "no" as final. A fault from an unrelated concurrent call can move it too, which only
-// ever errs toward keeping credentials.
-var entryReadFaults atomic.Int64
-
 type tenantLoginStore interface {
 	ListTenantLoginRules(ctx context.Context) ([]store.TenantLoginRules, error)
 	EmailHasActiveMembership(ctx context.Context, email string) (bool, error)
@@ -94,7 +87,8 @@ func (c *tenantLoginCache) invalidate() {
 	c.mu.Unlock()
 }
 
-// snapshot returns the current rules, refreshing when stale.
+// snapshot returns the current rules, refreshing when stale or when ctx asks for a fresh read
+// (auth.WithFreshEntryReads).
 //
 // A refresh failure returns the STALE snapshot when there is one: the database
 // being briefly unavailable must not turn into "nobody is a member of anything",
@@ -108,7 +102,7 @@ func (c *tenantLoginCache) snapshot(ctx context.Context) *tenantRuleSnapshot {
 		return nil
 	}
 	c.mu.Lock()
-	if c.snap != nil && time.Now().Before(c.snapExp) {
+	if c.snap != nil && time.Now().Before(c.snapExp) && !auth.FreshEntryReads(ctx) {
 		s := c.snap
 		c.mu.Unlock()
 		return s
@@ -119,7 +113,7 @@ func (c *tenantLoginCache) snapshot(ctx context.Context) *tenantRuleSnapshot {
 	if err != nil {
 		log.Printf("tenant login rules: %v (using the previous snapshot)", err)
 		// A stale snapshot is still a failed read: an entry-gate "no" built on it is not final.
-		entryReadFaults.Add(1)
+		auth.NoteEntryReadFault(ctx)
 		c.mu.Lock()
 		s := c.snap
 		c.mu.Unlock()
@@ -197,7 +191,7 @@ func (c *tenantLoginCache) entryAllowed(ctx context.Context, email string) bool 
 	}
 	snap := c.snapshot(ctx)
 	if snap == nil {
-		entryReadFaults.Add(1)
+		auth.NoteEntryReadFault(ctx)
 	} else if _, ok := snap.autoJoin[email[at+1:]]; ok {
 		return true
 	}
@@ -209,7 +203,7 @@ func (c *tenantLoginCache) entryAllowed(ctx context.Context, email string) bool 
 // the memory cost proportional to who is actually signing in.
 func (c *tenantLoginCache) hasMembership(ctx context.Context, email string) bool {
 	c.mu.Lock()
-	if a, ok := c.members[email]; ok && time.Now().Before(a.exp) {
+	if a, ok := c.members[email]; ok && time.Now().Before(a.exp) && !auth.FreshEntryReads(ctx) {
 		c.mu.Unlock()
 		return a.ok
 	}
@@ -219,7 +213,7 @@ func (c *tenantLoginCache) hasMembership(ctx context.Context, email string) bool
 	if err != nil {
 		// Do not cache an error as a denial: the next request re-asks.
 		log.Printf("tenant login: membership lookup for %s: %v", email, err)
-		entryReadFaults.Add(1)
+		auth.NoteEntryReadFault(ctx)
 		return false
 	}
 	c.mu.Lock()
@@ -317,7 +311,7 @@ func (c *tenantLoginCache) networkAllowed(ctx context.Context, tenantID string, 
 	if !ip.OK {
 		return false
 	}
-	return ipInAny(ip.IP, prefixes)
+	return cidrlist.Contains(ip.IP, prefixes)
 }
 
 // rulesForSlug returns a tenant's rules by slug (login page rendering).

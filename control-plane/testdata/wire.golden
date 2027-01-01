@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 803
+# count: 825
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -34,6 +34,7 @@ agentCatalogWire.sessions[].carried string,omitempty
 agentCatalogWire.sessions[].carriedLive string,omitempty
 agentCatalogWire.sessions[].color string,omitempty
 agentCatalogWire.sessions[].context raw,omitempty
+agentCatalogWire.sessions[].coordinator bool,omitempty
 agentCatalogWire.sessions[].createdAt string
 agentCatalogWire.sessions[].currentBranch string,omitempty
 agentCatalogWire.sessions[].currentCommand string,omitempty
@@ -48,6 +49,7 @@ agentCatalogWire.sessions[].forkAtTerminal bool,omitempty
 agentCatalogWire.sessions[].generatedImages number,omitempty
 agentCatalogWire.sessions[].generatedImagesPath string,omitempty
 agentCatalogWire.sessions[].handoffPending bool,omitempty
+agentCatalogWire.sessions[].heldByPause [string],omitempty
 agentCatalogWire.sessions[].inboxOrigin raw,omitempty
 agentCatalogWire.sessions[].initialPromptDetail string,omitempty
 agentCatalogWire.sessions[].initialPromptReason string,omitempty
@@ -69,6 +71,7 @@ agentCatalogWire.sessions[].launchRoute.binding string,omitempty
 agentCatalogWire.sessions[].launchRoute.route string,omitempty
 agentCatalogWire.sessions[].links raw,omitempty
 agentCatalogWire.sessions[].locked bool,omitempty
+agentCatalogWire.sessions[].mayMerge bool,omitempty
 agentCatalogWire.sessions[].movedTo string,omitempty
 agentCatalogWire.sessions[].moving string,omitempty
 agentCatalogWire.sessions[].name string
@@ -95,6 +98,11 @@ agentCatalogWire.sessions[].ports [number],omitempty
 agentCatalogWire.sessions[].pr raw,omitempty
 agentCatalogWire.sessions[].progressAgeSec number,omitempty
 agentCatalogWire.sessions[].progressAt string,omitempty
+agentCatalogWire.sessions[].projectId string,omitempty
+agentCatalogWire.sessions[].projectPrompt.id string
+agentCatalogWire.sessions[].projectPrompt.mayHaveArrived bool,omitempty
+agentCatalogWire.sessions[].projectPrompt.replaces string,omitempty
+agentCatalogWire.sessions[].projectPrompt.waiting bool,omitempty
 agentCatalogWire.sessions[].queueCategoryId string,omitempty
 agentCatalogWire.sessions[].queueDelivery string,omitempty
 agentCatalogWire.sessions[].queueReplaces [string],omitempty
@@ -105,6 +113,7 @@ agentCatalogWire.sessions[].queueTurn.outcome string
 agentCatalogWire.sessions[].rateLimitResumeAt string,omitempty
 agentCatalogWire.sessions[].remoteUrl string
 agentCatalogWire.sessions[].repo string
+agentCatalogWire.sessions[].repositorySession bool,omitempty
 agentCatalogWire.sessions[].resumable bool
 agentCatalogWire.sessions[].retired bool,omitempty
 agentCatalogWire.sessions[].route.connection string,omitempty
@@ -133,6 +142,7 @@ agentCatalogWire.sessions[].title string,omitempty
 agentCatalogWire.sessions[].titleSetBy string,omitempty
 agentCatalogWire.sessions[].tokenSpends [number],omitempty
 agentCatalogWire.sessions[].turnEndReadAt string,omitempty
+agentCatalogWire.sessions[].underProject bool,omitempty
 agentCatalogWire.sessions[].wakers.holders[].builtin bool,omitempty
 agentCatalogWire.sessions[].wakers.holders[].id string
 agentCatalogWire.sessions[].wakers.holders[].source string
@@ -141,6 +151,7 @@ agentCatalogWire.sessions[].wakers.listed number,omitempty
 agentCatalogWire.sessions[].wakers.timers number
 agentCatalogWire.sessions[].wakers.watches number
 agentCatalogWire.sessions[].wakersUnknown bool,omitempty
+agentCatalogWire.sessions[].workerOf string,omitempty
 agentCatalogWire.sessions[].workingCopyId string,omitempty
 agentCatalogWire.sessions[].worktree bool,omitempty
 cliReleaseWire.fetchedAt string
@@ -564,6 +575,7 @@ sessionWire.carried string,omitempty
 sessionWire.carriedLive string,omitempty
 sessionWire.color string,omitempty
 sessionWire.context raw,omitempty
+sessionWire.coordinator bool,omitempty
 sessionWire.createdAt string
 sessionWire.currentBranch string,omitempty
 sessionWire.currentCommand string,omitempty
@@ -578,6 +590,7 @@ sessionWire.forkAtTerminal bool,omitempty
 sessionWire.generatedImages number,omitempty
 sessionWire.generatedImagesPath string,omitempty
 sessionWire.handoffPending bool,omitempty
+sessionWire.heldByPause [string],omitempty
 sessionWire.inboxOrigin raw,omitempty
 sessionWire.initialPromptDetail string,omitempty
 sessionWire.initialPromptReason string,omitempty
@@ -599,6 +612,7 @@ sessionWire.launchRoute.binding string,omitempty
 sessionWire.launchRoute.route string,omitempty
 sessionWire.links raw,omitempty
 sessionWire.locked bool,omitempty
+sessionWire.mayMerge bool,omitempty
 sessionWire.movedTo string,omitempty
 sessionWire.moving string,omitempty
 sessionWire.name string
@@ -625,6 +639,11 @@ sessionWire.ports [number],omitempty
 sessionWire.pr raw,omitempty
 sessionWire.progressAgeSec number,omitempty
 sessionWire.progressAt string,omitempty
+sessionWire.projectId string,omitempty
+sessionWire.projectPrompt.id string
+sessionWire.projectPrompt.mayHaveArrived bool,omitempty
+sessionWire.projectPrompt.replaces string,omitempty
+sessionWire.projectPrompt.waiting bool,omitempty
 sessionWire.queueCategoryId string,omitempty
 sessionWire.queueDelivery string,omitempty
 sessionWire.queueReplaces [string],omitempty
@@ -635,6 +654,7 @@ sessionWire.queueTurn.outcome string
 sessionWire.rateLimitResumeAt string,omitempty
 sessionWire.remoteUrl string
 sessionWire.repo string
+sessionWire.repositorySession bool,omitempty
 sessionWire.resumable bool
 sessionWire.retired bool,omitempty
 sessionWire.route.connection string,omitempty
@@ -663,6 +683,7 @@ sessionWire.title string,omitempty
 sessionWire.titleSetBy string,omitempty
 sessionWire.tokenSpends [number],omitempty
 sessionWire.turnEndReadAt string,omitempty
+sessionWire.underProject bool,omitempty
 sessionWire.wakers.holders[].builtin bool,omitempty
 sessionWire.wakers.holders[].id string
 sessionWire.wakers.holders[].source string
@@ -671,6 +692,7 @@ sessionWire.wakers.listed number,omitempty
 sessionWire.wakers.timers number
 sessionWire.wakers.watches number
 sessionWire.wakersUnknown bool,omitempty
+sessionWire.workerOf string,omitempty
 sessionWire.workingCopyId string,omitempty
 sessionWire.worktree bool,omitempty
 sshDeviceWire.abs_expires_at number

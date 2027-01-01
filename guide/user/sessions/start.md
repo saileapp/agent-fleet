@@ -13,17 +13,18 @@ In the Sessions view of the left pane, sessions appear under **Repositories** be
 
 ## Pick a place in Start
 
-Press **"＋ Start"** on the workspace action bar to open the **Start** screen. Three sections are available, with one expanded at a time (reopening the section you used last, or **"Start in a space"** on your first visit).
+Press **"＋ Start"** on the workspace action bar to open the **Start** screen. Three sections are available, with one expanded at a time (reopening the section you used last, or **"Start in a space"** on your first visit). **"Start from a project"** opens your projects instead.
 
-![The Start screen with "Start in a space" open: the "What would you like done?" box, the agent, route and model strip under the box, the "New space" place with an optional name, the folded Details and a "Start in a new space with Claude Code · Sonnet" button. "Start in a repository" and "Other" are folded below](../../assets/sessions-start-en-light.webp)
+![The Start screen with "Start in a space" open: the "What would you like done?" box, the agent, route and model strip under the box, the "New space" place with an optional name, the folded Details and a "Start · Claude Code · Sonnet" button. "Start in a repository", "Start from a project" and "Other" are below](../../assets/sessions-start-en-light.webp)
 
-| Section | Contents |
+| Item | Contents |
 |---|---|
 | Start in a space | Creates a dedicated folder under `~/spaces` and launches an agent directly ([Start work in a space](spaces.md)). |
 | Start in a repository | Search and select a cloned repository to proceed to **Start working** (team repositories appear first). |
+| Start from a project | Opens your projects, where you create one or start a session with its instructions ([Give sessions shared instructions with a project](projects.md)). |
 | Other | Launch an agent in home, open a shell or SSM session, clone a new repository, or start in a new folder. |
 
-The **"What would you like done?"** input acts as one shared draft across sections, keeping your text and attached files as you switch sections. Picking a repository carries them into **Start working**; under **"Other"**, only **"Launch an agent in home"** uses the draft (kept until you close Start).
+The **"What would you like done?"** input acts as one shared draft across the three sections, keeping your text and attached files as you switch sections. Picking a repository carries them into **Start working**; under **"Other"**, only **"Launch an agent in home"** uses the draft (kept until you close Start).
 
 | Item under Other | Action |
 |---|---|
@@ -71,7 +72,7 @@ The strip below the first prompt configures the agent, route, and model across t
 - **Agent chip (icon and name)**: Opens agent tiles; switching agents updates the model row accordingly.
 - **Route chip (`Route: default`)**: Shown for agents supporting multiple model routes to inspect options and explanations.
   - Non-default routes (API keys, Bedrock, or organization-provided routes) appear in an accent color because billing changes (routes saved as defaults in **⚙ Settings → Agents** are also accented to distinguish them from the plain default).
-  - Your default route from **⚙ Settings → Agents** is preselected when usable; routes showing `"no credential yet"` become selectable after adding a key or login under **⚙ Settings → Model credentials**.
+  - Your default route from **⚙ Settings → Agents** is preselected when usable; routes showing `"no credential yet"` become selectable after adding a key or login there.
   - When the organization restricts routes and your saved default route cannot be used now, the list offers no "Default": choose a route for this launch, or, if none can be chosen, change the default in **⚙ Settings → Agents**.
   - Only organization-permitted routes appear ([Amazon Bedrock route](../../ref/bedrock-route.md)).
 - **Model row**:
@@ -182,6 +183,7 @@ If prompted with `"Stop this codex session first, then switch it to terminal exe
 ## Related
 
 - [Start work in a space](spaces.md): dedicated folders for repository-free work
+- [Give sessions shared instructions with a project](projects.md): one set of instructions for work across repositories
 - [Work in parallel with worktrees](worktrees.md): selecting locations and branches
 - [Start from an issue or a ticket](from-issues.md): launching sessions from the Issue tracker list
 - [Read a session's state](status.md): row indicators and notifications

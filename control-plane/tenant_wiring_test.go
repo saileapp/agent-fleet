@@ -45,9 +45,9 @@ import (
 // listed adjacently on purpose: reading the two columns side by side is the review.
 var cpTenantDelegates = map[string]string{
 	"Store":                         "store",
-	"MCPOAuthServed":                "mcpOAuthServed",
-	"SSHServed":                     "sshSigninServed",
-	"CloseSSHTenantStreams":         "sshStreams",
+	"MCPOAuthServed":                "mcpOAuth",
+	"SSHServed":                     "Served",
+	"CloseSSHTenantStreams":         "CloseTenantStreams",
 	"KnownProviderIDs":              "knownProviderIDs",
 	"DeploymentWarnings":            "deploymentWarnings",
 	"EvictMembershipCache":          "evictMembershipCache", // ↕ same type, swappable
@@ -62,7 +62,7 @@ var cpTenantDelegates = map[string]string{
 	"SplitDomainCSV":                "splitDomainCSV", // ↕
 	"JoinCSV":                       "joinCSV",
 	"TrustedProxyHops":              "trustedProxyHops",
-	"IPInAny":                       "ipInAny",
+	"IPInAny":                       "Contains",
 	"DomainMatches":                 "domainMatches",
 	"WorkspaceLifecycleLeaseError":  "workspaceLifecycleLeaseError",
 	"MembershipsFor":                "membershipsFor",
@@ -70,7 +70,7 @@ var cpTenantDelegates = map[string]string{
 	"WorkspaceStateByMembership":    "workspaceStateByMembership",
 	"StopWorkspaceByMembership":     "stopWorkspaceByMembership", // ↕ same type; swap = wiped home
 	"CleanHomeByMembership":         "cleanHomeByMembership",     // ↕
-	"ResumeSchedulesHeldByRemoval":  "resumeSchedulesHeldByRemoval",
+	"ResumeSchedulesHeldByRemoval":  "ResumeHeldByRemoval",
 	"RotateGitToken":                "rotateGitToken",
 	"RotateBridgeTokens":            "rotateBridgeTokens",
 	"StopRemovedMemberWorkspace":    "stopWorkspaceOfRemovedMember",

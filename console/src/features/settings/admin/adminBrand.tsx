@@ -12,6 +12,7 @@ import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { deleteBrand, getBrand, putBrand } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { applyBrand, readableInk } from "../../../lib/brand.ts";
 
@@ -98,6 +99,8 @@ export function BrandAdminView() {
   const presets = data?.presets ?? [];
   const hex = presets.find((p) => p.name === color)?.hex ?? data?.hex ?? "#149ba7";
   const dirty = !!data && (color !== data.color || label !== data.label);
+  // The Control Plane trims the label, so a space at its end is not input to lose.
+  useReportDirty(!!data && (color !== data.color || label.trim() !== data.label));
   // The preview is the two strings this setting actually produces: what a tab says, and
   // what a phone's home screen calls the installed app.
   const previewName = label.trim() ? `[${label.trim()}] Agent Fleet` : "Agent Fleet";
@@ -113,7 +116,7 @@ export function BrandAdminView() {
         </div>
         <p className="muted">{tr("admin.brand_note")}</p>
 
-        <div className="brand-field">
+        <div className="brand-field" data-settings-item="deployment.brand.color">
           <label>{tr("admin.brand_color")}</label>
           <div className="swatch-row">
             {presets.map((p) => (
@@ -131,7 +134,7 @@ export function BrandAdminView() {
           </div>
         </div>
 
-        <div className="brand-field">
+        <div className="brand-field" data-settings-item="deployment.brand.label">
           <label htmlFor="brand-label">{tr("admin.brand_label")}</label>
           <input {...NO_AUTOFILL}
             id="brand-label"

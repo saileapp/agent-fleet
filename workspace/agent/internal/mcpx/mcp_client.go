@@ -81,6 +81,11 @@ func (e *cpMemoError) Error() string {
 	return fmt.Sprintf("CP メモAPI エラー (%d): %s", e.Status, e.Body)
 }
 
+// CPSchedulesConfigured says whether this deployment has the bridge at all.
+func CPSchedulesConfigured() bool {
+	return cpurl.Request() != "" && os.Getenv("AF_SCHEDULE_TOKEN") != ""
+}
+
 // CPScheduleDo calls the CP's /internal/schedules bridge (cpurl.Request, like cpMemoDo)
 // authenticated by the per-membership AF_SCHEDULE_TOKEN — schedules
 // live in the CP store (docs/log/38), not the local Agent. Mirrors cpMemoDo; both env vars
@@ -114,7 +119,7 @@ func CPScheduleGet(path string, timeout time.Duration) (int, string, error) {
 // that stopped sending exactly at the cap never sends.
 func cpScheduleRequest(method, path string, body []byte, timeout time.Duration, overCap bool) (status int, b string, readErr, err error) {
 	base := cpurl.Request()
-	if base == "" || os.Getenv("AF_SCHEDULE_TOKEN") == "" {
+	if !CPSchedulesConfigured() {
 		return 0, "", nil, fmt.Errorf("定時実行機能はこの環境では利用できません（CP の公開URL/トークンが未設定）")
 	}
 	var rdr io.Reader
@@ -426,7 +431,10 @@ func (e *agentHTTPError) hasCode(code string) bool {
 // retry delivery. Other conflicts (for example question_pending) remain errors and
 // can never be reported as successful sends.
 func AgentSendToSession(name string, body []byte) (out string, resumed bool, err error) {
-	inputPath := "/sessions/" + url.PathEscape(name) + "/input"
+	inputPath := byAssistant("/sessions/" + url.PathEscape(name) + "/input")
+	if peerFrom(body) != "" {
+		inputPath = "/sessions/" + url.PathEscape(name) + "/input"
+	}
 	state, err := agentSessionStatus(name)
 	if err != nil {
 		return "", false, fmt.Errorf("送信前の状態確認に失敗しました: %w", err)
@@ -453,16 +461,19 @@ func AgentSendToSession(name string, body []byte) (out string, resumed bool, err
 }
 
 func agentResumeAndSend(name, inputPath string, body []byte) (out string, resumed bool, err error) {
-	startPath := "/sessions/" + url.PathEscape(name) + "/start"
+	startPath := "/sessions/" + url.PathEscape(name) + "/start?" + StartByToolQuery + "=1"
 	// A peer message says who sends it, so the Agent can refuse a start that only an automatic
 	// sender (a plan review's reviewer) asks for on a retired session. Anything else is deliberate.
-	var peer struct {
-		PeerFrom string `json:"peer_from"`
-	}
-	if json.Unmarshal(body, &peer) == nil && peer.PeerFrom != "" {
-		startPath += "?peer_from=" + url.QueryEscape(peer.PeerFrom)
+	if from := peerFrom(body); from != "" {
+		startPath += "&peer_from=" + url.QueryEscape(from)
 	}
 	if _, err = AgentPOST(startPath, nil); err != nil {
+		// Older messages wait there for the member: this one queues behind them, and starts nothing.
+		var httpErr *agentHTTPError
+		if errors.As(err, &httpErr) && httpErr.hasCode(CodeHeldBack) {
+			out, err = agentDoTimeout(http.MethodPost, inputPath, body, 45*time.Second)
+			return out, false, err
+		}
 		return "", false, fmt.Errorf("停止中セッションの再開に失敗しました: %w", err)
 	}
 	if err = agentWaitSessionReady(name, 30*time.Second, 500*time.Millisecond); err != nil {
@@ -476,6 +487,30 @@ func agentResumeAndSend(name, inputPath string, body []byte) (out string, resume
 	}
 	return out, true, nil
 }
+
+// StartByToolQuery says on POST /sessions/{name}/start that a tool call asks for the start, not a
+// person: the member's session limit applies to it. An older Agent ignores it.
+const StartByToolQuery = "by_tool"
+
+// CodeHeldBack is the Agent's refusal to start a session for another one's message.
+const CodeHeldBack = "held_back"
+
+func peerFrom(body []byte) string {
+	var peer struct {
+		PeerFrom string `json:"peer_from"`
+	}
+	_ = json.Unmarshal(body, &peer)
+	return peer.PeerFrom
+}
+
+// ByQuery and ByAssistant are how an assistant's tool says on an input or an answer that it is not
+// the member's own, which a session of a paused project does not take.
+const (
+	ByQuery     = "by"
+	ByAssistant = "assistant"
+)
+
+func byAssistant(path string) string { return path + "?" + ByQuery + "=" + ByAssistant }
 
 type agentSessionState struct {
 	Alive bool `json:"alive"`

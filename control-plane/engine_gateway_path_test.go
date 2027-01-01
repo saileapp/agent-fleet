@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
 )
 
 // The path after /engine/<key>/v1/ must not leave the upstream's /v1/. Driven through a real
@@ -30,14 +32,14 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	defer up.Close()
 
 	e := newTestExternalEngine(t, up.URL, st)
-	e.def.Provider, e.def.Health = "sdcpp", "/health"
-	e.demand = newEngineDemand(nil, "", 5*time.Minute)
+	e.Def.Provider, e.Def.Health = "sdcpp", "/health"
+	e.Demand = enginectl.NewDemand(nil, "", 5*time.Minute)
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"image": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"image": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
+	a := newEngineAdminAPI(mgr, reg, st)
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"m","kind":"checkpoint","base_model":"sdxl","files":[{"s3Key":"checkpoints/m.safetensors"}]}`,
 	); code != http.StatusOK {
@@ -46,7 +48,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "m", `{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.Catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {
@@ -61,10 +63,10 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 		t.Fatalf("membership: %v", err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/engine/{key}/v1/{path...}", engineGateway{mgr: mgr, reg: reg}.serve)
+	mux.HandleFunc("/engine/{key}/v1/{path...}", testEngineGateway(t, mgr, reg).Serve)
 	front := httptest.NewServer(mux)
 	defer front.Close()
-	tok := mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 
 	for _, tc := range []struct {
 		path    string
@@ -89,7 +91,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			hits.Store(0)
-			before := e.demand.units()
+			before := e.Demand.Units()
 			req, err := http.NewRequest("GET", front.URL+"/engine/image/v1/"+tc.path, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -104,7 +106,7 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 			resp.Body.Close()
 			// serve records demand before anything that can start an engine, so no new demand is
 			// what shows the refusal came before the wake.
-			demand := e.demand.units() - before
+			demand := e.Demand.Units() - before
 			if tc.wantURI == "" {
 				if demand != 0 {
 					t.Errorf("a refused path recorded %d units of demand", demand)
@@ -123,20 +125,5 @@ func TestEngineGatewayRefusesPathsThatLeaveV1(t *testing.T) {
 					resp.StatusCode, hits.Load(), gotURI.Load(), tc.wantURI, body)
 			}
 		})
-	}
-}
-
-// engineUpstreamTarget refuses on its own, so a second caller that skips serve's check cannot
-// bring the escape back.
-func TestEngineUpstreamTargetRefusesAnUnsafePath(t *testing.T) {
-	st := newTestImageEngine(t, "http://192.0.2.20:8080", &engineTestECS{desired: 1, running: 1})
-	r := httptest.NewRequest("GET", "/engine/image/v1/x", nil)
-	r.SetPathValue("path", "../slots")
-	if got, err := engineUpstreamTarget(st, r); err == nil {
-		t.Errorf("engineUpstreamTarget = %q, want an error", got)
-	}
-	r.SetPathValue("path", "models")
-	if got, err := engineUpstreamTarget(st, r); err != nil || got != "http://192.0.2.20:8080/v1/models" {
-		t.Errorf("engineUpstreamTarget = %q, %v", got, err)
 	}
 }

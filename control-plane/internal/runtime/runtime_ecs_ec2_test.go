@@ -177,6 +177,12 @@ func (f *fakeEC2) addHomeVolume(id, membership, workspace, az string) *ec2types.
 	return v
 }
 
+func homeDeviceMapping(volID string) []ec2types.InstanceBlockDeviceMapping {
+	return []ec2types.InstanceBlockDeviceMapping{{
+		DeviceName: aws.String(ec2HomeDevice), Ebs: &ec2types.EbsInstanceBlockDevice{VolumeId: aws.String(volID)},
+	}}
+}
+
 func (f *fakeEC2) attach(volID, instID string, at time.Time) {
 	v := f.volumes[volID]
 	v.State = ec2types.VolumeStateInUse
@@ -185,7 +191,7 @@ func (f *fakeEC2) attach(volID, instID string, at time.Time) {
 		State: ec2types.VolumeAttachmentStateAttached, AttachTime: aws.Time(at),
 	}}
 	if inst := f.instances[instID]; inst != nil {
-		inst.BlockDeviceMappings = []ec2types.InstanceBlockDeviceMapping{{DeviceName: aws.String(ec2HomeDevice)}}
+		inst.BlockDeviceMappings = homeDeviceMapping(volID)
 	}
 }
 
@@ -555,7 +561,7 @@ func (f *fakeEC2) DetachVolume(_ context.Context, in *ec2.DetachVolumeInput, _ .
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	// The FORCE flag is part of what a test needs to see: a forced detach is the yanked
-	// cable, only correct once the box has been proved unstoppable (abandonLostSlot).
+	// cable, and nothing may send one.
 	if aws.ToBool(in.Force) {
 		f.log("DetachVolume %s force", aws.ToString(in.VolumeId))
 	} else {
@@ -1044,7 +1050,7 @@ type fakeContainerInstances struct {
 	// to model it rather than leave the ENI there forever.
 	sink *fakeEC2
 	// stickyENI models the opposite: ECS acknowledges the deregistration but the ENI
-	// stays attached. The teardown must then refuse to stop the box (decision 3-3).
+	// stays attached.
 	stickyENI bool
 	// capacityProvider maps EC2 instance id -> the capacity provider ECS reports for it.
 	// Empty (the usual case) is a slot the CP launched from the pool's launch template;
@@ -1092,17 +1098,19 @@ func (f *fakeContainerInstances) ListTasks(_ context.Context, in *ecs.ListTasksI
 		}
 		return out, nil
 	}
+	// A workspace's task definition family has its service's name.
+	service := aws.ToString(in.ServiceName) + aws.ToString(in.Family)
 	if in.DesiredStatus == ecstypes.DesiredStatusRunning {
 		out := &ecs.ListTasksOutput{}
 		for _, t := range f.running {
-			if aws.ToString(t.Group) == "service:"+aws.ToString(in.ServiceName) {
+			if aws.ToString(t.Group) == "service:"+service {
 				out.TaskArns = append(out.TaskArns, aws.ToString(t.TaskArn))
 			}
 		}
 		return out, nil
 	}
-	if aws.ToString(in.ServiceName) != "af-ws-acme-alice" || in.DesiredStatus != ecstypes.DesiredStatusStopped {
-		f.badTaskCalls = append(f.badTaskCalls, aws.ToString(in.ServiceName)+"/"+string(in.DesiredStatus))
+	if service != "af-ws-acme-alice" || in.DesiredStatus != ecstypes.DesiredStatusStopped {
+		f.badTaskCalls = append(f.badTaskCalls, service+"/"+string(in.DesiredStatus))
 	}
 	start := 0
 	if in.NextToken != nil {
@@ -1115,7 +1123,7 @@ func (f *fakeContainerInstances) ListTasks(_ context.Context, in *ecs.ListTasksI
 	out := &ecs.ListTasksOutput{}
 	for _, t := range f.stopping[start:end] {
 		// A task that names another service is that service's (two workspaces in one test).
-		if g := aws.ToString(t.Group); g != "" && g != "service:"+aws.ToString(in.ServiceName) {
+		if g := aws.ToString(t.Group); g != "" && g != "service:"+service {
 			continue
 		}
 		out.TaskArns = append(out.TaskArns, aws.ToString(t.TaskArn))
@@ -1131,9 +1139,11 @@ func (f *fakeContainerInstances) DescribeTasks(_ context.Context, in *ecs.Descri
 		f.onDescribeTasks()
 	}
 	out := &ecs.DescribeTasksOutput{Failures: f.taskFailures}
+	seen := map[string]bool{} // the real API answers once per distinct task
 	for _, arn := range in.Tasks {
 		for _, t := range append(append([]ecstypes.Task{}, f.stopping...), f.running...) {
-			if aws.ToString(t.TaskArn) == arn {
+			if aws.ToString(t.TaskArn) == arn && !seen[arn] {
+				seen[arn] = true
 				out.Tasks = append(out.Tasks, t)
 			}
 		}
@@ -1726,6 +1736,7 @@ func TestECSEC2FailedMountLeavesTheServiceStopped(t *testing.T) {
 	// Start surfaces the mount failure on this (hot-slot) path; what matters here is
 	// what it left behind.
 	_ = h.rt.Start(ctx)
+	h.runDeferred(ctx)
 	pointed := false
 	for i, c := range h.ecs.updateCalls {
 		if aws.ToInt32(c.DesiredCount) == 1 {
@@ -1748,6 +1759,12 @@ func TestECSEC2FailedMountLeavesTheServiceStopped(t *testing.T) {
 func wedgedSlotHarness(t *testing.T) *ec2Harness {
 	t.Helper()
 	h := newEC2Harness(t)
+	wedgeSlot(h)
+	return h
+}
+
+// wedgeSlot puts alice's home on such a slot, in a harness that has none yet.
+func wedgeSlot(h *ec2Harness) {
 	// Three polls is plenty to prove the point and keeps the intent readable.
 	h.rt.pool.slotLostAfter = 3 * slotRegisterPoll
 	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
@@ -1758,7 +1775,6 @@ func wedgedSlotHarness(t *testing.T) *ec2Harness {
 	// what DescribeContainerInstances reports for a box whose OS has wedged.
 	h.ci.registered["i-dead"] = false
 	h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0}
-	return h
 }
 
 // 🔥 The 504. Start runs in an HTTP handler behind a 60s-idle ingress, so it may only do
@@ -1854,12 +1870,10 @@ func TestECSEC2LostSlotIsAbandonedAndTheWorkspaceMovesOn(t *testing.T) {
 	}
 }
 
-// The one thing this teardown may NOT do. A slot stopped while ECS still holds a task
-// ENI comes back MULTI-ENI and silently loses its egress (ADR 0045 decision 3-3) — the same
-// trap the sweeper refuses to go near. If the deregistration does not free the ENI, the
-// box stays up and only the HOME is taken back, forcibly, because leaving it bolted to a
-// machine that will never run anything again is the worse outcome.
-func TestECSEC2LostSlotIsLeftRunningWhileItHoldsATaskENI(t *testing.T) {
+// An ENI that ECS does not take off does not hold the stop back: the lost egress of a box
+// stopped with one (ADR 0045 decision 3-3) matters to a box that is used again, and this one is
+// quarantined. The home comes off the ordinary way, once the box has stopped.
+func TestECSEC2LostSlotIsStoppedThoughItHoldsATaskENI(t *testing.T) {
 	ctx := context.Background()
 	h := wedgedSlotHarness(t)
 	h.ci.stickyENI = true
@@ -1871,21 +1885,15 @@ func TestECSEC2LostSlotIsLeftRunningWhileItHoldsATaskENI(t *testing.T) {
 	}
 	h.runDeferred(ctx)
 
-	for _, c := range h.ec2.calls {
-		if c == "StopInstances i-dead" {
-			t.Fatal("stopped a slot that still had a task ENI attached")
-		}
+	if stop, detach := callIndex(h, "StopInstances i-dead"), callIndex(h, "DetachVolume vol-1"); stop < 0 || detach < stop {
+		t.Errorf("want the stop before the detach: %q", h.ec2.calls)
 	}
-	forced := false
-	for _, c := range h.ec2.calls {
-		if c == "DetachVolume vol-1 force" {
-			forced = true
-		}
+	if len(h.ec2.stopForce) == 0 || !h.ec2.stopForce[0] {
+		t.Errorf("stopForce = %v, want a forced stop: the OS may not answer", h.ec2.stopForce)
 	}
-	if !forced {
-		t.Errorf("the home was never forced off the unstoppable slot: %v", h.ec2.calls)
+	if callIndex(h, "DetachVolume vol-1 force") >= 0 {
+		t.Errorf("the home was forced off: %q", h.ec2.calls)
 	}
-	// It is still out of the pool, and the user still gets their workspace.
 	if role := ec2TagValue(h.ec2.instances["i-dead"].Tags, EC2TagRole); role != ec2RoleQuarantined {
 		t.Errorf("af-role = %q, want %q", role, ec2RoleQuarantined)
 	}
@@ -3763,7 +3771,7 @@ func TestECSEC2StartRestoresAHibernatedHome(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3792,7 +3800,7 @@ func TestECSEC2StartRefusesWhileTheHomeIsBeingCaptured(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	if _, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a"); err == nil {
+	if _, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a"); err == nil {
 		t.Fatal("createHomeVolume made an empty home while the real one was being captured")
 	}
 }
@@ -3815,7 +3823,7 @@ func TestECSEC2GoldenSnapshotSeedsANewHome(t *testing.T) {
 	h := newEC2Harness(t)
 	h.ec2.addGolden("snap-golden", "clu", h.rt.base.cfg.workspaceImage, ec2types.SnapshotStateCompleted, time.Now())
 
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3836,7 +3844,7 @@ func TestECSEC2StaleGoldenSnapshotIsRefused(t *testing.T) {
 	h := newEC2Harness(t)
 	h.ec2.addGolden("snap-old", "clu", "ecr/af-workspace:0.7.0", ec2types.SnapshotStateCompleted, time.Now())
 
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3859,7 +3867,7 @@ func TestECSEC2HibernatedHomeBeatsTheGolden(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -4495,10 +4503,7 @@ func TestECSEC2QuarantinesASlotThatCannotMount(t *testing.T) {
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
 
-	err := h.rt.Start(ctx)
-	if err == nil {
-		t.Fatal("Start returned nil although the home could not be mounted")
-	}
+	startFailsToMount(t, ctx, h)
 	bad := h.ec2.instances["i-bad"]
 	if got := ec2TagValue(bad.Tags, EC2TagRole); got != ec2RoleQuarantined {
 		t.Errorf("slot af-role = %q, want %q — a slot left tagged `slot` is offered again", got, ec2RoleQuarantined)
@@ -4542,9 +4547,7 @@ func TestECSEC2QuarantineUnmountsBeforeItRetagsTheSlot(t *testing.T) {
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
 
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("Start returned nil although the home could not be mounted")
-	}
+	startFailsToMount(t, ctx, h)
 	if len(h.ssmc.denied) > 0 {
 		t.Fatalf("SSM commands sent to a box that was no longer af-role=slot: %q", h.ssmc.denied)
 	}
@@ -4595,7 +4598,7 @@ func (c *ctxDetachHook) DetachVolume(ctx context.Context, in *ec2.DetachVolumeIn
 }
 
 // quarantineLockBudget bounds the wait for the mount lock, not the work under it: an
-// umount that takes longer than that wait (45s budget against 30s) must not take the
+// umount that takes longer than that wait (75s budget against 30s) must not take the
 // detach after it down with it.
 func TestECSEC2QuarantineDetachOutlivesTheLockWaitBudget(t *testing.T) {
 	ctx := context.Background()
@@ -4631,9 +4634,7 @@ func TestECSEC2StartAfterQuarantineGrowsAFreshSlot(t *testing.T) {
 	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("the first Start must fail; the mount does")
-	}
+	startFailsToMount(t, ctx, h)
 
 	// The box is repaired for nobody: the mount still fails on it. The second Start has
 	// to create a slot instead of reusing the quarantined one.
@@ -4668,9 +4669,7 @@ func TestECSEC2PoolStatusShowsQuarantinedSlots(t *testing.T) {
 	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("the mount fails, so Start must")
-	}
+	startFailsToMount(t, ctx, h)
 
 	st, err := h.factory().PoolStatus(ctx)
 	if err != nil {
@@ -4706,9 +4705,7 @@ func quarantined(t *testing.T, ctx context.Context, h *ec2Harness) {
 	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("the mount fails, so Start must")
-	}
+	startFailsToMount(t, ctx, h)
 }
 
 func TestECSEC2TerminatesAQuarantinedSlotWhenAnOperatorAsks(t *testing.T) {
@@ -5010,6 +5007,10 @@ func TestECSEC2ClearsThePhaseWhenTheStartFails(t *testing.T) {
 	if got := h.rt.BootPhase(); got != "" {
 		t.Errorf("phase %q survived a failed start", got)
 	}
+	h.runDeferred(ctx)
+	if got := h.rt.BootPhase(); got != "" {
+		t.Errorf("phase %q after the slot was quarantined", got)
+	}
 }
 
 // The vCPU field is display-only and OPTIONAL, so a ladder written before it existed
@@ -5081,7 +5082,7 @@ func TestECSEC2GoldenCandidateIsInvisibleToOrdinaryStarts(t *testing.T) {
 	if got := h.rt.goldenSnapshot(ctx); got != "" {
 		t.Fatalf("an ordinary workspace found the unpublished candidate %q", got)
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -5986,6 +5987,7 @@ func TestECSEC2SizeChangeDeadlineKeepsABlockedReasonWithAStore(t *testing.T) {
 	t.Cleanup(func() {
 		startGen.Delete("R/af-ws-acme-alice")
 		homeMountLocks.Delete("R/af-ws-acme-alice")
+		homeDetachLocks.Delete("R/af-ws-acme-alice")
 		claimGenLocks.Delete("R/af-ws-acme-alice")
 	})
 	if err := h.rt.Start(ctx); err != nil {

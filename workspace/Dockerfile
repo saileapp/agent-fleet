@@ -12,8 +12,8 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # (TestGitleaksPinMatchesCI fails otherwise); bump both together.
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
-ARG BKT_VERSION=0.46.0
-ARG BKT_COMMIT=0d4fd4887d7522e669cfd7e0e3740919e3ae3aea
+ARG BKT_VERSION=0.47.1
+ARG BKT_COMMIT=77c8431c2dc914c11485024d59a81ba0eabf270e
 ARG TEA_VERSION=0.16.0
 ARG TEA_COMMIT=9c12138d6273ba8feb6e7578833cc330c0cd6461
 # go-licenses collects the linked modules' licence notices in each Go build stage below. Keep it equal
@@ -469,7 +469,7 @@ ARG RUST_VERSION=1.100.1
 # The AWS CLI archive carries THIRD_PARTY_LICENSES but no licence file of its own, so the project's
 # LICENSE.txt and the Apache-2.0 text it refers to (licenses/aws-cli/, with their source) go beside it,
 # unless a later archive carries a file of the same name at its top (the archive's own wins).
-ARG AWSCLI_VERSION=2.44.8
+ARG AWSCLI_VERSION=2.44.11
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -668,7 +668,7 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
 ARG CLAUDE_CODE_VERSION=2.1.358
-ARG OPENCODE_VERSION=2.6.7
+ARG OPENCODE_VERSION=2.7.0
 ARG CODEX_VERSION=0.180.0
 ARG COPILOT_VERSION=1.0.129
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
@@ -699,10 +699,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.6.4
-ARG AGY_RELEASE_BUILD=4620199824064512
-ARG AGY_SHA256_X64=67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0
-ARG AGY_SHA256_ARM64=eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564
+ARG AGY_VERSION=1.6.7
+ARG AGY_RELEASE_BUILD=6098544143237120
+ARG AGY_SHA256_X64=5b977614001ccb9463753b89073c78ad2a38cb1f28f411512f9f1764e8d7f597
+ARG AGY_SHA256_ARM64=64e6b4a11b351e6b9a7bdd17763671cc0ed1bb49a439c2d0395d6057981b1200
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -770,9 +770,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 
 # Grok Build ships a unified binary with per-architecture digests (ADR 0153).
 # Expose only grok so an install cannot shadow cursor-agent.
-ARG GROK_VERSION=2.0.25
-ARG GROK_SHA256_X64=beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f
-ARG GROK_SHA256_ARM64=c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e
+ARG GROK_VERSION=2.0.31
+ARG GROK_SHA256_X64=096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc
+ARG GROK_SHA256_ARM64=a862c2ddf80a818b03730a5077725f46fbe5cc1d1869e0194ceececde086ffc1
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       case "$(dpkg --print-architecture)" in \
         amd64) asset=linux-x86_64; sha="${GROK_SHA256_X64}" ;; \

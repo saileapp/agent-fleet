@@ -21,6 +21,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -71,8 +72,8 @@ func runtimeConfig(profile string, m *manager) runtime.Config {
 		OnSlotAutoReplace:    m.auditSlotAutoReplace,
 		OnSlotDark:           m.auditSlotDark,
 		OnSlotWedged:         m.auditSlotWedged,
-		OnWorkspaceStopping:  m.closeSSHAdmissionOfPoolStop,
-		OnAddressesReleasing: addressReleaseHook(m),
+		OnWorkspaceStopping:  m.ssh().CloseAdmissionOfPoolStop,
+		OnAddressesReleasing: egresssrv.AddressReleaseHook(func() store.Store { return m.store }),
 	}
 }
 

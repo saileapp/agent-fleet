@@ -22,12 +22,18 @@ func TestMain(m *testing.M) {
 	r := Runner(m)
 	code := testguard.Run(r, nil)
 	Done()
+	if shardDone != "" && os.Getenv(shardProbeEnv) == "late-log" {
+		fmt.Fprintln(os.Stderr, shardProbeLateLine)
+	}
 	os.Exit(code)
 }
 
 // shardProbeEnv makes the TestShardProbe* tests misbehave; unset, they pass at once. Only the
 // sharded runs started by the tests below set it.
 const shardProbeEnv = "AF_TEST_SHARD_PROBE"
+
+// shardProbeLateLine is what every child of a "late-log" probe run prints after its done line.
+const shardProbeLateLine = "shard probe late line"
 
 // shardProbePidsEnv names a file the pipehold probe appends its leftover process's pid to, so the
 // test that started it can kill it.
@@ -39,9 +45,41 @@ const shardProbePidsEnv = "AF_TEST_SHARD_PROBE_PIDS"
 // 2-4 s of process start-up (measured on a CI runner and locally).
 const shardProbeHold = time.Minute
 
-func TestShardProbeA(t *testing.T) {}
+// shardProbeSlots is what every probe does in the modes of slots_test.go: "alone" logs when it
+// starts and ends, "together" waits until a second probe has started.
+func shardProbeSlots(t *testing.T) {
+	mode, file := os.Getenv(shardProbeEnv), os.Getenv(shardProbePidsEnv)
+	if mode != "alone" && mode != "together" {
+		return
+	}
+	log := func(s string) {
+		f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		fmt.Fprintln(f, s)
+	}
+	log("start")
+	if mode == "alone" {
+		time.Sleep(3 * slotPoll) // time for another worker to start one, if it may
+		log("end")
+		return
+	}
+	for end := time.Now().Add(shardProbeHold / 2); ; time.Sleep(10 * time.Millisecond) {
+		if b, _ := os.ReadFile(file); strings.Count(string(b), "start") > 1 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("no second probe started")
+		}
+	}
+}
+
+func TestShardProbeA(t *testing.T) { shardProbeSlots(t) }
 
 func TestShardProbeB(t *testing.T) {
+	shardProbeSlots(t)
 	switch os.Getenv(shardProbeEnv) {
 	case "fail":
 		t.Fatal("shard probe failure")
@@ -83,7 +121,7 @@ func shardProbeStopSelf(delay time.Duration) {
 	time.Sleep(shardProbeHold)
 }
 
-func TestShardProbeC(t *testing.T) {}
+func TestShardProbeC(t *testing.T) { shardProbeSlots(t) }
 
 var shardProbes = []string{"TestShardProbeA", "TestShardProbeB", "TestShardProbeC"}
 
@@ -155,6 +193,21 @@ func TestShardedRunPassesAndRunsEveryTestOnce(t *testing.T) {
 	}
 	if n := shardStatusLines(out); n != 1 {
 		t.Errorf("%d status lines, want each child's dropped and one for the run:\n%s", n, out)
+	}
+	if strings.Contains(out, "test-shard-done") {
+		t.Errorf("a child's done line reached the output:\n%s", out)
+	}
+}
+
+// A goroutine that outlives the tests can log after the done line. TestMain prints that line in
+// the late-log mode, because a real goroutine would only sometimes win the race with the exit.
+func TestShardedRunAcceptsOutputAfterTheDoneLine(t *testing.T) {
+	out, code := runShardedProbes(t, "late-log")
+	if code != 0 || shardLastLine(out) != "\x16PASS" {
+		t.Fatalf("exit %d, last line %q, want 0 and a framed PASS:\n%s", code, shardLastLine(out), out)
+	}
+	if n := strings.Count(out, shardProbeLateLine+"\n"); n != len(shardProbes) {
+		t.Errorf("%d late lines, want one from each of the %d children:\n%s", n, len(shardProbes), out)
 	}
 	if strings.Contains(out, "test-shard-done") {
 		t.Errorf("a child's done line reached the output:\n%s", out)
@@ -393,7 +446,12 @@ func TestShardFinished(t *testing.T) {
 		{"PASS\n\n" + done + "\n", "PASS\n", true},
 		{"partial\n" + done + "\n", "partial", true},
 		{"PASS\n", "PASS\n", false},
-		{"\n" + done + "\nlater\n", "\n" + done + "\nlater\n", false},
+		// A goroutine that outlives the tests logs after the marker: the
+		// shard still finished, and the late line is kept.
+		{"PASS\n\n" + done + "\nlate log\n", "PASS\nlate log\n", true},
+		{"\n" + done + "\nlater\n", "later\n", true},
+		{done + "\nlater\n", "later\n", true},
+		{"PASS " + done + "\n", "PASS " + done + "\n", false},
 		{"\ntest-shard-done 01\n", "\ntest-shard-done 01\n", false},
 	} {
 		got, ok := shardFinished([]byte(c.in), done)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,8 +15,11 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // The memo family's tests run on a fake Control Plane (internal/memosrv/env_test.go). These run it, or its
@@ -156,15 +158,15 @@ func TestMemoQueueGuardsItsRepository(t *testing.T) {
 			}](t, rec).Revision
 		}
 		revision := enable(true, "")
-		err := scheduleGuardErr(ctx, e.st, member, "app", "")
+		err := schedsrv.GuardErr(ctx, e.st, member, "app", "")
 		if err == nil || !strings.Contains(err.Error(), "auto-run") {
 			t.Fatalf("an enabled queue did not block: %v", err)
 		}
-		if err := scheduleGuardErr(ctx, e.st, member, "other", ""); err != nil {
+		if err := schedsrv.GuardErr(ctx, e.st, member, "other", ""); err != nil {
 			t.Fatalf("another repo blocked: %v", err)
 		}
 		enable(false, revision)
-		if err := scheduleGuardErr(ctx, e.st, member, "app", ""); err != nil {
+		if err := schedsrv.GuardErr(ctx, e.st, member, "app", ""); err != nil {
 			t.Fatalf("a disabled queue blocked: %v", err)
 		}
 	})
@@ -248,9 +250,9 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 		t.Fatal("the git epoch is lost between the two forms")
 	}
 
-	f := &wakeFirer{mgr: e.mgr, wsAPI: newWorkspaceAPI(e.mgr, true), settle: time.Millisecond, readyTimeout: 10 * time.Second}
-	t.Cleanup(f.waitReleases)
-	waker := memoWakerAdapter{f}
+	f := schedsrv.NewWakeFirer(newScheduleCP(e.mgr), time.Millisecond, 10*time.Second)
+	t.Cleanup(f.WaitReleases)
+	waker := memoWakerAdapter{e.mgr, f}
 	release, err := cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -276,18 +278,18 @@ func TestMemoCPAdapterOnTheManager(t *testing.T) {
 	// The keep-alive holds off an idle stop until its last write has lapsed after the release, and
 	// is refused once a stop began.
 	now := time.Now()
-	if ok, err := e.st.AcquireSessionShareOwnerLease(ctx, member, "op", leaseTS(now), leaseTS(now.Add(time.Hour))); err != nil || !ok {
+	if ok, err := e.st.AcquireSessionShareOwnerLease(ctx, member, "op", wslease.TS(now), wslease.TS(now.Add(time.Hour))); err != nil || !ok {
 		t.Fatalf("lease: %v %v", ok, err)
 	}
 	claim := func(now time.Time) bool {
 		t.Helper()
-		won, err := e.st.ClaimWorkspaceIdleStop(ctx, res.WS.ID, member, "op", leaseTS(now.Add(time.Hour)), leaseTS(now))
+		won, err := e.st.ClaimWorkspaceIdleStop(ctx, res.WS.ID, member, "op", wslease.TS(now.Add(time.Hour)), wslease.TS(now))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return won
 	}
-	f.waitReleases()
+	f.WaitReleases()
 	if release, err = cp.TrackConnection(ctx, res.WS.ID); err != nil {
 		t.Fatal(err)
 	}

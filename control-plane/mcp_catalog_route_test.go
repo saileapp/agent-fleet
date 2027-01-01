@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalog"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -298,11 +299,11 @@ func TestMCPCatalogAddCallsTheAgentSigned(t *testing.T) {
 
 	// An answer above the bound is handed on cut and marked incomplete.
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(strings.Repeat("x", catalogAddAnswerMax+10)))
+		_, _ = w.Write([]byte(strings.Repeat("x", mcpcatalogsrv.AddAnswerMax+10)))
 	}))
 	defer big.Close()
 	c.agentCatalogCall(httptest.NewRecorder(), context.Background(), context.Background(), catalogRes(t, env, big.URL, "running"), false, judge, answered)
-	if got.Status != http.StatusOK || got.Complete || len(got.Body) != catalogAddAnswerMax {
+	if got.Status != http.StatusOK || got.Complete || len(got.Body) != mcpcatalogsrv.AddAnswerMax {
 		t.Errorf("oversized answer: %d complete %v len %d", got.Status, got.Complete, len(got.Body))
 	}
 }
@@ -350,7 +351,7 @@ func TestMCPCatalogProposeEgress(t *testing.T) {
 	if bad, _ := c.ProposeEgress(ctx, ident, mv, "not a host", "x"); bad.State != "invalid" {
 		t.Errorf("invalid host = %+v", bad)
 	}
-	for i := len(rows); i < maxOpenEgressProposals; i++ {
+	for i := len(rows); i < egresssrv.MaxOpenProposals; i++ {
 		if err := env.st.AddAllowlist(ctx, store.AllowlistEntry{ID: store.NewID(), Entry: "h" + strconv.Itoa(i) + ".example.com",
 			State: "proposed", AddedAt: store.NowTS()}); err != nil {
 			t.Fatal(err)
@@ -479,7 +480,7 @@ func TestMCPCatalogRefsComeFromTheMembersAgent(t *testing.T) {
 		"an error answer": {http.StatusInternalServerError, `{"error":{"code":"store_failed"}}`},
 		"not JSON":        {http.StatusOK, `{"servers":[`},
 		// Whole JSON within the bound, the rest blank: cut at the bound it still parses.
-		"over the bound": {http.StatusOK, `{"servers":[]}` + strings.Repeat(" ", catalogRefsAnswerMax)},
+		"over the bound": {http.StatusOK, `{"servers":[]}` + strings.Repeat(" ", mcpcatalogsrv.RefsAnswerMax)},
 	} {
 		status, answer = a.status, a.body
 		if _, code, kind := read(catalogRes(t, env, srv.URL, "running")); code != http.StatusBadGateway || kind != "agent_unreachable" {
@@ -593,7 +594,7 @@ func TestMCPCatalogFeaturedSwitchInBuildMux(t *testing.T) {
 		cat  mcpcatalogsrv.Catalog
 		code string
 	}{{shortlistCatalog{}, "mcp_catalog_featured_off"}, {nil, "mcp_catalog_off"}} {
-		mux := buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}, mcpCatalog: c.cat})
+		mux := buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egresssrv.AuditDedup{}, mcpCatalog: c.cat})
 		for _, r := range []struct{ method, path string }{
 			{"GET", "/api/mcp-catalog/featured"},
 			{"POST", "/api/admin/tenants/sales/mcp-catalog-featured/fetch"},

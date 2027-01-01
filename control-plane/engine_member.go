@@ -5,18 +5,20 @@ package main
 // GET /api/engines/status, and the CP gateway's own in-flight counter (decision 6-A).
 //
 // The row is built WITHOUT a single ECS call of its own. engineController already calls
-// c.eng.view every tick to decide whether to start or stop the engine; this reads that same
-// observation back (engineController.memberSnapshot) rather than asking ECS again. Asking again
+// c.eng.View every tick to decide whether to start or stop the engine; this reads that same
+// observation back (engineController.MemberSnapshot) rather than asking ECS again. Asking again
 // here would multiply DescribeServices by the number of open tabs instead of by the number of
-// engines — engine_ecs.go's engineViewTTL note already recorded this mistake once, for TTS.
+// engines — internal/enginectl/ecs.go's viewTTL note already recorded this mistake once, for TTS.
 
 import (
 	"context"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginectl"
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -44,19 +46,19 @@ func (a engineMemberAPI) status(w http.ResponseWriter, r *http.Request, _ store.
 
 // engineMemberFields is what a member may see of one engine row (ADR 0084 decision 3): the
 // admin/tenant_admin row, trimmed to the keys nobody who cannot press a button needs. Reused
-// through pickKeys exactly the way engineTenantAdminRow is (engine_ingest_perm.go) — a third
+// through PickKeys exactly the way engineadmin.TenantAdminRow is (internal/engineadmin/ingest_perm.go) — a third
 // hand-written copy would be a second list that has to be kept in step with this one, and
-// pickKeys' own contract (a key absent from the source stays absent) is what makes decision 4's
+// PickKeys' own contract (a key absent from the source stays absent) is what makes decision 4's
 // "say nothing" possible without a special case here.
 var engineMemberFields = []string{"key", "api", "state", "warm", "warm_model", "warm_model_label",
 	"stop_eta", "idle_secs", "lifecycle", "queue"}
 
-// engineMemberRow trims one source row (memberSourceRow's output) to what every member may see.
+// engineMemberRow trims one source row (engineMemberSourceRow's output) to what every member may see.
 func engineMemberRow(full map[string]any) map[string]any {
-	return pickKeys(full, engineMemberFields)
+	return engineadmin.PickKeys(full, engineMemberFields)
 }
 
-// memberSourceRow is engineMemberRow's input. It answers ok=false for the two cases decision 5
+// engineMemberSourceRow is engineMemberRow's input. It answers ok=false for the two cases decision 5
 // says must not produce a row at all — the pill has nothing to draw a control for, and "switched
 // off" and "not offered" are the same fact to somebody who cannot press either button:
 //
@@ -66,20 +68,20 @@ func engineMemberRow(full map[string]any) map[string]any {
 //
 // Tenant permission (decision 7) is NOT checked here — that is P0-C's gate, layered on top of
 // this stream rather than built into it (see the ADR's フェーズ note on why A lands before C).
-func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]any, bool) {
-	mode := e.mode(ctx)
+func engineMemberSourceRow(ctx context.Context, e *engineRuntimeState) (map[string]any, bool) {
+	mode := e.Mode(ctx)
 	if mode == engineModeOff {
 		return nil, false
 	}
-	if !e.catalog.hasModels(ctx) {
+	if !e.Catalog.HasModels(ctx) {
 		return nil, false
 	}
-	warm := e.warm(ctx)
+	warm := e.Warm(ctx)
 	row := map[string]any{
-		"key":   e.def.Key,
-		"api":   e.def.APIFamily(),
+		"key":   e.Def.Key,
+		"api":   e.Def.APIFamily(),
 		"warm":  warm,
-		"queue": e.queueRow(),
+		"queue": engineQueueRow(e),
 	}
 	// Which model is in VRAM right now (ADR 0072 decision 7's warm_model), and the name a member
 	// reads it by (ADR 0090 decision 2 — the id rides too, and is what every reader falls back
@@ -87,40 +89,40 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 	// means the box holds ONE, and asking for the other pays the reload the warm badge promises
 	// is over (ADR 0072 decision 3).
 	//
-	// Gated on warm here rather than trusting servedModel's own gate, because that one only
+	// Gated on warm here rather than trusting ServedModel's own gate, because that one only
 	// knows about a controller: an external or borrowed row has none, so its last served model
 	// would otherwise outlive the box that held it and read as "cheap" about an engine that is
-	// down. Same omission, same reason as the admin row (engine_admin_row.go).
+	// down. Same omission, same reason as the admin row (internal/engineadmin/row.go).
 	if warm {
-		if served, _ := e.servedModel(); served != "" {
+		if served, _ := e.ServedModel(); served != "" {
 			row["warm_model"] = served
-			if label := e.modelLabel(ctx, served); label != "" {
+			if label := e.ModelLabel(ctx, served); label != "" {
 				row["warm_model_label"] = label
 			}
 		}
 	}
-	if e.def.NotManagedHere() {
+	if e.Def.NotManagedHere() {
 		// Decision 4: a row this deployment does not manage carries no state, no idle window and
-		// no stop time — the same omission engine_admin_row.go's row() makes and for the same reason,
+		// no stop time — the same omission internal/engineadmin/row.go's Row() makes and for the same reason,
 		// nothing here started it, so nothing here may say when it will stop.
-		row["lifecycle"] = e.def.LifecycleKind()
+		row["lifecycle"] = e.Def.LifecycleKind()
 		return row, true
 	}
-	cfg := e.controlCfg(ctx)
-	row["idle_secs"] = int(engineIdleWindow(cfg).Seconds())
-	// The controller's OWN last tick, never a fresh e.ecs.view(ctx) here — see
-	// engineController.memberSnapshot for why a member request must not pay a second
+	cfg := e.ControlCfg(ctx)
+	row["idle_secs"] = int(enginectl.IdleWindow(cfg).Seconds())
+	// The controller's OWN last tick, never a fresh e.ECS.View(ctx) here — see
+	// engineController.MemberSnapshot for why a member request must not pay a second
 	// DescribeServices next to the controller's own.
-	if state, desired, ok := e.ctrl.memberSnapshot(); ok {
-		row["state"] = engineDisplayState(state, mode)
-		if eta := engineStopETA(mode, desired >= 1, e.demandAt(ctx), cfg); !eta.IsZero() {
+	if state, desired, ok := e.Ctrl.MemberSnapshot(); ok {
+		row["state"] = engineadmin.DisplayState(state, mode)
+		if eta := enginectl.StopETA(mode, desired >= 1, engineadmin.DemandAt(ctx, e), cfg); !eta.IsZero() {
 			row["stop_eta"] = eta.UTC().Format(time.RFC3339)
 		}
 	}
 	return row, true
 }
 
-// queueRow is decision 6-A, P0's whole answer to "how many are waiting": the CP gateway's own
+// engineQueueRow is decision 6-A, P0's whole answer to "how many are waiting": the CP gateway's own
 // in-flight count for this row (A). B (the box's own /queue) and C (a member's own pending
 // batch) are P1. The wire shape is pinned in decision 6 (commit e68fece6, after the ADR briefly
 // wrote it two ways — nested here, flat `queue_counted_secs` in the ⚠️ paragraph):
@@ -128,14 +130,14 @@ func (e *engineRuntimeState) memberSourceRow(ctx context.Context) (map[string]an
 //	queue: { count: number, counted_secs?: number }
 //
 // counted_secs rides ONLY while this process cannot yet vouch for the whole count — the same
-// honesty engine_admin_row.go's window_counted_secs carries for the demand window, so a CP
+// honesty internal/engineadmin/row.go's window_counted_secs carries for the demand window, so a CP
 // mid-rolling-deployment does not draw a confident 0 while the OTHER process still holds half
 // the traffic. It disappears once that grace period has passed rather than settling on a large
 // steady number: a field that counted up forever would be exactly the self-ticking value
 // decision 2 forbids.
-func (e *engineRuntimeState) queueRow() map[string]any {
-	row := map[string]any{"count": e.inflight.count()}
-	if secs, ok := e.inflight.countedSecs(); ok {
+func engineQueueRow(e *engineRuntimeState) map[string]any {
+	row := map[string]any{"count": e.Inflight.Count()}
+	if secs, ok := e.Inflight.CountedSecs(); ok {
 		row["counted_secs"] = secs
 	}
 	return row
@@ -155,15 +157,15 @@ func (e *engineRuntimeState) queueRow() map[string]any {
 // per call — not once per row here — so both callers (the events tick and the REST fallback)
 // pay exactly one tenant lookup per invocation, cached or not, rather than this loop
 // multiplying it by the row count.
-func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineRoleGate) map[string]any {
+func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate enginegw.RoleGate) map[string]any {
 	out := []map[string]any{}
-	for _, e := range reg.list() {
+	for _, e := range reg.List() {
 		// ADR 0084 decision 7/8, gate 4: a role this tenant or member was denied gets no row, the
 		// same "do not offer and then refuse" rule gate 1 applies to the catalogue (decision 5).
-		if !gate.engineRoleAllowed(e.def.APIFamily()) {
+		if !gate.EngineRoleAllowed(e.Def.APIFamily()) {
 			continue
 		}
-		full, ok := e.memberSourceRow(ctx)
+		full, ok := engineMemberSourceRow(ctx, e)
 		if !ok {
 			continue
 		}
@@ -174,12 +176,12 @@ func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineR
 
 // --- gate 4's tenant-limits cache (ADR 0084 decision 8) -----------------------------------
 //
-// engine_gateway.go's tenantLimitsFor reads GetTenant on every call with no cache at all,
+// engine_access.go's tenantLimitsFor reads GetTenant on every call with no cache at all,
 // which is fine for its three callers — each is one request, spending one store read to
 // authorize it. This is a different shape: the events stream calls its equivalent once per
 // SUBSCRIBER every 4 seconds for as long as a tab stays open, so reading GetTenant directly
 // here would turn "how many tabs are open" into "how many tenant reads per 4 seconds" — the
-// exact multiplication decision 3 forbade for e.ecs.view() (a per-subscriber, per-tick cache
+// exact multiplication decision 3 forbade for e.ECS.View() (a per-subscriber, per-tick cache
 // miss multiplying one DescribeServices into one per open tab).
 //
 // The cache is keyed by TENANT, not by subscriber: two tabs open on the same tenant share one
@@ -193,7 +195,7 @@ func enginesMemberPayload(ctx context.Context, reg *engineRegistry, gate engineR
 // future writer cannot regress to "stale until reconnect").
 var tenantEngineLimitsCache sync.Map // tenantID (string) -> *tenantEngineLimitsEntry
 
-// tenantEngineLimitsTTL matches engineViewTTL's order of magnitude (engine_ecs.go): short
+// tenantEngineLimitsTTL matches viewTTL's order of magnitude (internal/enginectl/ecs.go): short
 // enough that a missed invalidation still clears within about one events tick.
 const tenantEngineLimitsTTL = 3 * time.Second
 
@@ -210,7 +212,7 @@ type tenantEngineLimitsEntry struct {
 // limits blob with stale grants. A read failure or a nil store keeps whatever was cached
 // before (zero value on a first failure, which resolves every role as allowed) rather than
 // treating the error as a denial — this stream is informational only, and the request-time
-// gates (engine_gateway.go) enforce access independently of what a tab happens to be showing.
+// gates (internal/enginegw/gateway.go) enforce access independently of what a tab happens to be showing.
 func tenantEngineAccessFor(ctx context.Context, mgr *manager, tenantID string) (tenantLimits, store.EngineAccess) {
 	if tenantID == "" {
 		return tenantLimits{}, store.EngineAccess{}
@@ -241,63 +243,4 @@ func tenantEngineAccessFor(ctx context.Context, mgr *manager, tenantID string) (
 // save reads the fresh row instead of waiting out tenantEngineLimitsTTL.
 func invalidateTenantEngineLimits(tenantID string) {
 	tenantEngineLimitsCache.Delete(tenantID)
-}
-
-// --- decision 6-A: the CP gateway's own in-flight count -----------------------------------
-
-// engineInFlightGrace is how long a freshly started process's count carries `counted_secs`
-// before the field is dropped (decision 6). Not pinned to a specific number in the ADR; chosen
-// comfortably longer than an ECS rolling deployment's own drain window (30-ingress's ALB
-// deregistration delay), which is the situation the field exists to flag — two CP processes
-// briefly splitting one row's traffic.
-const engineInFlightGrace = 60 * time.Second
-
-// engineInFlight is "how many requests is the CP gateway holding open for this row right now",
-// counted in the gateway's own memory (⚠️ decision 6): a CP replaced mid-rolling-deployment
-// starts this back at 0, which under-counts for as long as the old process still holds the other
-// half of the traffic. countedSecs is how a reader tells that window apart from "nobody is
-// waiting" — the same honesty engine_admin_row.go's window_counted_secs already carries for the
-// demand window, but shaped to disappear (see engineInFlightGrace) rather than tick forever.
-type engineInFlight struct {
-	n     int64
-	since time.Time // when THIS PROCESS started counting
-}
-
-func newEngineInFlight() *engineInFlight {
-	return &engineInFlight{since: time.Now()}
-}
-
-// begin/end bracket one held request. nil-safe like engineDemand's methods, for the test
-// helpers across this package that build a row by hand without wiring one.
-func (f *engineInFlight) begin() {
-	if f != nil {
-		atomic.AddInt64(&f.n, 1)
-	}
-}
-
-func (f *engineInFlight) end() {
-	if f != nil {
-		atomic.AddInt64(&f.n, -1)
-	}
-}
-
-func (f *engineInFlight) count() int {
-	if f == nil {
-		return 0
-	}
-	return int(atomic.LoadInt64(&f.n))
-}
-
-// countedSecs is how long this process has been counting, and ok is false once that has run
-// long enough to be trusted (engineInFlightGrace) — the point at which decision 6 says the
-// field must disappear rather than settle on a large, permanently climbing number.
-func (f *engineInFlight) countedSecs() (secs int, ok bool) {
-	if f == nil || f.since.IsZero() {
-		return 0, false
-	}
-	d := time.Since(f.since)
-	if d >= engineInFlightGrace {
-		return 0, false
-	}
-	return int(d.Seconds()), true
 }

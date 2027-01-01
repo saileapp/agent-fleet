@@ -7,7 +7,8 @@ import type { McpServer, OAuthReport, ProbeResult } from "./mcpWire.ts";
 import { Meta } from "../parts/mcpForm.tsx";
 import { EgressNote } from "./EgressNote.tsx";
 import { ScopeList } from "./mcpScopeList.tsx";
-import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, stepUpHidden, useOAuthFlow } from "./mcpOAuthPanel.tsx";
+import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, useOAuthFlow } from "./mcpOAuthPanel.tsx";
+import { stepUpHidden } from "./mcpOAuth.ts";
 import type { OAuthReturn, Refusal } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 import { CatalogRowNotes } from "./mcpCatalogRow.tsx";
@@ -77,7 +78,7 @@ export function ServerRow({
   const kinds = s.kinds && s.kinds.length > 0 ? s.kinds.map((k) => agentOf(k).label).join(" / ") : tr("mcp.kinds_all");
 
   return (
-    <li className={"ssm-item mcp-item" + (s.enabled ? "" : " mcp-item--off") + (grouped ? " mcp-item--grouped" : "")}>
+    <li data-settings-target={"mcp:" + s.id} className={"ssm-item mcp-item" + (s.enabled ? "" : " mcp-item--off") + (grouped ? " mcp-item--grouped" : "")}>
       <div className="ssm-item-head">
         <span className={"ssm-alias mcp-title" + (s.label ? "" : " mcp-name")} title={s.label ? s.name : undefined}>
           {s.label || s.name}
@@ -200,7 +201,7 @@ export function targetsText(tg: { assistant: boolean; session: boolean; watch?: 
   return on.length > 0 ? on.join(" / ") : tr("mcp.target_none");
 }
 
-// Meta comes from the shared primitives in mcpForm.tsx (it was identical to SsmTab's).
+// Meta comes from the shared primitives in mcpForm.tsx (it was identical to the AWS profiles' one).
 
 // ProbeView renders one connection-test outcome (docs/log/48 §10). On failure the server's
 // own stderr / body tail is shown verbatim — a broken command almost always explains

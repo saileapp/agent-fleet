@@ -220,7 +220,7 @@ func (f *ecsFactory) New(ws Workspace, keys SecretKeys, extraEnv []string) Runti
 // ecsLinkLocalNoProxy are the hosts an ECS task reaches over link-local addresses: the
 // task metadata and credentials endpoint (AWS_CONTAINER_CREDENTIALS_RELATIVE_URI,
 // ECS_CONTAINER_METADATA_URI_V4) and the instance metadata service on ecs-ec2. The egress
-// proxy refuses link-local destinations (internalEgressDest), so an SDK that honours
+// proxy refuses link-local destinations (egresssrv.InternalDest), so an SDK that honours
 // http_proxy and finds them absent from NO_PROXY loses its task-role credentials.
 var ecsLinkLocalNoProxy = []string{"169.254.170.2", "169.254.169.254"}
 
@@ -395,24 +395,31 @@ func (e *ecsRuntime) Endpoint() string {
 // investigation 2026-08-19, the dev deployment — a task swap 8s into a Claude Code OAuth
 // flow silently dropped it).
 func (e *ecsRuntime) State(ctx context.Context) string {
+	state, _ := e.StateWithError(ctx)
+	return state
+}
+
+// StateWithError reports a failed read of the service beside State's "none" fallback, so a
+// caller does not take it for a workspace that is not there.
+func (e *ecsRuntime) StateWithError(ctx context.Context) (string, error) {
 	s, ok, err := e.describeService(ctx)
 	if err != nil {
-		return "none"
+		return "none", err
 	}
 	switch {
 	case ok && s.DesiredCount >= 1 && s.RunningCount >= 1 && serviceRolledOut(s):
-		return "running"
+		return "running", nil
 	case ok && s.DesiredCount >= 1:
-		return "starting"
+		return "starting", nil
 	case e.clearingHome():
 		// A member's Recreate or Clean home is stopping, wiping and starting this workspace
 		// in the background (runtime_ecs_home_task.go). It will be up again without anyone
 		// pressing Start, and Start must not be offered on it in between.
-		return "starting"
+		return "starting", nil
 	case !ok:
-		return "none"
+		return "none", nil
 	default:
-		return "stopped"
+		return "stopped", nil
 	}
 }
 
@@ -736,7 +743,7 @@ func (e *ecsRuntime) Start(ctx context.Context) error {
 //
 // So convergence is the poller's job: startResolved answers with the live State()
 // ("starting"), the Console keeps polling GET /api/workspace, and the scheduler's
-// wake has its own tolerant awaitAgentReady after the start. A readiness failure
+// wake has its own tolerant AwaitAgentReady after the start. A readiness failure
 // must still NEVER fail Start — that would flip a legitimately starting workspace
 // to "failed" (P3-7 stage 5, finding A) — which is now structural: nothing reads it.
 //

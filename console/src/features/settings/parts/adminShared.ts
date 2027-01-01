@@ -1,6 +1,6 @@
-// What both admin modals need, and nothing else.
+// What the pages of the Tenant and the Deployment scope both need, and nothing else.
 //
-// AdminTab (deployment admin) and TenantDialog (tenant admin) read the same CP admin API, so
+// useAdminPages (deployment admin) and useTenantPages (tenant admin) read the same CP admin API, so
 // the API shapes (Tenant / Member) and the way their numbers are rendered (GiB, %) have to
 // exist once: copied into two places, they drift the moment only one of them is fixed.
 //
@@ -201,10 +201,9 @@ export interface HomeResize {
   detail?: string;
 }
 
-/** One declared machine class: the operator's own label, a CPU architecture and its
- *  own ladder. The LABEL is what the admin sees — they are choosing "low cost (Arm)",
- *  not an EC2 instance family; the instance type appears only in the "you land on"
- *  line underneath. */
+/** One declared machine class: the operator's own label, a CPU architecture and its own ladder.
+ *  The label leads wherever a class is named, because it carries what the operator wants an admin
+ *  to weigh ("low cost (Arm)"); the instance type is the secondary text. */
 export interface WsSlotClass {
   id: string;
   label: string;
@@ -280,7 +279,7 @@ export const WS_SIZE_PRESETS = [
   { id: "2xl", label: "2XL", cpu: 8192, mem: 32768, disk: 160 },
 ] as const;
 
-// GiB with adaptive precision (shared fmtGiB) plus AdminTab's "G" suffix.
+// GiB with adaptive precision (shared fmtGiB) plus the "G" suffix of the admin pages.
 export const fmtG = (b: number) => fmtGiB(b) + "G";
 export const fmtPct = (n: number | null | undefined) => (n == null ? "–" : Math.round(n) + "%");
 // MB → a "N GiB" hint for the memory input (whole number when clean, else 1 decimal).

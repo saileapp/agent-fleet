@@ -16,6 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engineadmin"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelsource"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore"
+	"github.com/k-k1/agent-fleet/control-plane/internal/modelstore/modelstoretest"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -45,9 +49,9 @@ func engineHFRepoStub(t *testing.T, repos map[string][]string) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	t.Cleanup(srv.Close)
-	old := engineIngestBase
-	engineIngestBase = srv.URL
-	t.Cleanup(func() { engineIngestBase = old })
+	old := modelsource.HFBase
+	modelsource.HFBase = srv.URL
+	t.Cleanup(func() { modelsource.HFBase = old })
 }
 
 // engineStubSHA is one file's hash, made of its own name so that two files never collide and the
@@ -79,33 +83,33 @@ func engineAnimaRepos() map[string][]string {
 }
 
 // enginePlanAPI is a comfy engine with an ingester that can answer "is it in the bucket".
-func enginePlanAPI(t *testing.T) (engineAdminAPI, *engineRuntimeState, store.Store, *fakeEngineStorageHead) {
+func enginePlanAPI(t *testing.T) (engineadmin.Panel, *engineRuntimeState, store.Store, *modelstoretest.Metadata) {
 	t.Helper()
 	st := testSettingsStore(t)
 	e := newTestComfyEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	e.settings, e.ctrl = st, nil
-	e.catalog = newEngineCatalog(st, "image")
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{"image": e}}
-	head := &fakeEngineStorageHead{states: map[string]string{}, bytes: map[string]int64{}}
-	reg.ing = &engineIngester{
-		def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
-		cluster: "c", ecs: &fakeIngestECS{}, store: st, models: st,
-		storage: newEngineStorage("image", head),
-	}
-	return engineAdminAPI{memberAuth{&manager{store: st}}, reg, st}, e, st, head
+	e.Settings, e.Ctrl = st, nil
+	e.Catalog = newEngineCatalog(st, "image")
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}}
+	head := &modelstoretest.Metadata{States: map[string]string{}, Bytes: map[string]int64{}}
+	reg.Ing = newEngineIngester(engineIngesterConfig{
+		Def:     engineIngestDef{TaskDef: "af-ingest", Subnets: []string{"subnet-1"}, SecurityGroups: []string{"sg-1"}},
+		Cluster: "c", ECS: &fakeIngestECS{}, Store: st, Models: st,
+		Storage: modelstore.New("image", head),
+	})
+	return newEngineAdminAPI(&manager{store: st}, reg, st), e, st, head
 }
 
-func enginePlanOf(t *testing.T, a engineAdminAPI, e *engineRuntimeState, body string) enginePlan {
+func enginePlanOf(t *testing.T, a engineadmin.Panel, e *engineRuntimeState, body string) engineadmin.Plan {
 	t.Helper()
-	var b engineIngestBody
+	var b engineadmin.IngestBody
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
 		t.Fatalf("fixture body: %v", err)
 	}
-	res, aerr := engineIngestResolve(t.Context(), b.Source)
+	res, aerr := modelsource.Resolve(t.Context(), b.Source)
 	if aerr != nil {
-		t.Fatalf("resolve: %s", aerr.message)
+		t.Fatalf("resolve: %s", aerr.Message)
 	}
-	plan, _ := a.enginePlanFor(t.Context(), engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true}, e, b, res)
+	plan, _ := a.EnginePlanFor(t.Context(), engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true}, e, b, res)
 	return plan
 }
 
@@ -115,9 +119,9 @@ func enginePlanOf(t *testing.T, a engineAdminAPI, e *engineRuntimeState, body st
 // Required since ADR 0085 P3 (`plan_token` is no longer optional), and spliced in rather than
 // written into every fixture because the token is a hash of the CP's own answer — a literal in a
 // test would be a value nobody can recompute after the planner changes one field.
-func enginePressBody(t *testing.T, a engineAdminAPI, role, body string) string {
+func enginePressBody(t *testing.T, a engineadmin.Panel, role, body string) string {
 	t.Helper()
-	e := a.reg.get(role)
+	e := a.Reg.Get(role)
 	if e == nil {
 		t.Fatalf("no engine %q in the fixture registry", role)
 	}
@@ -137,13 +141,13 @@ func enginePressBody(t *testing.T, a engineAdminAPI, role, body string) string {
 	return string(out)
 }
 
-func enginePlanFileFor(plan enginePlan, flag string) (enginePlanFile, bool) {
+func enginePlanFileFor(plan engineadmin.Plan, flag string) (engineadmin.PlanFile, bool) {
 	for _, f := range plan.Files {
 		if f.Flag == flag {
 			return f, true
 		}
 	}
-	return enginePlanFile{}, false
+	return engineadmin.PlanFile{}, false
 }
 
 // 🔴 The act the whole ADR is named after: a family published in three files is ONE press, and
@@ -182,7 +186,7 @@ func TestPlanTakesASplitFamilyInAsOneAct(t *testing.T) {
 			// The upstream publishes all three under `split_files/…`; a key that kept that
 			// directory is a name no ComfyUI loader can ever offer.
 			t.Errorf("%s lands at %q, want %q", flag, f.Key, key)
-		case f.Action != enginePlanDownload:
+		case f.Action != engineadmin.PlanDownload:
 			t.Errorf("%s = %q on a deployment that holds nothing", flag, f.Action)
 		}
 	}
@@ -215,15 +219,15 @@ func TestPlanReusesAPartTheDeploymentAlreadyHolds(t *testing.T) {
 		Files: []store.EngineModelFile{
 			{Flag: "--diffusion-model", S3Key: "image/diffusion_models/anima-aesthetic-v1.1.safetensors"},
 			{Flag: "--vae", S3Key: vaeKey, Source: "hf:circlestone-labs/Anima/split_files/vae/qwen_image_vae.safetensors",
-				ArtifactIdentity: engineHFArtifactIdentity("circlestone-labs/Anima",
+				ArtifactIdentity: modelsource.HFArtifactIdentity("circlestone-labs/Anima",
 					"split_files/vae/qwen_image_vae.safetensors", "commit-a",
 					engineStubSHA("qwen_image_vae.safetensors"))},
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
-	head.states[vaeKey] = engineStoragePresent
+	e.Catalog.Invalidate()
+	head.States[vaeKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"Comfy-Org/Krea-2","file":"split_files/diffusion_models/krea2.safetensors"}}}`)
@@ -232,11 +236,11 @@ func TestPlanReusesAPartTheDeploymentAlreadyHolds(t *testing.T) {
 		t.Fatalf("family = %q, want krea2", plan.BaseModel)
 	}
 	vae, ok := enginePlanFileFor(plan, "--vae")
-	if !ok || vae.Action != enginePlanReuse || vae.Key != vaeKey || vae.Source != vaeKey {
+	if !ok || vae.Action != engineadmin.PlanReuse || vae.Key != vaeKey || vae.Source != vaeKey {
 		t.Fatalf("the shared VAE = %+v, want a reuse of %s", vae, vaeKey)
 	}
 	enc, ok := enginePlanFileFor(plan, "--clip_l")
-	if !ok || enc.Action != enginePlanDownload {
+	if !ok || enc.Action != engineadmin.PlanDownload {
 		t.Fatalf("krea2's own encoder = %+v, want a download", enc)
 	}
 	// Two downloads, not three: the weights and the encoder.
@@ -257,7 +261,7 @@ func TestPlanMovesBytesThatAreHereUnderAKeyNoLoaderLists(t *testing.T) {
 	// A finished job is all that is left of the row that fetched it — exactly the ledger entry
 	// decision 2 gives a route of its own.
 	wrong := "image/checkpoints/split_files/anima-aesthetic-v1.1.safetensors"
-	identity := engineHFArtifactIdentity("circlestone-labs/Anima",
+	identity := modelsource.HFArtifactIdentity("circlestone-labs/Anima",
 		"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors", "commit-a",
 		engineStubSHA("anima-aesthetic-v1.1.safetensors"))
 	spec, _ := json.Marshal(engineIngestRequest{Resolved: engineResolved{ArtifactIdentity: identity}})
@@ -267,14 +271,14 @@ func TestPlanMovesBytesThatAreHereUnderAKeyNoLoaderLists(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	head.states[wrong] = engineStoragePresent
+	head.States[wrong] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
 	  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)
 
-	main, ok := plan.main()
-	if !ok || main.Action != enginePlanMove {
+	main, ok := plan.Main()
+	if !ok || main.Action != engineadmin.PlanMove {
 		t.Fatalf("the main file = %+v, want a move", main)
 	}
 	if main.Source != wrong || main.Key != "image/diffusion_models/anima-aesthetic-v1.1.safetensors" {
@@ -356,7 +360,7 @@ func TestPlanTakesFlux1InWithItsThreeParts(t *testing.T) {
 			t.Errorf("the plan says nothing about %s", flag)
 		case f.Key != key:
 			t.Errorf("%s lands at %q, want %q", flag, f.Key, key)
-		case f.Action != enginePlanDownload:
+		case f.Action != engineadmin.PlanDownload:
 			t.Errorf("%s = %q on a deployment that holds nothing", flag, f.Action)
 		}
 	}
@@ -398,14 +402,14 @@ func TestPlanTokenIsStableAndMovesWithTheBucket(t *testing.T) {
 	if err := st.PutEngineModel(t.Context(), store.EngineModel{
 		Role: "image", ID: "anima", Kind: "checkpoint", BaseModel: "anima",
 		Files: []store.EngineModelFile{{Flag: "--vae", S3Key: vaeKey,
-			ArtifactIdentity: engineHFArtifactIdentity("circlestone-labs/Anima",
+			ArtifactIdentity: modelsource.HFArtifactIdentity("circlestone-labs/Anima",
 				"split_files/vae/qwen_image_vae.safetensors", "commit-a",
 				engineStubSHA("qwen_image_vae.safetensors"))}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
-	head.states[vaeKey] = engineStoragePresent
+	e.Catalog.Invalidate()
+	head.States[vaeKey] = modelstore.Present
 
 	if moved := enginePlanOf(t, a, e, body); moved.PlanToken == first.PlanToken {
 		t.Error("a download that became a reuse left the token unchanged — the press could not notice")
@@ -425,18 +429,18 @@ func TestIngestRefusesAPlanTheBucketHasMovedUnder(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("a stale plan = %d, want 409 (%s)", rec.Code, rec.Body.String())
 	}
 	var out struct {
 		Error struct {
-			Code   string     `json:"code"`
-			Holder *apiHolder `json:"holder"`
-			Next   *apiNext   `json:"next"`
+			Code   string              `json:"code"`
+			Holder *engineadmin.Holder `json:"holder"`
+			Next   *engineadmin.Next   `json:"next"`
 		} `json:"error"`
-		Plan *enginePlan `json:"plan"`
+		Plan *engineadmin.Plan `json:"plan"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("answer: %v (%s)", err, rec.Body.String())
@@ -462,7 +466,7 @@ func TestIngestRefusesAPlanTheBucketHasMovedUnder(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`))
 	r2.SetPathValue("key", "image")
-	a.postIngest(ok, r2, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(ok, r2, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if ok.Code != http.StatusOK {
 		t.Fatalf("the fresh plan's own token = %d (%s)", ok.Code, ok.Body.String())
 	}
@@ -480,13 +484,13 @@ func TestIngestStartsExactlyWhatThePlanNamed(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}
 	var row map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &row)
-	if row["action"] != enginePlanDownload {
+	if row["action"] != engineadmin.PlanDownload {
 		t.Errorf("the answer does not say which of the three happened: %v", row["action"])
 	}
 	jobs, err := st.ListEngineIngestJobs(t.Context(), "image", 10)
@@ -508,60 +512,6 @@ func TestIngestStartsExactlyWhatThePlanNamed(t *testing.T) {
 	}
 	if len(spec.PartsFollowUp) != 2 {
 		t.Fatalf("the family's parts were not promised: %+v", spec.PartsFollowUp)
-	}
-}
-
-// 🔴 A proposed id is made unique against the catalogue, because the row is written by an upsert
-// on (role, id): a second Anima taken in under the same proposal would replace a working row's
-// files, licence and enabled state minutes after a press, and nothing would connect the two.
-func TestPlanProposesAnIdNothingElseHolds(t *testing.T) {
-	t.Parallel()
-	rows := []store.EngineModel{{ID: "anima-aesthetic-v1.1"}, {ID: "anima-aesthetic-v1.1-2"}}
-	if got := enginePlanID("", "split_files/anima-aesthetic-v1.1.safetensors", rows); got != "anima-aesthetic-v1.1-3" {
-		t.Errorf("proposed id = %q, want the first free suffix", got)
-	}
-	// An id the REQUEST named is never rewritten: the refusal for a taken one is the answer, and
-	// silently renaming it would register a row under a name nobody asked for.
-	if got := enginePlanID("anima-aesthetic-v1.1", "x.safetensors", rows); got != "anima-aesthetic-v1.1" {
-		t.Errorf("an explicit id was rewritten to %q", got)
-	}
-	// 🔴 The quantisation is KEPT (ADR 0090), and used to be stripped on the rule "the
-	// quantisation names the file, not the model". That was true while a deployment held one
-	// size of a model, and stopped being true when ADR 0089 made taking in a second size one
-	// press: measured on unsloth/Qwen3.8-27B-GGUF, all four sizes proposed one id, so the second
-	// row became `<name>-2` — a numeric suffix where the distinguishing fact should be, in the id
-	// a member picks by.
-	a, b := engineIDFromFile("qwen-q4_k_m.gguf"), engineIDFromFile("qwen-q8_0.gguf")
-	if a != "qwen-q4_k_m" || b != "qwen-q8_0" {
-		t.Errorf("quantisations proposed %q and %q, want each to carry its own", a, b)
-	}
-	if got := engineIDFromFile("Qwen3.8-27B-UD-IQ2_S.gguf"); got != "qwen3.8-27b-ud-iq2_s" {
-		t.Errorf("proposed %q for a real quantisation file", got)
-	}
-}
-
-// The layout follows the ROLE. A deployment whose image engine is sdcpp has no file vocabulary at
-// all and its one whole checkpoint still belongs under `image/checkpoints/`; the llm role is flat.
-func TestIngestKeyFollowsTheRole(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		role         string
-		images, lora bool
-		flag, file   string
-		want         string
-	}{
-		{"image", true, false, "--diffusion-model", "split_files/diffusion_models/a.safetensors",
-			"image/diffusion_models/a.safetensors"},
-		{"image", true, false, "--t5xxl", "t5xxl.safetensors", "image/text_encoders/t5xxl.safetensors"},
-		{"image", true, false, "", "sd_xl.safetensors", "image/checkpoints/sd_xl.safetensors"},
-		{"image", true, true, "", "anime-lora.safetensors", "image/loras/anime-lora.safetensors"},
-		{"llm", false, false, "", "qwen-q4_k_m.gguf", "llm/qwen-q4_k_m.gguf"},
-		{"llm", false, true, "", "adapter.gguf", "llm/loras/adapter.gguf"},
-	}
-	for _, c := range cases {
-		if got := engineIngestKeyFor(c.role, c.images, c.flag, c.file, c.lora); got != c.want {
-			t.Errorf("%s %s -> %q, want %q", c.role, c.file, got, c.want)
-		}
 	}
 }
 
@@ -593,37 +543,6 @@ func TestPlanTokenDoesNotMoveWithTheID(t *testing.T) {
 	  "source":{"hf":{"repo":"other/Repo","file":"other.safetensors"}}}`)
 	if different.PlanToken == proposed.PlanToken {
 		t.Error("a plan for a different file produced the same token — the token is not covering the action")
-	}
-}
-
-// engineLedgerLookup is the seam decision 2's ledger replaces, and both of its proofs are
-// load-bearing: a record with no object is a key whose bytes were purged, an object with no
-// matching identity is bytes nobody can vouch for.
-func TestLedgerLookupNeedsBothProofs(t *testing.T) {
-	t.Parallel()
-	key, identity := "image/vae/x.safetensors", "hf:a/b@c/x.safetensors#sha256:dd"
-	head := &fakeEngineStorageHead{states: map[string]string{}, bytes: map[string]int64{}}
-	held := enginePartsHeld{
-		known: map[string]*engineKnownArtifact{
-			key: {S3Key: key, ArtifactIdentity: identity, Reusable: true, ModelIDs: map[string]struct{}{}},
-		},
-		storage: newEngineStorage("image", head),
-	}
-	ctx := context.Background()
-	if _, _, ok := engineLedgerLookup(ctx, held, identity); ok {
-		t.Error("a record with no object was read as bytes in the bucket")
-	}
-	head.states[key] = engineStoragePresent
-	if at, _, ok := engineLedgerLookup(ctx, held, identity); !ok || at != key {
-		t.Errorf("lookup = %q %v, want the key", at, ok)
-	}
-	if _, _, ok := engineLedgerLookup(ctx, held, "hf:somebody/else@main/x#sha256:ff"); ok {
-		t.Error("a different upstream file matched the same key")
-	}
-	// An upload that may still replace those bytes is not something to reuse.
-	held.known[key].InFlight = true
-	if _, _, ok := engineLedgerLookup(ctx, held, identity); ok {
-		t.Error("a key with an ingest in flight was offered for reuse")
 	}
 }
 
@@ -661,7 +580,7 @@ func TestPlanWarnsWhenPartDestinationIsHeldByARow(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	head.states[clipKey] = engineStoragePresent
+	head.States[clipKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, body)
 	if len(plan.Warnings) == 0 {
@@ -686,7 +605,7 @@ func TestPlanWarnsWhenPartDestinationIsHeldByARow(t *testing.T) {
 		t.Error("a conflict warning did not move the token — stale detection will not catch it")
 	}
 	// The follow-up for --clip_l must carry the conflict so followUpFile skips RunTask.
-	followUps, _ := enginePlanFollowUps(plan)
+	followUps, _ := engineadmin.PlanFollowUps(plan)
 	for _, fu := range followUps {
 		if fu.Flag == "--clip_l" {
 			if fu.Conflict == "" {
@@ -713,7 +632,7 @@ func TestPlanNoWarningWhenPartDestinationIsFree(t *testing.T) {
 		t.Errorf("clean deployment produced warnings: %v", plan.Warnings)
 	}
 	// No follow-up should carry a Conflict.
-	followUps, _ := enginePlanFollowUps(plan)
+	followUps, _ := engineadmin.PlanFollowUps(plan)
 	for _, fu := range followUps {
 		if fu.Conflict != "" {
 			t.Errorf("follow-up for %s carries a Conflict on a clean deployment: %q", fu.Flag, fu.Conflict)
@@ -732,8 +651,8 @@ func TestPlanWarnsWhenPartDestinationIsHeldByAJob(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
-	head.states[clipKey] = engineStoragePresent
+	e.Catalog.Invalidate()
+	head.States[clipKey] = modelstore.Present
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
@@ -768,11 +687,11 @@ func TestPlanNoWarningWhenPartDestinationIsOrphanedRecord(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.catalog.invalidate()
+	e.Catalog.Invalidate()
 	// Explicitly mark the key as missing (bytes purged). Without this, the fake storage returns
-	// engineStorageUnknown (the default for an absent map entry), which engineIngestDestinationUnused
+	// modelstore.Unknown (the default for an absent map entry), which engineadmin.IngestDestinationUnused
 	// treats as "cannot verify → refuse conservatively" — that is correct behaviour, not a test bug.
-	head.states[clipKey] = engineStorageMissing
+	head.States[clipKey] = modelstore.Missing
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
@@ -795,7 +714,7 @@ func TestIngestStoresConflictInPartFollowUpSpec(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	head.states[clipKey] = engineStoragePresent
+	head.States[clipKey] = modelstore.Present
 
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/api/admin/engines/image/ingest", strings.NewReader(
@@ -803,7 +722,7 @@ func TestIngestStoresConflictInPartFollowUpSpec(t *testing.T) {
 		  "source":{"hf":{"repo":"circlestone-labs/Anima",
 		  "file":"split_files/diffusion_models/anima-aesthetic-v1.1.safetensors"}}}`)))
 	r.SetPathValue("key", "image")
-	a.postIngest(rec, r, engineIngestGrant{ident: store.Identity{ID: "u1"}, super: true})
+	a.PostIngest(rec, r, engineadmin.IngestGrant{Ident: store.Identity{ID: "u1"}, Super: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the press = %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -841,7 +760,7 @@ type listCountStore struct {
 func (s *listCountStore) ListEngineModels(ctx context.Context, role string) ([]store.EngineModel, error) {
 	if role == "" {
 		// Count only the all-roles scan (role == "") used by the destination-conflict check.
-		// The role-scoped scan (role != "") is the reuse/move lookup in enginePartsHeld and
+		// The role-scoped scan (role != "") is the reuse/move lookup in engineadmin.PartsHeld and
 		// is unavoidable; counting it here would make the fixture fragile to that path.
 		s.calls++
 	}
@@ -870,17 +789,17 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 			Files: []store.EngineModelFile{{
 				Flag: row.flag, S3Key: row.key,
 				Source:           "hf:circlestone-labs/Anima/" + row.file,
-				ArtifactIdentity: engineHFArtifactIdentity("circlestone-labs/Anima", row.file, "commit-a", engineStubSHA(engineBaseName(row.file))),
+				ArtifactIdentity: modelsource.HFArtifactIdentity("circlestone-labs/Anima", row.file, "commit-a", engineStubSHA(engineBaseName(row.file))),
 			}},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		head.states[row.key] = engineStoragePresent
+		head.States[row.key] = modelstore.Present
 	}
-	e.catalog.invalidate()
+	e.Catalog.Invalidate()
 
 	cs := &listCountStore{Store: st}
-	a.mgr.store = cs
+	a.Store = cs
 
 	plan := enginePlanOf(t, a, e, `{"kind":"checkpoint","license_accepted":true,
 	  "source":{"hf":{"repo":"circlestone-labs/Anima",
@@ -888,7 +807,7 @@ func TestPlanAllReusePartsSkipListEngineModels(t *testing.T) {
 
 	// Both parts are reuse — no download parts — so ListEngineModels must not have been called.
 	for _, f := range plan.Files {
-		if (f.Flag == "--clip_l" || f.Flag == "--vae") && f.Action != enginePlanReuse {
+		if (f.Flag == "--clip_l" || f.Flag == "--vae") && f.Action != engineadmin.PlanReuse {
 			t.Errorf("expected reuse for %s, got %s — fixture is wrong", f.Flag, f.Action)
 		}
 	}

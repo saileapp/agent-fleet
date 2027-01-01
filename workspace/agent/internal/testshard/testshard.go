@@ -6,6 +6,7 @@
 // the parent lists the tests, hands chunks of them to at most shardCount children and replays
 // each child's output in one piece, which keeps `go test -json` seeing one test at a time. The
 // parent runs inside testguard.Run; the children inherit its guarded environment as helpers.
+// Runs on one host share the children beyond each run's first (slots.go).
 //
 // A package uses it from its TestMain, and like testguard it is imported from _test.go files only:
 //
@@ -14,9 +15,9 @@
 //	testshard.Done()
 //	os.Exit(code)
 //
-// A child counts as passed only when it exits 0 and its last line is the done line it prints
-// after m.Run returned: an exit status alone cannot tell a finished run from a test that called
-// os.Exit(0) halfway.
+// A child counts as passed only when it exits 0 and its output has the done line it prints after
+// m.Run returned: an exit status alone cannot tell a finished run from a test that called
+// os.Exit(0) halfway. Output may follow that line, from a goroutine that outlives the tests.
 package testshard
 
 import (
@@ -229,13 +230,21 @@ func shardMissing(names []string, runs map[string]int, want int) []string {
 }
 
 // shardFinished strips the done line from a child's output and reports whether it was there,
-// as the last line.
+// on a line of its own. It need not be the last line: a background goroutine that outlives
+// the tests can log between Done and the exit, and that late line is kept, not treated as
+// the shard exiting before its tests returned. The nonce in the line keeps a test from
+// printing it by accident.
 func shardFinished(b []byte, done string) ([]byte, bool) {
-	suffix := "\n" + done + "\n"
-	if !bytes.HasSuffix(b, []byte(suffix)) {
-		return b, false
+	line := "\n" + done + "\n"
+	if i := bytes.LastIndex(b, []byte(line)); i >= 0 {
+		out := make([]byte, 0, len(b)-len(line))
+		out = append(out, b[:i]...)
+		return append(out, b[i+len(line):]...), true
 	}
-	return b[:len(b)-len(suffix)], true
+	if rest, ok := bytes.CutPrefix(b, []byte(done+"\n")); ok {
+		return rest, true
+	}
+	return b, false
 }
 
 // trimFinalStatus drops a child's closing PASS / FAIL line; the parent prints one for the run.
@@ -362,19 +371,41 @@ func runSharded(w io.Writer) int {
 		runs   = map[string]int{}
 		wg     sync.WaitGroup
 	)
-	for range n {
+	host := hostSlotsFor(os.Getenv(slotsDirEnv), os.Getenv(shardsEnv), os.Getenv("CI"))
+	// take returns the next chunk, or nil when there is nothing left to start.
+	take := func(peek bool) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		if next >= len(chunks) || (failed && failfast) {
+			return nil
+		}
+		c := chunks[next]
+		if !peek {
+			next++
+		}
+		return c
+	}
+	for i := range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				mu.Lock()
-				if next >= len(chunks) || (failed && failfast) {
-					mu.Unlock()
+				// A slot is held for one chunk only, so that runs beside each other take turns.
+				release := func() {}
+				if i > 0 {
+					if release = host.try(); release == nil {
+						if take(true) == nil {
+							return
+						}
+						time.Sleep(slotPoll)
+						continue
+					}
+				}
+				c := take(false)
+				if c == nil {
+					release()
 					return
 				}
-				c := chunks[next]
-				next++
-				mu.Unlock()
 
 				run := "^(" + strings.Join(c, "|") + ")$"
 				args := append(append([]string(nil), base...), "-test.run", run)
@@ -386,6 +417,7 @@ func runSharded(w io.Writer) int {
 					args = append(args, "-test.timeout", left.String())
 				}
 				b, runErr := shardRunChild(ctx, nonce, args...)
+				release()
 				b = trimFinalStatus(b)
 
 				mu.Lock()

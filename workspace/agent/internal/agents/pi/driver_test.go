@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,13 +147,43 @@ func TestManagedPiReportsContextThroughCompactionAndResume(t *testing.T) {
 		}
 	}
 	dropHandle(m.Name)
-	if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok {
-		t.Fatalf("stopped Pi still has live context: %+v", c)
+	// Contend the registry once so the wait takes its retry path in an ordinary run.
+	handlesMu.Lock()
+	time.AfterFunc(20*time.Millisecond, handlesMu.Unlock)
+	waitForPiContextGone(t, m.Name)
+	// A retired handle that stays registered also reports no context, so ask the registry.
+	if _, ok := lifecycle.Get(m.Name); ok {
+		t.Fatal("dropHandle left the handle registered")
 	}
 	if _, err := d.Resume(m); err != nil {
 		t.Fatal(err)
 	}
 	report(15, 12000)
+}
+
+// waitForPiContextGone waits until a stopped Pi has no live context. TryLiveContext never
+// blocks, so contention can make it answer unknown for a moment; a sample with known values
+// fails at once.
+func waitForPiContextGone(t *testing.T, name string) {
+	t.Helper()
+	timeout := time.NewTimer(6 * time.Second)
+	defer timeout.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		c, ok := (agentImpl{}).TryLiveContext(name)
+		if !ok {
+			return
+		}
+		if !c.Unknown {
+			t.Fatalf("stopped Pi still has live context: %+v", c)
+		}
+		select {
+		case <-tick.C:
+		case <-timeout.C:
+			t.Fatalf("stopped Pi context stayed unknown: %+v", c)
+		}
+	}
 }
 
 func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
@@ -211,9 +242,7 @@ func TestManagedPiStoredContextWaitsForStoppingChild(t *testing.T) {
 		t.Fatalf("Pi resumed with an unreaped previous writer: %v", err)
 	}
 	close(exited)
-	if c, ok := (agentImpl{}).TryLiveContext(m.Name); ok {
-		t.Fatalf("reaped detached child still masks the stored context: %+v", c)
-	}
+	waitForPiContextGone(t, m.Name)
 	if _, err := d.Resume(m); err != nil {
 		t.Fatalf("Pi could not resume after its previous writer exited: %v", err)
 	}
@@ -374,6 +403,50 @@ func TestPiCancellationBeforeWriteKeepsPendingPrompt(t *testing.T) {
 	}
 }
 
+// An input whose save failed lives in the queue only. A stop loses it, so a resend has to hear that
+// instead of being answered as accepted; a saved one waits for the next start.
+func TestPiStopRecordsAnInputItCouldNotSave(t *testing.T) {
+	d, m := managedPiFixture(t)
+	t.Cleanup(func() { agents.Withdrawn.Forget(m.Name) })
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	accept := func(id string) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.q.Accept(agents.TurnInput{Prompt: id, ClientMessageID: id, Origin: agents.Origin{Kind: agents.OriginMember}})
+	}
+	accept("saved")
+	if !agents.HeldWaiting(m.Name, "saved") {
+		t.Fatal("fixture did not save the input")
+	}
+	// A read-only folder makes the second save fail.
+	files, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), "*", "*", "*", "*", m.Name, "*.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("spool files = %q, %v", files, err)
+	}
+	dir := filepath.Dir(files[0])
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	accept("unsaved")
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if agents.HeldWaiting(m.Name, "unsaved") {
+		t.Skip("the spool write did not fail (running as root?)")
+	}
+	dropHandle(m.Name)
+	if !agents.Withdrawn.Has(m.Name, "unsaved") {
+		t.Fatal("the lost input is not recorded as withdrawn")
+	}
+	if agents.Withdrawn.Has(m.Name, "saved") || !agents.HeldWaiting(m.Name, "saved") {
+		t.Fatal("the saved input must wait for the next start")
+	}
+}
+
 func TestPiDispatchSerializesTheKeyUpdateWithThePipeWrite(t *testing.T) {
 	d, m := managedPiFixture(t)
 	handle, err := d.Resume(m)
@@ -465,6 +538,46 @@ func TestPiPolicyChangeAfterSavingAnInputPreventsTheWrite(t *testing.T) {
 	h.mu.Unlock()
 	if items := agents.DurableQueueItems(m.Name); requeueErr != nil || !requeued || cancelled || len(items) != 1 || items[0].State != agents.EntryQueued {
 		t.Fatalf("unwritten input was not preserved: %+v", items)
+	}
+}
+
+// A pause can come at any wait on the way to the pipe. The input it holds goes back to wait, and the
+// member's behind it runs.
+func TestPiPauseBeforeTheWriteHoldsTheInput(t *testing.T) {
+	for _, at := range []string{"take", "save", "write"} {
+		d, m := managedPiFixture(t)
+		h, err := d.Resume(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var taken, paused atomic.Bool
+		prev := agents.HeldBack
+		t.Cleanup(func() { agents.HeldBack = prev })
+		agents.HeldBack = func(name string, _ time.Time) bool {
+			items := agents.DurableQueueItems(name)
+			saved := len(items) > 0 && items[0].State == agents.EntryUnconfirmed
+			if at == "take" || at == "save" && taken.Swap(true) || saved {
+				paused.Store(true)
+			}
+			return paused.Load()
+		}
+		for _, in := range []agents.TurnInput{
+			{Prompt: "from a peer", ClientMessageID: "p1", Origin: agents.Origin{Kind: agents.OriginPeer, From: "other"}},
+			{Prompt: "the member's", ClientMessageID: "m1", Origin: agents.Origin{Kind: agents.OriginMember}},
+		} {
+			if err := h.Send(in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var history agents.TranscriptData
+		for end := time.Now().Add(10 * time.Second); len(history.Turns) == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			history, _ = (agentImpl{}).Transcript(m)
+		}
+		if len(history.Turns) == 0 || strings.Contains(history.Turns[0].Text, "from a peer") || !agents.HeldBackWaiting(m.Name) {
+			t.Errorf("at the %s: %+v, waits %v", at, history.Turns, agents.HeldBackWaiting(m.Name))
+		}
+		dropHandle(m.Name)
+		agents.HeldBack = prev
 	}
 }
 

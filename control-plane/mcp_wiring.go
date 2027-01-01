@@ -1,29 +1,32 @@
 package main
 
-// mcp_wiring.go carries only the wiring for the MCP family (`internal/mcpsrv`): the 26
+// mcp_wiring.go carries only the wiring for the MCP family (`internal/mcpsrv`): the
 // `mcpsrv.CP` implementations and the one error repack that form the mcpsrv -> main seam.
 // mcpsrv cannot import main, so this is the only way across. The MCP catalog's seam
-// (`internal/mcpcatalogsrv`) is here too.
+// (`internal/mcpcatalogsrv`) and the /mcp authorization server's (`internal/mcpoauth`) are here too.
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
-	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/egressallow"
+	"github.com/k-k1/agent-fleet/control-plane/internal/egresssrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcatalogsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpoauth"
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsignin"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/patscope"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -45,7 +48,7 @@ func (d cpDeps) BridgeKeyFor(ctx context.Context, signKey []byte, token string) 
 }
 func (d cpDeps) EvictMembershipCache(mid string)  { d.m.evictMembershipCache(mid) }
 func (d cpDeps) TenantSel(r *http.Request) string { return tenantSel(r) }
-func (d cpDeps) ScopeRank(scope string) int       { return scopeRank(scope) }
+func (d cpDeps) ScopeRank(scope string) int       { return patscope.Rank(scope) }
 func (d cpDeps) HashPAT(token string) string      { return hashPAT(token) }
 func (d cpDeps) ServerIdentity(ctx context.Context) mcpsrv.ServerIdentity {
 	return mcpsrv.ServerIdentity{
@@ -54,7 +57,7 @@ func (d cpDeps) ServerIdentity(ctx context.Context) mcpsrv.ServerIdentity {
 		PublicBaseURL: d.m.publicBaseURL,
 	}
 }
-func (d cpDeps) EgressDefaults() []string { return d.m.egressBuiltin() }
+func (d cpDeps) EgressDefaults() []string { return egresssrv.Builtin(d.m.workspaceFacingURLs()...) }
 func (d cpDeps) StopWorkspaceByMembership(ctx context.Context, mid string) error {
 	return d.m.stopWorkspaceByMembership(ctx, mid)
 }
@@ -144,7 +147,11 @@ func (d cpDeps) AgentSessions(ctx context.Context, rt runtime.Runtime) ([]mcpsrv
 }
 
 func (d cpDeps) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error) {
-	return agentText(ctx, rt, method, path, body)
+	return agentsession.Text(ctx, agentHTTPClient, rt, method, path, body)
+}
+
+func (d cpDeps) AgentTextWhole(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
+	return agentsession.TextWhole(ctx, agentHTTPClient, rt, method, path, body)
 }
 
 func (d cpDeps) ProvidedRouteErr(ctx context.Context, membershipID, route string) error {
@@ -184,7 +191,7 @@ func (d cpDeps) AllowedRoutes(ctx context.Context, tenantID string) (map[string]
 }
 
 func (d cpDeps) ScheduleGuardErr(ctx context.Context, membershipID, repoName, sessionName string) error {
-	return scheduleGuardErr(ctx, d.m.store, membershipID, repoName, sessionName)
+	return schedsrv.GuardErr(ctx, d.m.store, membershipID, repoName, sessionName)
 }
 
 // mcpAPIError converts the CP's apiError (unexported fields) to the seam's copy.
@@ -218,15 +225,6 @@ func (c cpMCPCatalog) MemberFor(w http.ResponseWriter, r *http.Request) (store.I
 func (c cpMCPCatalog) TenantAdminFor(w http.ResponseWriter, r *http.Request, slug string) (store.Identity, store.Tenant, bool) {
 	return c.tenantAdminFor(w, r, slug)
 }
-
-// catalogAddAnswerMax is the most of the Agent's catalog add answer the CP reads: the Agent
-// keeps its answer within the same bound (mcpx.CatalogAddMaxAnswer; TestCatalogAnswerBoundMatchesTheCP
-// in workspace/agent holds the two equal).
-const catalogAddAnswerMax = 512 << 10
-
-// catalogAddAgentBudget bounds the Agent's catalog add: its connection test, the OAuth metadata
-// lookup and the store. Within agentHTTPClient's own timeout.
-const catalogAddAgentBudget = 90 * time.Second
 
 // AddToWorkspace is the MCP catalog add's call to the Agent (POST /mcp-servers/catalog), signed as
 // the member's own request: the route refuses anything else, so a session holding the Agent token
@@ -320,86 +318,6 @@ func catalogDefErr(e *mcpsrv.APIError) *mcpcatalogsrv.APIError {
 	return &mcpcatalogsrv.APIError{Status: e.Status, Code: e.Code, Message: e.Message}
 }
 
-// agentCatalogCall is AddToWorkspace (probe false) or ProbeInWorkspace (probe true) for the
-// resolved workspace res. ctx ends with the request, kept only with the membership's removal (or
-// the call's return).
-func (c cpMCPCatalog) agentCatalogCall(w http.ResponseWriter, ctx, kept context.Context, res *resolved, probe bool,
-	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
-	// Read after the filing above, so a removal committed before it is seen here and one
-	// committed after it cancels kept. The tenant's sign-in method and network rules are applied
-	// again too, as the request's own resolution applies them: an admin may have changed them
-	// while the add read the Registry.
-	mv, aerr := c.stillMember(ctx, res.ident, res.mv)
-	if aerr == nil {
-		aerr = c.mgr.checkTenantProvider(ctx, mv)
-	}
-	if aerr == nil {
-		aerr = c.mgr.checkTenantIP(ctx, res.ident, mv)
-	}
-	if aerr != nil {
-		writeAPIErr(w, aerr)
-		return false
-	}
-	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
-		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can add a server to it"})
-		return false
-	}
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_not_running",
-			"start the workspace to add the server: its connection test runs there"})
-		return false
-	}
-	body, ok := judge(ctx)
-	if !ok {
-		return false
-	}
-	agentPath := "/mcp-servers/catalog"
-	if probe {
-		agentPath = "/mcp-servers/catalog/probe"
-	}
-	mark, aerr := c.mgr.memberOriginSign(res, http.MethodPost, agentPath, "", body, time.Now())
-	if aerr != nil {
-		writeAPIErr(w, aerr)
-		return false
-	}
-	actx, cancel := context.WithTimeout(kept, catalogAddAgentBudget)
-	defer cancel()
-	req, err := http.NewRequestWithContext(actx, http.MethodPost, res.rt.Endpoint()+agentPath, bytes.NewReader(body))
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return false
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if mark != "" {
-		req.Header.Set(memberOriginHeader, mark)
-	}
-	if tok := res.rt.Token(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	hr, err := agentHTTPClient.Do(req)
-	if err != nil {
-		// The error names the workspace's internal address: it goes to the log, not the member.
-		log.Printf("mcp catalog: add in workspace %s: %v", res.ws.ID, err)
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace could not be reached"})
-		return false
-	}
-	defer hr.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(hr.Body, catalogAddAnswerMax+1))
-	complete := err == nil && len(b) <= catalogAddAnswerMax
-	if len(b) > catalogAddAnswerMax {
-		b = b[:catalogAddAnswerMax]
-	}
-	answered(kept, mcpcatalogsrv.AgentAnswer{Status: hr.StatusCode, Body: b, Complete: complete})
-	return true
-}
-
-// catalogRefsBudget bounds the Agent's list read for the catalog status, catalogRefsAnswerMax its
-// size: the whole list, every definition with its masked fields, read to find the references.
-const (
-	catalogRefsBudget    = 15 * time.Second
-	catalogRefsAnswerMax = 4 << 20
-)
-
 // CatalogRefs reads the member's own definitions made from the catalog from their Agent's
 // list, so that the status answers for no version the member holds no definition of. The
 // resolution is the request's own, as the list relay's is.
@@ -412,72 +330,55 @@ func (c cpMCPCatalog) CatalogRefs(w http.ResponseWriter, r *http.Request, ident 
 	return c.agentCatalogRefs(w, r.Context(), res)
 }
 
-// agentCatalogList is the part of the Agent's GET /mcp-servers answer the status reads.
-type agentCatalogList struct {
-	Servers []struct {
-		ID         string `json:"id"`
-		Origin     string `json:"origin"`
-		CatalogRef *struct {
-			Registry    string `json:"registry"`
-			Name        string `json:"name"`
-			Version     string `json:"version"`
-			RemoteIndex int    `json:"remoteIndex"`
-			URL         string `json:"url"`
-			Issuer      string `json:"issuer"`
-			NoOAuth     bool   `json:"noOAuth"`
-			Lost        bool   `json:"lost"`
-		} `json:"catalogRef"`
-	} `json:"servers"`
+// catalogWorkspace is res for the catalog's Agent calls.
+func (c cpMCPCatalog) catalogWorkspace(res *resolved) mcpcatalogsrv.AgentWorkspace {
+	return mcpcatalogsrv.AgentWorkspace{
+		RT: res.rt, ID: res.ws.ID, Owner: res.ws.MembershipID, Membership: res.mv.MembershipID,
+		// The tenant's sign-in method and network rules are applied again too, as the request's own
+		// resolution applies them: an admin may have changed them while the add read the Registry.
+		Recheck: func(ctx context.Context) *mcpcatalogsrv.APIError {
+			mv, aerr := c.stillMember(ctx, res.ident, res.mv)
+			if aerr == nil {
+				aerr = c.mgr.checkTenantProvider(ctx, mv)
+			}
+			if aerr == nil {
+				aerr = c.mgr.checkTenantIP(ctx, res.ident, mv)
+			}
+			return catalogErr(aerr)
+		},
+		Signer: catalogSigner{c.mgr, res},
+	}
 }
 
-// agentCatalogRefs is CatalogRefs for the resolved workspace res: the member's own user
-// definitions with a catalog reference the Agent still holds whole (a lost one is neither
-// signed in to nor checked).
+// catalogSigner signs the catalog's Agent calls as res's member.
+type catalogSigner struct {
+	mgr *manager
+	res *resolved
+}
+
+func (s catalogSigner) SignMember(method, path string, body []byte) (string, string, *mcpcatalogsrv.APIError) {
+	mark, aerr := s.mgr.memberOriginSign(s.res, method, path, "", body, time.Now())
+	return memberOriginHeader, mark, catalogErr(aerr)
+}
+
+// catalogErr is e in the catalog's error type. A nil e has to come out as the catalog's nil.
+func catalogErr(e *apiError) *mcpcatalogsrv.APIError {
+	if e == nil {
+		return nil
+	}
+	return &mcpcatalogsrv.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
+// agentCatalogCall is AddToWorkspace (probe false) or ProbeInWorkspace (probe true) for the
+// resolved workspace res.
+func (c cpMCPCatalog) agentCatalogCall(w http.ResponseWriter, ctx, kept context.Context, res *resolved, probe bool,
+	judge func(context.Context) ([]byte, bool), answered func(context.Context, mcpcatalogsrv.AgentAnswer)) bool {
+	return mcpcatalogsrv.CallAgent(w, ctx, kept, agentHTTPClient, c.catalogWorkspace(res), probe, judge, answered)
+}
+
+// agentCatalogRefs is CatalogRefs for the resolved workspace res.
 func (c cpMCPCatalog) agentCatalogRefs(w http.ResponseWriter, ctx context.Context, res *resolved) ([]mcpcatalogsrv.CatalogRef, bool) {
-	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
-		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can read its definitions"})
-		return nil, false
-	}
-	if res.rt.State(ctx) != "running" {
-		writeAPIErr(w, &apiError{http.StatusConflict, "workspace_not_running",
-			"start the workspace to see its definitions' catalog status: they are kept there"})
-		return nil, false
-	}
-	actx, cancel := context.WithTimeout(ctx, catalogRefsBudget)
-	defer cancel()
-	req, err := http.NewRequestWithContext(actx, http.MethodGet, res.rt.Endpoint()+"/mcp-servers", nil)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return nil, false
-	}
-	if tok := res.rt.Token(); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	hr, err := agentHTTPClient.Do(req)
-	if err != nil {
-		// The error names the workspace's internal address: it goes to the log, not the member.
-		log.Printf("mcp catalog: list in workspace %s: %v", res.ws.ID, err)
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace could not be reached"})
-		return nil, false
-	}
-	defer hr.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(hr.Body, catalogRefsAnswerMax+1))
-	var list agentCatalogList
-	if err != nil || hr.StatusCode != http.StatusOK || len(b) > catalogRefsAnswerMax || json.Unmarshal(b, &list) != nil {
-		log.Printf("mcp catalog: list in workspace %s: status %d, %d bytes", res.ws.ID, hr.StatusCode, len(b))
-		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_unreachable", "the workspace's answer could not be read"})
-		return nil, false
-	}
-	out := []mcpcatalogsrv.CatalogRef{}
-	for _, s := range list.Servers {
-		ref := s.CatalogRef
-		if s.Origin != "user" || ref == nil || ref.Lost || ref.Name == "" || ref.Version == "" {
-			continue
-		}
-		out = append(out, mcpcatalogsrv.CatalogRef{ID: s.ID, Registry: ref.Registry, Name: ref.Name, Version: ref.Version,
-			RemoteIndex: ref.RemoteIndex, URL: ref.URL, Issuer: ref.Issuer, NoOAuth: ref.NoOAuth})
-	}
-	return out, true
+	return mcpcatalogsrv.ReadAgentRefs(w, ctx, agentHTTPClient, c.catalogWorkspace(res))
 }
 
 // stillMember checks that mv is still one of ident's memberships, in the same tenant, and returns
@@ -503,14 +404,14 @@ func catalogEgressHost(host string) (string, bool) {
 	if h == "" || strings.HasPrefix(h, ".") || strings.HasPrefix(h, "*") || egressallow.IsTCPEntry(h) {
 		return "", false
 	}
-	entry, aerr := normalizeEgressEntry(h)
+	entry, aerr := egresssrv.NormalizeEntry(h)
 	if aerr != nil {
 		return "", false
 	}
 	return entry, true
 }
 
-// ProposeEgress is proposeEgressEntry for one host the catalog add's server dials. A host that is
+// ProposeEgress is egresssrv.ProposeEntry for one host the catalog add's server dials. A host that is
 // not an allowlist entry, or a full queue of requests, is reported, not an error: the add itself
 // stands, and the member can still ask for it from the egress note.
 func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, mv store.MembershipView, host, reason string) (mcpcatalogsrv.EgressProposal, error) {
@@ -518,13 +419,107 @@ func (c cpMCPCatalog) ProposeEgress(ctx context.Context, ident store.Identity, m
 	if !ok {
 		return mcpcatalogsrv.EgressProposal{Host: host, State: "invalid"}, nil
 	}
-	p, aerr := proposeEgressEntry(ctx, c.mgr.store, ident, mv, entry, reason)
+	p, aerr := egresssrv.ProposeEntry(ctx, c.mgr.store, ident, mv, entry, reason)
 	switch {
 	case aerr == nil:
-		return mcpcatalogsrv.EgressProposal{Host: entry, State: p.state, ID: p.id}, nil
-	case aerr.code == codeEgressTooMany:
+		return mcpcatalogsrv.EgressProposal{Host: entry, State: p.State, ID: p.ID}, nil
+	case aerr.Code == egresssrv.CodeTooMany:
 		return mcpcatalogsrv.EgressProposal{Host: entry, State: "capped"}, nil
 	default:
-		return mcpcatalogsrv.EgressProposal{}, errors.New(aerr.code + ": " + aerr.message)
+		return mcpcatalogsrv.EgressProposal{}, errors.New(aerr.Code + ": " + aerr.Message)
 	}
+}
+
+// --- The authorization server of /mcp ---------------------------------------------------
+
+// mcpOAuthAdapter answers mcpoauth.CP from the manager. It reads the manager's values at each call,
+// because a test may change them after the adapter was made. brand is the resolver it was made with
+// (for the routes, the one in config); the resolver looks its settings up at each get.
+type mcpOAuthAdapter struct {
+	m     *manager
+	brand *brandResolver
+}
+
+func registerMCPOAuthRoutes(mux *http.ServeMux, cfg config) *mcpoauth.API {
+	a := mcpoauth.New(mcpOAuthAdapter{cfg.mgr, cfg.brand}, &cfg.mgr.mcpOAuth, mcpoauth.SwitchesFromEnv())
+	a.Mount(mux)
+	return a
+}
+
+func newMCPConnected(m *manager) mcpoauth.Connected {
+	return mcpoauth.NewConnected(mcpOAuthAdapter{m, m.brand}, &m.mcpOAuth)
+}
+
+func (d mcpOAuthAdapter) Store() store.Store       { return d.m.store }
+func (d mcpOAuthAdapter) PublicBaseURL() string    { return d.m.publicBaseURL }
+func (d mcpOAuthAdapter) CallLog() *mcpsrv.CallLog { return &d.m.mcpCalls }
+
+func (d mcpOAuthAdapter) Brand(ctx context.Context) (hex, label string) {
+	b := d.brand.get(ctx)
+	return b.hex, b.label
+}
+
+func (d mcpOAuthAdapter) ExemptFromAuth(paths ...string) { exemptExact(paths...) }
+
+func (d mcpOAuthAdapter) Member(r *http.Request) (store.Identity, []store.MembershipView, *mcpoauth.APIError) {
+	id := d.m.resolveIdentity(r)
+	if id.key == "" {
+		return store.Identity{}, nil, &mcpoauth.APIError{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "no gateway identity"}
+	}
+	ident, err := d.m.upsertIdentity(r.Context(), id.email, id.key, d.m.roleHintFor(id.email))
+	if err != nil {
+		return store.Identity{}, nil, mcpOAuthErr(identityErr(err))
+	}
+	ms, aerr := d.m.membershipsFor(r.Context(), ident)
+	return ident, ms, mcpOAuthErr(aerr)
+}
+
+func mcpOAuthErr(e *apiError) *mcpoauth.APIError {
+	if e == nil {
+		return nil
+	}
+	return &mcpoauth.APIError{Status: e.status, Code: e.code, Message: e.message}
+}
+
+func (d mcpOAuthAdapter) MembershipUsable(ctx context.Context, ident store.Identity, mv store.MembershipView) bool {
+	return d.m.checkTenantProvider(ctx, mv) == nil && d.m.checkTenantIP(ctx, ident, mv) == nil
+}
+
+func (d mcpOAuthAdapter) RequestSource(r *http.Request) string { return registerSource(r) }
+
+// --- Sign-in to registered MCP servers ----------------------------------------------------
+
+// mcpSignInAdapter answers mcpsignin.CP. It needs config beside the manager: the session of a
+// callback's browser is checked there.
+type mcpSignInAdapter struct{ c config }
+
+func newMCPSignIn(c config) mcpsignin.API { return mcpsignin.New(mcpSignInAdapter{c}) }
+
+func (d mcpSignInAdapter) Store() store.Store        { return d.c.mgr.store }
+func (d mcpSignInAdapter) PublicBaseURL() string     { return d.c.mgr.publicBaseURL }
+func (d mcpSignInAdapter) AgentClient() *http.Client { return agentHTTPClient }
+
+func (d mcpSignInAdapter) ClientName(ctx context.Context) string {
+	return d.c.brand.get(ctx).name("Agent Fleet")
+}
+
+func (d mcpSignInAdapter) CallbackCaller(r *http.Request) (store.Identity, bool) {
+	return d.c.callbackCaller(r)
+}
+
+func (d mcpSignInAdapter) Workspace(ctx context.Context, identityID, membershipID string) (agentsignin.Workspace, bool) {
+	res, aerr := d.c.mgr.resolveByMembership(ctx, identityID, membershipID)
+	if aerr != nil {
+		return agentsignin.Workspace{}, false
+	}
+	return signInWorkspace(res), true
+}
+
+func signInWorkspace(res *resolved) agentsignin.Workspace {
+	return agentsignin.Workspace{RT: res.rt, ID: res.ws.ID, Ident: res.ident, MV: res.mv}
+}
+
+// onSignInWorkspace is a sign-in handler for memberAuth.withResolved.
+func onSignInWorkspace(h func(http.ResponseWriter, *http.Request, agentsignin.Workspace)) func(http.ResponseWriter, *http.Request, *resolved) {
+	return func(w http.ResponseWriter, r *http.Request, res *resolved) { h(w, r, signInWorkspace(res)) }
 }

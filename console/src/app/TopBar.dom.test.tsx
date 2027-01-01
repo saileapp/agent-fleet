@@ -41,6 +41,7 @@ let hostUpdateStatus: unknown = null;
 vi.mock("../features/settings/hostUpdate.ts", () => ({ useHostUpdate: () => hostUpdateStatus }));
 
 import { TopBar } from "./TopBar.tsx";
+import { useSettingsUI } from "../features/settings/store.ts";
 import { useBrandStore } from "../lib/brand.ts";
 import { resetDeploymentVersionCache } from "../features/settings/deploymentVersion.ts";
 
@@ -96,6 +97,26 @@ afterEach(() => {
   host?.remove();
   root = null;
   host = null;
+});
+
+describe("the account menu's ways into the settings", () => {
+  it.each([
+    ["Settings", "display"],
+    ["Reports", "usage"],
+  ])("%s opens the screen, and the focus has a place to return to", async (label, section) => {
+    localStorage.clear();
+    api.mockResolvedValue({});
+    useSettingsUI.setState({ settingsOpen: false });
+    await mount();
+    await openMenu();
+    const item = [...host!.querySelectorAll<HTMLButtonElement>(".acct-item")].find((b) => b.textContent!.trim() === label)!;
+    item.focus();
+    await act(async () => item.click());
+    const { settingsOpen, settingsSection } = useSettingsUI.getState();
+    expect([settingsOpen, settingsSection]).toEqual([true, section]);
+    // The item is gone with the menu.
+    expect(document.activeElement).toBe(host!.querySelector(".acct-btn"));
+  });
 });
 
 describe("TopBar version zone", () => {
@@ -223,8 +244,18 @@ describe("TopBar version zone", () => {
     });
     expect(host!.querySelector(".brand")!.className).toContain("brand-stacked");
     expect(host!.querySelector(".brand-env")!.textContent).toBe("staging");
-    // The wordmark is its own element so it can ellipsise instead of pushing the buttons
-    // off the bar.
+    // The wordmark is its own element so topbar.css can keep it on one line under the chip.
     expect(host!.querySelector(".brand-name")).not.toBeNull();
+  });
+
+  // Two things topbar.css relies on above the phone breakpoint. The space inside .brand-sub is
+  // where a narrow wordmark may break. The account item comes last, so when the buttons wrap
+  // it is on the last row and its menu, anchored to the button, covers no other row.
+  it("keeps the markup the wrapped bar relies on", async () => {
+    api.mockResolvedValue({ version: "9.9.9", runtime: "local" });
+    await mount();
+    expect(host!.querySelector(".brand-sub")!.textContent).toBe(" Console");
+    expect(host!.querySelector(".brand-name")!.textContent).toBe("Agent Fleet Console");
+    expect(host!.querySelector(".topbar-right")!.lastElementChild!.matches(".acct:not(.appr)")).toBe(true);
   });
 });

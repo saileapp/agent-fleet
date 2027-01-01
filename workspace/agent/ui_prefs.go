@@ -7,12 +7,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -25,7 +27,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
 
 // skipPermissionsPref is the per-kind default for "skip the permission prompt" (Settings >
@@ -297,76 +301,359 @@ func museContributorNeedsMark(before, after map[string]any) bool {
 // retiredPrefKeys are ui-prefs keys of removed features.
 var retiredPrefKeys = []string{"memoryReview", "memoryReviewAuto"}
 
-// dropRetiredPrefs returns body without the retired keys; body itself when it holds none.
-func dropRetiredPrefs(body []byte, obj map[string]any) []byte {
-	found := false
-	for _, k := range retiredPrefKeys {
-		if _, ok := obj[k]; ok {
-			delete(obj, k)
-			found = true
-		}
-	}
-	if !found {
-		return body
-	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
-}
-
+// With ?strict=1 a file that cannot be read is an error rather than no preferences, for the reads a
+// download and a comparison are made from.
 func handleGetUIPrefs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("strict") != "" {
+		prefs, err := settingsbackup.ReadStored()
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+			return
+		}
+		answerPrefs(w, prefs, nil)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, uiprefs.Read())
 }
 
+// handlePutUIPrefs refuses the save of the whole preferences: it compares nothing, so a page opened
+// before the Console saved by edit would undo what was changed elsewhere since (ADR 0160 decision 3).
+// Such a page shows a failed save as "could not be saved". The route stays registered, and the Control
+// Plane goes on relaying it: a Console reads a missing edit route as an older Agent, which it saves to
+// this way.
 func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, uiprefs.MaxBytes+1))
+	httpx.WriteErr(w, http.StatusGone, "reload_required", "this page is older than the workspace: reload it to save settings")
+}
+
+func answerPrefs(w http.ResponseWriter, prefs map[string]any, err error) {
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, prefs)
+}
+
+// handleEditUIPrefs changes only the places the request names, and only while each still holds the
+// value the member saw (ADR 0160 decision 3). It answers the whole preferences as they are now, so
+// that the sender's next edit starts from them. Values are not checked against the settings list:
+// the Console comes with the Control Plane and can be newer than this Agent, and a refusal of a
+// value only it knows would leave that setting unsaved until the workspace restarts.
+func handleEditUIPrefs(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, uiprefs.MaxEditBytes+1))
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "read failed")
 		return
 	}
-	if len(body) > uiprefs.MaxBytes {
+	if len(body) > uiprefs.MaxEditBytes {
 		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
 		return
 	}
-	// Validate it's a JSON object before persisting (the Console owns the shape).
-	var obj map[string]any
-	if json.Unmarshal(body, &obj) != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_json", "body must be a JSON object")
+	var req struct {
+		Changes []uiprefs.Change `json:"changes"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_json", "body must be a JSON object with changes")
 		return
 	}
-	// Muse Code's contributor mode is a decision about the member's own conversations (on, the
-	// vendor may use them to improve its product), so it is the member's and not a session's:
-	// AGENT_TOKEN, which every session's shell holds, can call this route, so a write that would
-	// switch it on needs the Control Plane's mark (ADR 0113), which the CP puts on every relayed
-	// prefs write. The same holds for the memory consolidator (memoryConsolidation, ADR 0130): on, it
-	// sends memory text to a model and spends tokens unattended; and for the scheduled lint
-	// (memoryLintSchedule): on, it publishes commits into the memory store unattended.
-	// The mark guards this route, not ui-prefs.json: a session that can write the file can set
-	// the same switches without it (07-security §7.5.1, Limits).
-	prev := uiprefs.Read()
-	if (museContributorNeedsMark(prev, obj) || memoryConsolidationNeedsMark(prev, obj) || memoryLintScheduleNeedsMark(prev, obj) || agentSkillCurationNeedsMark(prev, obj)) && !memberorigin.RequireBody(w, r, body) {
+	next, err := editPrefsLocked(w, r, body, req.Changes)
+	if next == nil && err == nil {
+		return // refused, and answered
+	}
+	answerPrefs(w, next, err)
+}
+
+// editPrefsLocked carries out handleEditUIPrefs's edit under the write lock and returns the new
+// preferences, or nil and nil when it has answered a refusal (a short one: it fits the response
+// buffer, so it is sent after the lock is released).
+func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, changes []uiprefs.Change) (map[string]any, error) {
+	defer settingsbackup.Serialize()()
+	defer uiprefs.Lock()()
+	prev, broken, err := uiprefs.ReadForWrite()
+	if err != nil {
+		log.Printf("ui-prefs: cannot read the preferences for an edit: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+		return nil, nil
+	}
+	next, err := uiprefs.Apply(prev, changes)
+	var conflict *uiprefs.ConflictError
+	if errors.As(err, &conflict) {
+		httpx.WriteErr(w, http.StatusConflict, "prefs_conflict", "the preferences were changed since they were read")
+		return nil, nil
+	}
+	var out []byte
+	if err == nil {
+		for _, k := range retiredPrefKeys {
+			delete(next, k) // nothing reads them any more, and a stale Console may still send them
+		}
+		out, err = uiprefs.Encode(next)
+	}
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+		return nil, nil
+	}
+	if len(out) > uiprefs.MaxBytes {
+		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
+		return nil, nil
+	}
+	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
+		return nil, nil
+	}
+	done := settingsbackup.BeforePrefs(prev, broken, next)
+	var kept *uiprefs.Kept
+	if broken != nil {
+		// Nothing else holds these bytes: without a copy of them there is no save.
+		if kept, err = uiprefs.Keep(uiprefs.BrokenPath(), broken); err != nil {
+			return nil, err
+		}
+	}
+	if err := storePrefs(prev, next, out); err != nil {
+		if kept != nil {
+			kept.Drop()
+		}
+		return nil, err
+	}
+	if kept != nil {
+		log.Printf("ui-prefs: the preferences were not JSON (copy kept at %s)", kept.Commit())
+	}
+	done()
+	return next, nil
+}
+
+// prefsNeedMark says whether replacing prev with next takes a decision that is the member's and not
+// a session's. AGENT_TOKEN, which every session's shell holds, can call the routes that write
+// preferences, so such a write needs the Control Plane's mark (ADR 0113), which the CP puts on every
+// one it relays: Muse Code's contributor mode (on, the vendor may use the member's conversations to
+// improve its product), the memory consolidator (memoryConsolidation, ADR 0130: on, it sends memory
+// text to a model and spends tokens unattended), the scheduled lint (memoryLintSchedule: on, it
+// publishes commits into the memory store unattended) and the skill curator.
+// The mark is not asked for on every write: an Agent refuses marks for the first seconds of its life
+// (memberorigin's restart fence), and no setting could be saved in that time.
+// It guards the routes, not ui-prefs.json: a session that can write the file can set the same
+// switches without it (07-security §7.5.1, Limits).
+func prefsNeedMark(prev, next map[string]any) bool {
+	return museContributorNeedsMark(prev, next) || memoryConsolidationNeedsMark(prev, next) ||
+		memoryLintScheduleNeedsMark(prev, next) || agentSkillCurationNeedsMark(prev, next)
+}
+
+// maxRestoreBytes bounds a restore: what an edit of the preferences may send, and the instructions
+// before and after.
+const maxRestoreBytes = uiprefs.MaxEditBytes + 4*userinstr.MaxBytes
+
+// restoreWire is the POST /settings-restore response. A write that failed part way answers with it
+// too, so that the member knows what stands.
+type restoreWire struct {
+	Error *restoreError `json:"error,omitempty"`
+	// Made names the copy made before the write; empty when nothing a copy holds changed.
+	Made string `json:"made,omitempty"`
+	// Restored and NotRestored name the parts of the request, "preferences" and "instructions".
+	Restored    []string `json:"restored"`
+	NotRestored []string `json:"not_restored"`
+}
+
+type restoreError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// storeRestored is storePrefs, replaced by a test that needs it to fail after the instructions.
+var storeRestored = storePrefs
+
+// handleSettingsRestore writes what the member ticked on the restore and import screen (ADR 0160
+// decisions 3 and 9): the preferences and the instructions, each change with the value the screen
+// showed. The route is behind memberorigin.Require and holds its own rules: every place and value
+// is checked against the list, and the copy of what is replaced is made under the same lock as the
+// write. One refusal writes nothing.
+func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Prefs        []uiprefs.Change   `json:"prefs"`
+		Instructions *userinstr.Changes `json:"instructions"`
+		Confirmed    []string           `json:"confirmed"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRestoreBytes))
+	if dec.Decode(&req) != nil || len(req.Prefs) == 0 && req.Instructions == nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
 		return
 	}
-	// The retired memory review keys (ADR 0130 decision 2) are dropped on save, whatever sent
-	// them: nothing reads them any more, and a stale Console would otherwise keep writing them.
-	body = dropRetiredPrefs(body, obj)
-	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "mkdir_failed", err.Error())
-		return
-	}
-	// Only a write that shrinks accumulated data keeps a copy of the previous version before
-	// replacing it. Copying on every write would flush the version worth restoring on the very
-	// next one — what matters is holding on to the state just before the accident.
-	if lost := uiprefs.ShrunkKeys(uiprefs.Read(), obj); len(lost) > 0 {
-		if old, err := os.ReadFile(uiprefs.Path()); err == nil && len(old) > 0 {
-			if err := os.WriteFile(uiprefs.BackupPath(), old, 0o600); err != nil {
-				log.Printf("ui-prefs: backup before shrinking write failed: %v", err)
+	if c := req.Instructions; c != nil {
+		for kind := range c.Targets {
+			if _, ok := instrOpsOf(kind); !ok {
+				httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", "instructions are not delivered to "+kind)
+				return
 			}
 		}
-		log.Printf("ui-prefs: incoming prefs drop accumulated keys %v (previous copy kept at %s)",
-			lost, uiprefs.BackupPath())
+	}
+	settingsbackup.Normalize(req.Prefs)
+	local := settingsbackup.Local{RoutesOf: sessionx.RoutesOf, Catalog: opencode.CatalogPref}
+	switch err := settingsbackup.CheckRestore(req.Prefs, req.Instructions, req.Confirmed, local); {
+	case errors.Is(err, settingsbackup.ErrUnconfirmed):
+		httpx.WriteErr(w, http.StatusBadRequest, "needs_confirmation", err.Error())
+		return
+	case err != nil:
+		httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", err.Error())
+		return
+	}
+	defer settingsbackup.Serialize()()
+	defer uiprefs.Lock()()
+	prev, broken, err := uiprefs.ReadForWrite()
+	if err != nil || broken != nil {
+		log.Printf("settings restore: cannot read the preferences: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+		return
+	}
+	next, out := prev, []byte(nil)
+	if len(req.Prefs) > 0 {
+		next, err = uiprefs.Apply(prev, req.Prefs)
+		var conflict *uiprefs.ConflictError
+		if errors.As(err, &conflict) {
+			httpx.WriteErr(w, http.StatusConflict, "prefs_conflict", "the preferences were changed since they were read")
+			return
+		}
+		if err == nil {
+			out, err = uiprefs.Encode(next)
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+			return
+		}
+		if !effortsFit(req.Prefs, next) {
+			httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", "the model does not take that effort")
+			return
+		}
+		if len(out) > uiprefs.MaxBytes {
+			httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
+			return
+		}
+	}
+	made, ok := restoreLocked(w, prev, next, req.Instructions)
+	if !ok {
+		return
+	}
+	res := restoreWire{Made: made, Restored: []string{}, NotRestored: []string{}}
+	if req.Instructions != nil {
+		res.Restored = append(res.Restored, "instructions")
+	}
+	if out != nil {
+		// The preferences are still as the request saw them: asking again without the
+		// instructions, as the screen's fresh differences do, finishes the job.
+		if err := storeRestored(prev, next, out); err != nil {
+			log.Printf("settings restore: the preferences were not written: %v", err)
+			res.NotRestored = append(res.NotRestored, "preferences")
+			res.Error = &restoreError{Code: "write_failed", Message: "the preferences could not be written"}
+			if req.Instructions != nil {
+				res.Error.Code = "restore_incomplete"
+			}
+			httpx.WriteJSON(w, http.StatusInternalServerError, res)
+			return
+		}
+		res.Restored = append(res.Restored, "preferences")
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// restoreLocked checks the instructions, makes the copy and writes the instructions, in that order:
+// their write can still refuse, and then the preferences are not written either. The caller holds
+// settingsbackup.Serialize and uiprefs.Lock; false means the refusal is answered.
+func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinstr.Changes) (made string, ok bool) {
+	instrMu.Lock()
+	defer instrMu.Unlock()
+	var old, after userinstr.State
+	var err, unread error
+	if c != nil {
+		if old, after, err = userinstr.Check(*c); err != nil {
+			writeInstructionsErr(w, err)
+			return "", false
+		}
+		// An edit takes a value that is already the wanted one; a restore writes only onto what the
+		// screen showed, so that one stale value refuses all of it.
+		if !sawAll(*c, old) {
+			writeInstructionsErr(w, userinstr.ErrConflict)
+			return "", false
+		}
+	} else {
+		old, unread = userinstr.Read()
+		after = old
+	}
+	before := settingsbackup.State{Prefs: prev, Instructions: old, Err: unread}
+	will := before
+	will.Prefs, will.Instructions = next, after
+	changes := settingsbackup.Differs(before, will)
+	if changes && !settingsbackup.Preserves(before, will) {
+		httpx.WriteErr(w, http.StatusBadRequest, "not_preserved", "a value the copy would leave out cannot be replaced")
+		return "", false
+	}
+	if changes {
+		if made, err = settingsbackup.Before(settingsbackup.ReasonRestore, before); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "backup_failed", "no copy of the settings could be made")
+			return "", false
+		}
+	}
+	if c != nil && !writeInstructionsLocked(w, *c) {
+		return "", false
+	}
+	if changes {
+		settingsbackup.Changed()
+	}
+	return made, true
+}
+
+// effortsFit holds a restore that touches an agent's default model or effort to a pair that agent
+// takes, where it has a list of its own to say so.
+func effortsFit(changes []uiprefs.Change, next map[string]any) bool {
+	all, _ := next["agentLaunchDefaults"].(map[string]any)
+	for _, c := range changes {
+		if len(c.Path) != 3 || c.Path[0] != "agentLaunchDefaults" || c.Path[2] != "model" && c.Path[2] != "effort" {
+			continue
+		}
+		a, _ := sessionx.RegisteredAgent(c.Path[1])
+		list, ok := a.(agents.EffortLister)
+		if !ok {
+			continue
+		}
+		row, _ := all[c.Path[1]].(map[string]any)
+		model, _ := row["model"].(string)
+		effort, _ := row["effort"].(string)
+		if effort != "" && !slices.Contains(list.EffortsFor(model), effort) {
+			return false
+		}
+	}
+	return true
+}
+
+// sawAll reports whether every value c says it saw is the one in s.
+func sawAll(c userinstr.Changes, s userinstr.State) bool {
+	if c.Text != nil && string([]rune(s.Text)) != *c.Text.Was {
+		return false
+	}
+	if c.Enabled != nil && s.Enabled() != *c.Enabled.Was {
+		return false
+	}
+	for kind, t := range c.Targets {
+		if s.TargetOn(kind) != *t.Was {
+			return false
+		}
+	}
+	return true
+}
+
+// storePrefs replaces the preferences prev with obj, whose JSON is body, and carries out what the
+// change means for the rest of the Agent. The caller holds uiprefs.Lock.
+func storePrefs(prev, obj map[string]any, body []byte) error {
+	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
+		return err
+	}
+	// Only a write that shrinks accumulated data keeps a copy of the previous version. Copying on
+	// every write would flush the version worth restoring on the very next one — what matters is
+	// holding on to the state just before the accident.
+	lost := uiprefs.ShrunkKeys(prev, obj)
+	var kept *uiprefs.Kept
+	if len(lost) > 0 {
+		old, err := os.ReadFile(uiprefs.Path())
+		if err == nil {
+			kept, err = uiprefs.Keep(uiprefs.BackupPath(), old)
+		}
+		if err != nil {
+			log.Printf("ui-prefs: no copy of the preferences before accumulated keys are dropped: %v", err)
+		}
 	}
 	before := uiprefs.OpencodeCatalog()
 	peerBefore := uiprefs.PeerMessaging()
@@ -375,8 +662,13 @@ func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
 	sessionSearchBefore := uiprefs.SessionSearch()
 	agentMemoryBefore := uiprefs.AgentMemory()
 	if err := uiprefs.WriteAtomic(body); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-		return
+		if kept != nil {
+			kept.Drop()
+		}
+		return err
+	}
+	if kept != nil {
+		log.Printf("ui-prefs: incoming prefs dropped accumulated keys %v (previous copy kept at %s)", lost, kept.Commit())
 	}
 	// Toggling peer messaging (docs/log/58) changes the launch argument of the session-side af
 	// server (--peer-messaging). Each CLI's native MCP config is written at materialize time, so
@@ -410,5 +702,5 @@ func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
 	if after := uiprefs.OpencodeCatalog(); after != before {
 		opencode.ApplyUsageChange(before + " → " + after)
 	}
-	httpx.WriteJSON(w, http.StatusOK, obj)
+	return nil
 }

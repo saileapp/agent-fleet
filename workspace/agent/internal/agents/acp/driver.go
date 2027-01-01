@@ -831,6 +831,8 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		}
 		return
 	}
+	// Not at the write: an agent can answer the prompt with an error and keep nothing of it.
+	agents.NoteInputTaken(h.name, t.In)
 	var out struct {
 		StopReason string           `json:"stopReason"`
 		Meta       *json.RawMessage `json:"_meta"`
@@ -1107,7 +1109,7 @@ func (h *Handle) onServerRequest(cl *Client, id json.RawMessage, method string, 
 		interID = "perm-" + strings.TrimSpace(string(id))
 	}
 	q.ID = interID
-	inter := &agents.Interaction{ID: interID, Kind: "question", Prompt: req.ToolCall.Title,
+	inter := &agents.Interaction{ID: interID, Kind: "question", Permission: true, Prompt: req.ToolCall.Title,
 		Questions: []transcript.Question{q}}
 	h.mu.Lock()
 	h.inter, h.permID, h.permOpts = inter, id, req.Options

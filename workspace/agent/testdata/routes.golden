@@ -1,7 +1,8 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 547
+# count: 581
+GET /agents/cpu-profile
 GET /agents/kinds
 GET /agents/memory-consolidation
 GET /agents/memory-consolidation/proposal
@@ -83,7 +84,23 @@ GET /agents/{kind}/models
 GET /agents/{kind}/models/check
 GET /ai-assist/resolution
 POST /assistant-turns
+POST /assistant/answer
+GET /assistant/drafts/{message}/{key}
 GET /assistant/facts
+POST /assistant/hide
+POST /assistant/main
+GET /assistant/messages/{id}
+POST /assistant/read
+POST /assistant/screen
+GET /assistant/sources
+POST /assistant/sources/delete
+POST /assistant/sources/run
+POST /assistant/sources/save
+POST /assistant/sources/tools
+POST /assistant/start
+POST /assistant/summary-run
+GET /assistant/voice
+POST /assistant/voice
 GET /assistants
 POST /assistants
 DELETE /assistants/{id}
@@ -294,6 +311,7 @@ GET /env/toolchains
 PUT /env/toolchains
 GET /env/ui-prefs
 PUT /env/ui-prefs
+POST /env/ui-prefs/edit
 GET /fleet-graph
 GET /fs/changes
 DELETE /fs/delete
@@ -379,6 +397,16 @@ GET /muse/usage
 GET /notifications
 POST /notifications/ack
 GET /preview-listener/{port}
+GET /projects
+POST /projects/create
+POST /projects/delete
+POST /projects/deliver
+POST /projects/launch
+POST /projects/lift
+POST /projects/pause
+POST /projects/resume
+POST /projects/take-up
+POST /projects/update
 ANY /proxy/{port}/{rest...}
 GET /repo-jobs
 DELETE /repo-jobs/{id}
@@ -448,6 +476,7 @@ DELETE /sessions/{name}
 POST /sessions/{name}/answer-question
 GET /sessions/{name}/answer-turns
 POST /sessions/{name}/archive
+POST /sessions/{name}/archive-child
 POST /sessions/{name}/background-stop
 POST /sessions/{name}/carried-answer
 GET /sessions/{name}/committed
@@ -491,6 +520,7 @@ POST /sessions/{name}/restore
 POST /sessions/{name}/retire
 GET /sessions/{name}/route-switch
 POST /sessions/{name}/route-switch
+GET /sessions/{name}/scheduled-run
 GET /sessions/{name}/settings
 POST /sessions/{name}/settings
 GET /sessions/{name}/skills
@@ -513,6 +543,11 @@ POST /sessions/{name}/turn
 GET /sessions/{name}/watches
 POST /sessions/{name}/watches
 DELETE /sessions/{name}/watches/{id}
+GET /settings-backup
+POST /settings-backup
+GET /settings-backup/copy
+POST /settings-restore
+POST /settings-scan
 GET /share-operations/{key}
 GET /skills/catalog
 GET /skills/file
@@ -530,6 +565,7 @@ GET /usage/mcp-calls/{date}
 GET /usage/series
 GET /user-notes
 PUT /user-notes
+POST /user-notes/edit
 GET /user-notes/preview
 GET /watch/hooks
 POST /watch/hooks

@@ -19,14 +19,14 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-func issueTokenFixture(t *testing.T) (*store.SQL, *manager, *engineRegistry, engineAdminAPI) {
+func issueTokenFixture(t *testing.T) (*store.SQL, *manager, *engineRegistry, engineLendingAPI) {
 	t.Helper()
 	st := p3Store(t)
 	mgr := p3Manager(t, st)
-	// The same wiring engines.go does at boot (`reg.signKey = engineSignKey(mgr.tokenSignMaster())`),
+	// The same wiring engines.go does at boot (`reg.SignKey = engineSignKey(mgr.tokenSignMaster())`),
 	// so "the token verifies" below means "the gateway on this deployment accepts it".
-	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}, signKey: engineSignKey(mgr.tokenSignMaster())}
-	return st, mgr, reg, engineAdminAPI{memberAuth{mgr}, reg, st}
+	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{}, SignKey: engineSignKey(mgr.tokenSignMaster())}
+	return st, mgr, reg, engineLendingAPI{memberAuth{mgr}, reg}
 }
 
 // issueTokenMember creates the purpose-made membership decision 3 describes: an invite naming a
@@ -49,7 +49,7 @@ func issueTokenMember(t *testing.T, st *store.SQL, slug, key, role string) store
 	return mem
 }
 
-func callIssueToken(a engineAdminAPI, body string) (*httptest.ResponseRecorder, map[string]any) {
+func callIssueToken(a engineLendingAPI, body string) (*httptest.ResponseRecorder, map[string]any) {
 	rec := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/admin/engines/issue-token", strings.NewReader(body))
 	a.postIssueToken(rec, r, store.Identity{ID: "boss"})
@@ -78,7 +78,7 @@ func TestEngineIssueTokenMintsWhatTheGatewayAccepts(t *testing.T) {
 	if !strings.HasPrefix(tok, "afei_") {
 		t.Fatalf("token = %q, want an afei_ issuing token", tok)
 	}
-	got, ok := verifyEngineIssueToken(reg.signKey, tok)
+	got, ok := verifyEngineIssueToken(reg.SignKey, tok)
 	if !ok {
 		t.Fatal("the minted token does not verify against the registry's signing key — the gateway would 401 it")
 	}
@@ -146,7 +146,7 @@ func TestEngineIssueTokenIsDeterministic(t *testing.T) {
 }
 
 // An inactive membership's token is refused by liveMembership on every request
-// (engine_gateway.go:365). Handing one out would be handing out a string that answers 401 with
+// (internal/enginegw/gateway.go). Handing one out would be handing out a string that answers 401 with
 // nothing to distinguish it from a typo.
 func TestEngineIssueTokenRefusesAnInactiveMembership(t *testing.T) {
 	st, _, _, a := issueTokenFixture(t)

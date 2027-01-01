@@ -53,6 +53,7 @@ type Store interface {
 	MemoStore
 	WorkItemStore
 	AssistantFactStore
+	AssistantWakeStore
 	NotificationStore
 	PushSubscriptionStore
 	PushSubscribedMembershipStore
@@ -90,7 +91,7 @@ type Store interface {
 }
 
 // NewID mints an opaque record id (not a strict UUID; sufficient for keys).
-// randHex is defined in oauth_bitbucket.go.
+// randHex is defined in util.go.
 func NewID() string { return randHex(16) }
 
 func NowTS() string { return time.Now().UTC().Format(time.RFC3339) }

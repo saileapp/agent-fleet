@@ -38,6 +38,7 @@ Open **⚙ Settings → "Notifications"**. The "**What each notification does**"
 | Needs your answer | Sent for a question, plan approval, or permission request. |
 | Usage limit reset | Sent when a previously hit Claude or Codex 5-hour or weekly usage limit resets. |
 | Session report | Sent when a session posts a report to an assistant conversation. |
+| Assistant | Sent when the [Assistant](../chat/assistant.md#see-what-waits-for-you) wrote its daily summary by itself while something waits for you, or wrote during the day about something that has no notification of its own. A summary's notification that falls in your quiet hours waits until they end. |
 | Pull requests | Sent when a session's pull request becomes ready to merge, is merged or closed, hits a merge conflict, or receives CI or review feedback that could not be delivered directly to the session. |
 | Rate limit | Sent when a session hits a rate limit or resumes after one. |
 | Scheduled runs | Sent when a scheduled run finishes, fails, or is skipped. |
@@ -46,6 +47,8 @@ Open **⚙ Settings → "Notifications"**. The "**What each notification does**"
 | Teams post with an unknown result | Sent when a post you approved, or a reply you allowed for a watch, may or may not have arrived. |
 | Handoffs | Sent when a handoff is offered, accepted, or expired, or when a session starts from a handoff you returned. |
 | Cloud sign-in | Sent when AWS or Google Cloud requires sign-in, or an SSO session is about to expire. |
+| An integration app's client secret expires | Sent to tenant administrators 30 and 7 days before the expiry date entered for the Microsoft Teams app, once it has passed, and when Microsoft refuses the secret as expired. |
+| A sign-in method's client secret expires | Sent to tenant administrators at the same times for a sign-in method ([Renew the client secret](../../admin/access/signin-methods.md#renew-the-client-secret)). |
 | Terminal notifications | Sent when a program inside a session emits an OSC 9, 99, or 777 notification. |
 | Budget stops | Sent when a session stops because its estimated spend reached the budget limit. |
 | Auto-run | Sent when a run is overdue, auto-run pauses or waits for input, or a run could not be confirmed ([Run memos automatically](../chat/memo-auto-run.md#notifications)). |
@@ -109,7 +112,7 @@ See [Use read-aloud](read-aloud.md) for how to choose a voice.
 
 Under "**Service notifications**", you can pause forwarding to Discord or Slack without removing the connection.
 
-- Disconnected services show "**Connect in Chat**".
+- Disconnected services show "**Connect**".
 - Switches cannot be toggled while the workspace is stopped.
 - For setup instructions and per-event filtering, see [Connect Discord and Slack](../integrations/chat-bridge.md#choose-which-notifications-arrive).
 

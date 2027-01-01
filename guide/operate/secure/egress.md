@@ -1,6 +1,6 @@
 ---
 audience: "the deployment administrator (super_admin) narrowing what workspaces can reach"
-source_of_truth: "the Console's Admin > \"Egress\" and the Control Plane's egress allowlist (`control-plane/egress*.go`)"
+source_of_truth: "the Console's Admin > \"Egress\" and the Control Plane's egress allowlist (`control-plane/internal/egresssrv`)"
 ---
 
 # Control outbound traffic
@@ -16,9 +16,9 @@ The forward proxy checks the destination name in CONNECT and SNI. It does not de
 
 ## Open the Egress tab
 
-Open **Admin → Deployment → Egress**. From the top: the mode, Proposed (needs approval), Allowlist (added), and Observed destinations.
+Open **Admin → Deployment → Egress**. From the top: the mode, Proposed (needs approval), Suggested for the enabled agents (while an enabled agent needs a host that is not allowed), Allowlist (added), and Observed destinations.
 
-![Admin › Egress. The mode is log-only; Proposed (needs approval) holds one request for an MCP server; Allowlist (added) shows the built-in Control Plane host and two entries; Observed destinations lists allowed and would-block counts](../../assets/operate-egress-en-light.webp)
+![Admin › Egress. The mode is log-only; Proposed (needs approval) holds one request for an MCP server; Suggested for the enabled agents offers one host; Allowlist (added) shows the built-in Control Plane host and two entries; Observed destinations lists allowed and would-block counts](../../assets/operate-egress-en-light.webp)
 
 ## 1. Observe in log-only
 
@@ -91,7 +91,7 @@ Settings and limits are in [Control outbound traffic with a gateway](../aws-ecs/
 
 ## Approve members' requests
 
-When a server a member registers under Settings > Connections > MCP servers (used by sessions) points at a destination not on the allowlist, the member can request it right there.
+When a server a member registers under Settings > Connections > MCP servers points at a destination not on the allowlist, the member can request it right there.
 
 - A request appears under "**Proposed (needs approval)**" with the destination, the reason and who asked.
 - **Approve** adds it to the allowlist; **Reject** turns it down.

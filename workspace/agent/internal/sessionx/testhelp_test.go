@@ -158,6 +158,21 @@ func isolateAgentState(t *testing.T) {
 	t.Cleanup(func() { _ = tmuxx.Cmd("kill-server").Run() })
 }
 
+// stubLaunch keeps a create or a recreate from starting the real CLI in a pane, and counts the
+// launches. tmux's kill-server returns before the pane's process has exited, so a CLI left to it
+// writes its config while the test's directories are removed, which fails the test.
+func stubLaunch(t *testing.T) *int {
+	t.Helper()
+	prev := launchTmuxFn
+	t.Cleanup(func() { launchTmuxFn = prev })
+	n := new(int)
+	launchTmuxFn = func(session.Meta, bool) error {
+		*n++
+		return nil
+	}
+	return n
+}
+
 // --- paneShowing: copy of workspace/agent/session_rate_limit_state_test.go ---
 // paneShowing starts an isolated tmux session whose pane displays frame's contents and
 // then stays alive, and returns the session meta for it.
@@ -371,14 +386,17 @@ func consoleCatalogHasKey(catalog, key string) bool {
 // moment the report card appears the row can still be pending: wait before asserting it.
 func awaitReported(t *testing.T, name string) {
 	t.Helper()
-	for i := 0; i < 150; i++ {
-		if !chatx.SessionReportPending(name) {
-			return
+	for deadline := time.Now().Add(reportHangBound); chatx.SessionReportPending(name); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("a delivered report must move the instruction row to reported (one instruction = one report): %s", name)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("a delivered report must move the instruction row to reported (one instruction = one report): %s", name)
 }
+
+// reportHangBound bounds the waits for a report's card and for its row. Both sit behind disk
+// writes, some of them fsynced, and a busy host has overrun a 3s wait (#7535). A green run
+// returns as soon as the state is there, so the bound only separates slow from never.
+const reportHangBound = 60 * time.Second
 
 // --- withTestReconciler: copy of workspace/agent/chat_main_test.go ---
 // withTestReconciler installs the real reconciler at a short interval. The implementation is

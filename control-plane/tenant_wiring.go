@@ -5,7 +5,7 @@ package main
 //
 //  1. The `tenantAPI` / `adminAPI` types themselves, which cannot be aliases: cloudcost.go,
 //     usage.go, audit.go, admin_stats.go, admin_sessions.go, metrics.go, usage_hourly.go,
-//     cost_profile.go and workspace_sizing.go all use `adminAPI` as a method receiver, and
+//     cost_profile.go and workspace_boost.go all use `adminAPI` as a method receiver, and
 //     Go cannot define a method on another package's type, so the type has to stay in
 //     package main.
 //  2. A thin wrapper per moved handler. routes.go registers unexported methods such as
@@ -26,7 +26,10 @@ import (
 	"net/http"
 	"net/netip"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/cidrlist"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sizing"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/tenantsrv"
 )
@@ -174,6 +177,14 @@ func (a adminAPI) setTenantWatchSources(w http.ResponseWriter, r *http.Request) 
 	a.srv().SetTenantWatchSources(w, r)
 }
 
+func (a adminAPI) tenantAssistantSources(w http.ResponseWriter, r *http.Request) {
+	a.srv().TenantAssistantSources(w, r)
+}
+
+func (a adminAPI) setTenantAssistantSources(w http.ResponseWriter, r *http.Request) {
+	a.srv().SetTenantAssistantSources(w, r)
+}
+
 func (a adminAPI) tenantMemoQueues(w http.ResponseWriter, r *http.Request) {
 	a.srv().TenantMemoQueues(w, r)
 }
@@ -240,7 +251,7 @@ func (d cpTenant) SplitDomainCSV(s string) []string         { return splitDomain
 func (d cpTenant) JoinCSV(v []string) string                { return joinCSV(v) }
 func (d cpTenant) TrustedProxyHops() int                    { return trustedProxyHops }
 func (d cpTenant) IPInAny(ip netip.Addr, prefixes []netip.Prefix) bool {
-	return ipInAny(ip, prefixes)
+	return cidrlist.Contains(ip, prefixes)
 }
 
 func (d cpTenant) DomainMatches(domains []string, email string) bool {
@@ -279,7 +290,7 @@ func (d cpTenant) StopRemovedMemberWorkspace(ctx context.Context, mid string) (b
 func (d cpTenant) CloseMembershipConnections(mid string) int { return d.m.memberConns.cancel(mid) }
 
 func (d cpTenant) ResumeSchedulesHeldByRemoval(ctx context.Context, mid string) (int, error) {
-	return d.m.resumeSchedulesHeldByRemoval(ctx, mid)
+	return schedsrv.ResumeHeldByRemoval(ctx, d.m.store, mid)
 }
 
 func (d cpTenant) RotateGitToken(ctx context.Context, mid string) (int64, string, bool, error) {
@@ -336,11 +347,11 @@ func (d cpTenant) ResolveSlotClass(ctx context.Context, ws store.Workspace) (str
 
 func (d cpTenant) ResolveNextStart(ctx context.Context, ws store.Workspace) (tenantsrv.NextStart, bool) {
 	ns := d.m.resolveNextStart(ctx, ws)
-	if len(ns.baseLadder) == 0 {
+	if len(ns.BaseLadder) == 0 {
 		return tenantsrv.NextStart{}, false
 	}
 	return tenantsrv.NextStart{
-		SlotClass: ns.SlotClass, MemMiB: ns.baseLadder[rungIndex(ns.baseLadder, ns.MemBytes)].MemMiB,
+		SlotClass: ns.SlotClass, MemMiB: ns.BaseLadder[sizing.RungIndex(ns.BaseLadder, ns.MemBytes)].MemMiB,
 		Source: ns.Source, Until: ns.Until,
 	}, true
 }
@@ -505,13 +516,13 @@ func (a adminAPI) tenantMCPOAuth(w http.ResponseWriter, r *http.Request) {
 func (a adminAPI) setTenantMCPOAuth(w http.ResponseWriter, r *http.Request) {
 	a.srv().SetTenantMCPOAuth(w, r)
 }
-func (d cpTenant) MCPOAuthServed() bool { return d.m.mcpOAuthServed.Load() }
+func (d cpTenant) MCPOAuthServed() bool { return d.m.mcpOAuth.Served() }
 
 func (a adminAPI) tenantSSH(w http.ResponseWriter, r *http.Request)    { a.srv().TenantSSH(w, r) }
 func (a adminAPI) setTenantSSH(w http.ResponseWriter, r *http.Request) { a.srv().SetTenantSSH(w, r) }
-func (d cpTenant) SSHServed() bool                                     { return d.m.sshSigninServed.Load() }
+func (d cpTenant) SSHServed() bool                                     { return d.m.ssh().Served() }
 func (d cpTenant) CloseSSHTenantStreams(tenantID string) int {
-	return d.m.sshStreams.closeTenant(tenantID)
+	return d.m.ssh().CloseTenantStreams(tenantID)
 }
 
 // cpRoutePolicy is internal/routepolicysrv's view of the CP: the store and the role gates.
@@ -534,3 +545,15 @@ func (c cpRoutePolicy) VerifyBridge(ctx context.Context, signKey []byte, token s
 func (c cpRoutePolicy) IsSystemTenantSlug(slug string) bool { return isSystemTenantSlug(slug) }
 
 func (c cpRoutePolicy) SigningRoot() []byte { return c.mgr.tokenSigningRoot() }
+
+// cpSessionLimit is internal/sessionlimitsrv's seam.
+type cpSessionLimit struct{ cpRoutePolicy }
+
+// SessionLimit is the limit the Console's own check applies (sessionQuotaExceeded): none for the
+// native runtime.
+func (c cpSessionLimit) SessionLimit(ctx context.Context, membershipID, tenantID string) (int, error) {
+	if c.mgr.nativeRuntime {
+		return 0, nil
+	}
+	return c.mgr.memberSessionLimit(ctx, membershipID, tenantID)
+}

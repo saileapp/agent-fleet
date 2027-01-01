@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
-	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,10 +16,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sessionlimitsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 // createWorkspaceMu serializes the check-then-act of port allocation (MaxAgentPort+1) and
@@ -176,7 +180,7 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 	lock := m.startLockFor(ws.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, m.store, membershipID)
+	lease, err := wslease.Acquire(ctx, m.store, membershipID)
 	if err != nil {
 		return err
 	}
@@ -187,7 +191,7 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 		return err
 	}
 	defer releaseFence()
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return err
 	}
 	if precond != nil {
@@ -198,7 +202,7 @@ func (m *manager) stopWorkspaceByMembershipIf(ctx context.Context, membershipID 
 	if err := m.stopExplicitlyRecorded(lease.Context(), ws, rt); err != nil {
 		return err
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return err
 	}
 	return m.store.SetWorkspaceState(ctx, ws.ID, "stopped")
@@ -284,7 +288,7 @@ func (m *manager) beginCleanHome(ctx context.Context, membershipID string, audit
 	}
 	lock := m.startLockFor(ws.ID)
 	lock.Lock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, m.store, membershipID)
+	lease, err := wslease.Acquire(ctx, m.store, membershipID)
 	if err != nil {
 		lock.Unlock()
 		return nil, err
@@ -327,7 +331,7 @@ func (m *manager) beginCleanHome(ctx context.Context, membershipID string, audit
 			return err
 		}
 		if err == nil {
-			if err = lease.checkpoint(ctx); err == nil {
+			if err = lease.Checkpoint(ctx); err == nil {
 				err = m.store.SetWorkspaceState(ctx, ws.ID, "stopped")
 			}
 		}
@@ -338,8 +342,8 @@ func (m *manager) beginCleanHome(ctx context.Context, membershipID string, audit
 	}, nil
 }
 
-func (m *manager) cleanHomePreamble(ctx context.Context, ws store.Workspace, rt runtime.Runtime, lease *workspaceLifecycleLeaseGuard, background bool) error {
-	if err := lease.checkpoint(ctx); err != nil {
+func (m *manager) cleanHomePreamble(ctx context.Context, ws store.Workspace, rt runtime.Runtime, lease *wslease.Guard, background bool) error {
+	if err := lease.Checkpoint(ctx); err != nil {
 		return err
 	}
 	// A home task still running on this home (ecs) — refused now, while the answer can
@@ -354,7 +358,7 @@ func (m *manager) cleanHomePreamble(ctx context.Context, ws store.Workspace, rt 
 	if err := m.stopRecorded(lease.Context(), ws, rt, true); err != nil && runtime.WorkspaceAlive(rt.State(ctx)) {
 		return fmt.Errorf("stop %s: %w (still running; clean home aborted)", ws.ContainerName, err)
 	}
-	return lease.checkpoint(ctx)
+	return lease.Checkpoint(ctx)
 }
 
 // homeBackupsByMembership lists the copies the runtime keeps of a member's home outside
@@ -609,7 +613,7 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 	env = append(env, memberOriginEnv(m.tokenSignMaster(), memberOriginKeyVersion(), ws.ID, ws.MembershipID)...)
 	// Workspace SSH (ADR 0152): the Agent serves the endpoint only when told to, and the ECS
 	// runtimes pass nothing on, so the deployment's switch travels from here.
-	if m.sshRelayServed() {
+	if m.ssh().Served() {
 		env = append(env, "AF_WS_SSH=1")
 	}
 	// Memo bridge: inject the CP public base + this membership's memo token so the
@@ -634,7 +638,7 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 			// Schedule bridge (docs/log/38 P3): separate per-membership token so the
 			// operator MCP can drive /internal/schedules over the same hairpin. A
 			// distinct credential from the memo token — a leak is scoped to schedules.
-			"AF_SCHEDULE_TOKEN="+mintScheduleToken(at(scheduleSignKey(root)), ws.MembershipID),
+			"AF_SCHEDULE_TOKEN="+schedsrv.MintToken(at(schedsrv.SignKey(root)), ws.MembershipID),
 			// MCP registry bridge (docs/log/48 P4): the agent polls /internal/mcp-servers for
 			// this tenant's distributed MCP definitions. Its own credential, because the
 			// response can carry tenant secrets (a user_secret=0 server's headers) — a leak
@@ -669,13 +673,20 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 			// Branch rules bridge (ADR 0103 decision 10): the agent polls its tenant's branch
 			// naming rules. Its own credential; a leak reads those rules and nothing else.
 			"AF_BRANCH_RULES_TOKEN="+mintBranchRulesToken(at(branchRulesSignKey(root)), ws.MembershipID),
+			// Assistant facts bridge (ADR 0159 decision 5): the agent asks for what waits for its
+			// member when it writes the summary of the morning. Its own credential; a leak reads
+			// those facts and nothing else.
+			assistfacts.EnvToken+"="+assistfacts.MintToken(at(assistfacts.SignKey(root)), ws.MembershipID),
 			// Watch ingress bridge (ADR 0133 step 4): the agent registers the subjects it
 			// wants poked about and creates tenant hooks. Its own credential; a leak does
 			// that for this member and nothing else.
 			"AF_WATCH_TOKEN="+watchingress.MintToken(at(watchingress.SignKey(root)), ws.MembershipID),
 			// Credential policy bridge (ADR 0138 D12): the agent pulls its effective policy at
 			// least every 30 s. Its own credential; a leak reads that policy and nothing else.
-			routepolicysrv.EnvToken+"="+routepolicysrv.MintToken(at(routepolicysrv.SignKey(root)), ws.MembershipID))
+			routepolicysrv.EnvToken+"="+routepolicysrv.MintToken(at(routepolicysrv.SignKey(root)), ws.MembershipID),
+			// Session limit bridge: the agent pulls the member's concurrent-session limit, to
+			// judge the starts sessions make. Its own credential; a leak reads that number.
+			sessionlimitsrv.EnvToken+"="+sessionlimitsrv.MintToken(at(sessionlimitsrv.SignKey(root)), ws.MembershipID))
 		// The effective policy at start, so the Agent judges by it before its first pull.
 		if m.store != nil {
 			env = append(env, routepolicysrv.PolicyEnv(ctx, m.store, ws.TenantID)...)
@@ -930,7 +941,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 	}
 	lock := m.startLockFor(ws.ID)
 	lock.Lock()
-	lease, err := acquireWorkspaceLifecycleLease(ctx, m.store, membershipID)
+	lease, err := wslease.Acquire(ctx, m.store, membershipID)
 	if err != nil {
 		lock.Unlock()
 		return nil, err
@@ -950,7 +961,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 			lock.Unlock()
 		}
 	}
-	if err := lease.checkpoint(ctx); err != nil {
+	if err := lease.Checkpoint(ctx); err != nil {
 		release()
 		return nil, err
 	}
@@ -975,7 +986,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 	}
 	return func() ([]string, error) {
 		defer release()
-		m.closeSSHAdmission(lease.Context(), ws) // before the runtime goes
+		m.ssh().CloseAdmission(lease.Context(), ws) // before the runtime goes
 		leftovers, err := runtime.DestroyRuntime(lease.Context(), rt)
 		if record != nil {
 			if m.finishHomeOperation(*record, err, leftovers) && err == nil {
@@ -984,7 +995,7 @@ func (m *manager) beginDestroyWorkspace(ctx context.Context, membershipID string
 			return leftovers, err
 		}
 		if err == nil {
-			if err = lease.checkpoint(ctx); err == nil {
+			if err = lease.Checkpoint(ctx); err == nil {
 				if err = m.store.DeleteWorkspace(ctx, ws.ID); err == nil {
 					m.evictMembershipCache(membershipID)
 					m.releaseHomeDEKAfterDestroy(membershipID, rt, lease)

@@ -8,13 +8,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/comfyguard"
 )
 
 // comfyOwnerStub is a ComfyUI that numbers its prompts and answers the routes the image
@@ -98,11 +97,6 @@ func (s *comfyOwnerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func comfyTestPrompt(extra string) string {
-	return `{"prompt":{"1":{"class_type":"SaveImage","inputs":{"filename_prefix":"af-x","images":["2",0]}},` +
-		`"2":{"class_type":"VAEDecode","inputs":{}}` + extra + `},"client_id":"af-agent"}`
-}
-
 func comfyTestUpload(t *testing.T, fields map[string]string) (string, string) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -127,12 +121,12 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 
 	e := newTestExternalEngine(t, up.URL, st)
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"image": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"image": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
-	g := engineGateway{mgr: mgr, reg: reg}
+	a := newEngineAdminAPI(mgr, reg, st)
+	g := testEngineGateway(t, mgr, reg)
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl",
 		  "files":[{"s3Key":"checkpoints/sd_xl_base_1.0.safetensors"}]}`); code != http.StatusOK {
@@ -141,7 +135,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 	if code, out := adminModel(t, a, "PUT", "image", "sdxl-base-1.0", `{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.Catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {
@@ -156,7 +150,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+		return mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 	}
 	alice, bob := mk("alice@example.invalid", "alice-example-invalid"), mk("bob@example.invalid", "bob-example-invalid")
 
@@ -171,7 +165,7 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 		}
 		r.SetPathValue("key", "image")
 		r.SetPathValue("path", path)
-		g.serve(rec, r)
+		g.Serve(rec, r)
 		return rec.Code, rec.Body.String()
 	}
 	call := func(tok, method, path, rawQuery, body string) (int, string) {
@@ -273,78 +267,14 @@ func TestComfyGatewayBindsJobsToTheSubmitter(t *testing.T) {
 	}
 
 	// A restart empties the owner map: old jobs are refused, new ones work.
-	e.jobs = newEngineJobOwners()
-	if code, _ := call(alice, "GET", "history/pid-a", "", ""); code != http.StatusForbidden {
-		t.Errorf("history of a pre-restart job = %d, want 403", code)
+	e.Jobs = comfyguard.NewOwners()
+	if code, out := call(alice, "GET", "history/pid-a", "", ""); code != http.StatusForbidden || !strings.Contains(out, "engine_route_forbidden") {
+		t.Errorf("history of a pre-restart job = %d %s, want 403 engine_route_forbidden", code, out)
 	}
 	if code, _ := call(alice, "POST", "prompt", "", comfyTestPrompt("")); code != 200 {
 		t.Errorf("submit after restart = %d", code)
 	}
 	if code, _ := call(alice, "GET", "history/pid-c", "", ""); code != 200 {
 		t.Errorf("history of a post-restart job = %d", code)
-	}
-}
-
-// A submission answered with an id another membership already holds does not move ownership.
-func TestComfyJobOwnersNeverTakeOver(t *testing.T) {
-	o := newEngineJobOwners()
-	o.addPrompt("M-A", "p1")
-	o.addPrompt("M-B", "p1")
-	if !o.ownsPrompt("M-A", "p1") || o.ownsPrompt("M-B", "p1") {
-		t.Fatal("a later submitter took over an existing prompt id")
-	}
-}
-
-// The owner maps hold a fixed number of entries however fast they are filled.
-func TestComfyJobOwnersAreBounded(t *testing.T) {
-	o := newEngineJobOwners()
-	o.max = 20
-	for i := 0; i < 500; i++ {
-		id := "p" + strings.Repeat("x", i%7) + string(rune('A'+i%26)) + time.Duration(i).String()
-		o.addPrompt("M", id)
-		o.addFile("M", "output", "af-x", id)
-		if len(o.prompts) > o.max || len(o.files) > o.max {
-			t.Fatalf("after %d inserts: %d prompts, %d files, cap %d", i+1, len(o.prompts), len(o.files), o.max)
-		}
-	}
-	o.addPrompt("M", "fresh")
-	if !o.ownsPrompt("M", "fresh") {
-		t.Error("the newest entry was evicted")
-	}
-}
-
-// Every node class the Agent's workflow builders can emit is in the allow-list. The Agent is a
-// separate Go module, so this scans its sources: both literal ClassType values and the class
-// names handed to comfyRequestLatent, which builds a node from its argument.
-func TestComfyGraphClassesCoverTheAgentTemplates(t *testing.T) {
-	files, err := filepath.Glob("../workspace/agent/internal/imagegen/comfy*.go")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no Agent workflow sources found (%v)", err)
-	}
-	re := regexp.MustCompile(`ClassType:\s*"([A-Za-z0-9_]+)"|"class_type":\s*"([A-Za-z0-9_]+)"|comfyRequestLatent\(.*, "([A-Za-z0-9_]+)"\)`)
-	seen := map[string]bool{}
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
-			for _, c := range m[1:] {
-				if c != "" {
-					seen[c] = true
-				}
-			}
-		}
-	}
-	if len(seen) < 30 || !seen["EmptySD3LatentImage"] || !seen["EmptyFlux2LatentImage"] {
-		t.Fatalf("the scan found %d classes and missed the dynamic latent ones: %v", len(seen), seen)
-	}
-	for c := range seen {
-		if !comfyGraphClasses[c] {
-			t.Errorf("the Agent emits node class %s, which the gateway would refuse", c)
-		}
 	}
 }

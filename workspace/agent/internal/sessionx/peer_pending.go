@@ -26,6 +26,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -37,6 +38,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -86,6 +88,11 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return st
 	}
 	if m.DriverKind() != session.DriverManaged {
+		// Unknown in a running session waits as a question does: /input would refuse the message,
+		// and the queue looks again. A stopped one has no pane to ask, and /input says it is stopped.
+		if id, known := openQuestion(m); id != "" || !known && SessionAlive(m) {
+			return "question"
+		}
 		return ""
 	}
 	d, ok := driverOf(m)
@@ -108,6 +115,60 @@ var peerQueueBlocker = func(m session.Meta) string {
 		return "permission"
 	}
 	return "question"
+}
+
+// openQuestion is TerminalTraits.OpenQuestion, for a kind that has none too.
+func openQuestion(m session.Meta) (id string, known bool) {
+	if read := terminalTraits(m.Kind).OpenQuestion; read != nil {
+		return read(m)
+	}
+	return "", true
+}
+
+// openQuestionOf is openQuestion by sid, status.UnreadQuestion when it could not be read.
+func openQuestionOf(sid string) string {
+	for _, m := range session.ListMetas() {
+		if session.UUID(m.Dir, m.Name) == sid {
+			id, known := openQuestion(m)
+			if !known {
+				return status.UnreadQuestion
+			}
+			return id
+		}
+	}
+	return status.UnreadQuestion // the list leaves out a meta that cannot be read
+}
+
+// paneAsksMember reports that m's live pane may take typed text as the answer to a question put
+// to the member: it has one open, or the read that would tell failed. No dialog is up, so
+// promptBlocker lets the member's own text through.
+func paneAsksMember(m session.Meta) bool {
+	id, known := openQuestion(m)
+	return id != "" || !known
+}
+
+// holdsAutomaticText is paneAsksMember by name. A meta that cannot be read tells nothing about the
+// pane, so it holds the text too.
+func holdsAutomaticText(name string) bool {
+	m, st := session.ReadMetaState(name)
+	return st == session.MetaUnreadable || st == session.MetaOK && paneAsksMember(m)
+}
+
+// errPaneAsksMember refuses an automatic text on paneAsksMember, before anything is typed.
+var errPaneAsksMember = &sendRefused{status: http.StatusConflict, code: "question_pending",
+	msg: "the session waits for its user's answer to a question, and text typed now would be taken as that answer; " +
+		"send again once the user has answered in the session"}
+
+// beforeEnter is dialogBeforeEnter, and for an automatic text paneAsksMember too: the question can
+// open between the text and its Enter.
+func beforeEnter(name, pane, plan string, byMember bool) error {
+	if err := dialogBeforeEnter(name, pane, plan); err != nil {
+		return err
+	}
+	if !byMember && holdsAutomaticText(name) {
+		return enterBehindDialog(name, "question")
+	}
+	return nil
 }
 
 // peerDeliveryReady reports whether the target can take a queued message now (alive, nothing
@@ -181,7 +242,31 @@ func dropPendingPeers(name, reason string) {
 // pendingDelivery is the context mark on a delivery's /input request.
 type pendingDeliveryKey struct{}
 
-type pendingDelivery struct{ queuedAt time.Time }
+type pendingDelivery struct {
+	id       string
+	queuedAt time.Time
+	out      *deliveryOutcome
+}
+
+// deliveryOutcome is what the typing knows of a delivery that its answer does not tell.
+type deliveryOutcome struct {
+	entered bool // the Enter went out, so no later refusal says that the message did not arrive
+	unsent  bool // the text did not go in
+}
+
+// noteUndelivered records how the typing of a queued message ended.
+func noteUndelivered(ctx context.Context, err error) {
+	d, ok := ctx.Value(pendingDeliveryKey{}).(pendingDelivery)
+	if !ok || d.out == nil {
+		return
+	}
+	switch {
+	case err == nil:
+		d.out.entered = true
+	case errors.Is(err, errPromptNotTyped):
+		d.out.unsent = true
+	}
+}
 
 func pendingDeliveryOf(r *http.Request) (pendingDelivery, bool) {
 	d, ok := r.Context().Value(pendingDeliveryKey{}).(pendingDelivery)
@@ -219,6 +304,9 @@ func enqueueDecision(name string, dst session.Meta, from, intent, message string
 	default:
 		if q := agents.PendingPeers(name); len(q) > 0 {
 			blockedOn = q[0].BlockedOn
+		}
+		if peersHeldBack(dst) {
+			blockedOn = peerBlockedPaused
 		}
 	}
 	if blockedOn == "" {
@@ -308,6 +396,11 @@ func runPendingPeers(name string) {
 			dropPendingPeers(name, "the session no longer exists or is archived")
 			continue
 		}
+		if peersHeldBack(meta) {
+			readyBefore = false
+			pendingPeerWait(pendingPeerIdlePoll)
+			continue
+		}
 		ready, alive := peerDeliveryReady(meta)
 		confirmed := ready && readyBefore
 		readyBefore = ready
@@ -377,8 +470,9 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 		t.view.Unlock()
 		t.mu.Unlock()
 	}()
+	out := &deliveryOutcome{}
 	body, _ := json.Marshal(map[string]string{"prompt": p.Message, "peer_from": p.From, "peer_intent": p.Intent})
-	ctx := context.WithValue(lifegate.WithLease(context.Background(), lease), pendingDeliveryKey{}, pendingDelivery{queuedAt: p.QueuedAt})
+	ctx := context.WithValue(lifegate.WithLease(context.Background(), lease), pendingDeliveryKey{}, pendingDelivery{id: p.ID, queuedAt: p.QueuedAt, out: out})
 	if p.Auto {
 		ctx = context.WithValue(ctx, autoInputKey{}, true) // survives the spool: the origin is the Agent's
 	}
@@ -404,9 +498,13 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 	// (the Enter may be what failed, the text typed) may already have reached the session; a
 	// retry could deliver twice, so they drop.
 	// A prompt left in the composer is not typed again either: the copy would join it.
-	keep := rec.status == http.StatusConflict && e.Code != errSubmitLeft.code ||
-		rec.status == http.StatusTooManyRequests && e.Code == "peer_rate_limited" ||
-		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed"
+	// That holds for a text that a pause left there too: the member can submit it until the pane ends,
+	// and no later look can tell whether that happened. A request that runs twice is worse than one that
+	// its sender has to repeat.
+	keep := !out.entered && (rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || out.unsent) ||
+		rec.status == http.StatusServiceUnavailable && e.Code == "projects_busy" ||
+		rec.status == http.StatusTooManyRequests && (e.Code == "peer_rate_limited" || e.Code == errCodeQuotaSessions) ||
+		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed")
 	if keep {
 		t.mu.Lock()
 		if t.gen != gen {

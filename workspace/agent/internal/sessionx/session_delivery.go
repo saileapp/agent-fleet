@@ -32,7 +32,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -72,7 +71,7 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 		return false
 	}
 	teamsx.CloseRun(m.Name)
-	if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+	if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, arrived: arrivedOf(ctx)}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, m.Kind)
@@ -93,35 +92,14 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 	return true
 }
 
-// The ghost text is faint. Claude 2.1.332 renders its first cell in reverse video while
-// the cursor is at the start, then resets the cursor style and paints the rest faint.
-// An ordinary draft has visible text outside that span even if the cursor is at its start.
-var claudeComposerHint = regexp.MustCompile(`^[\x{a0} ]*(?:\x1b\[7m[^\x1b\n])?\x1b\[(?:0;)?2m[^\x1b\n]+\x1b\[(?:0|22)m *$`)
-
 func claudeSubmitComposer(styled string) (hasDraft, ready bool) {
-	rows := strings.Split(styled, "\n")
-	plain := make([]string, len(rows))
-	for i, row := range rows {
-		plain[i] = agents.AnsiRe.ReplaceAllString(row, "")
-	}
+	rows, plain := tmuxx.StyledRows(styled)
 	frame := strings.Join(plain, "\n")
 	draft, _, promptRow, hasBox := claudeBoxAt(frame)
 	if !hasBox || !tmuxx.ClaudeMainComposer(frame) {
 		return false, false
 	}
-	if strings.TrimSpace(draft) == "" {
-		return false, true
-	}
-	_, after, _ := strings.Cut(rows[promptRow], "❯")
-	if !claudeComposerHint.MatchString(after) {
-		return true, true
-	}
-	for i, end := promptRow+1, promptRow+1+strings.Count(draft, "\n"); i < end; i++ {
-		if strings.TrimSpace(plain[i]) != "" && !claudeComposerHint.MatchString(rows[i]) {
-			return true, true
-		}
-	}
-	return false, true
+	return strings.TrimSpace(draft) != "" && !tmuxx.OnlyGhostText(rows, promptRow, promptRow+strings.Count(draft, "\n")), true
 }
 
 func awaitClaudeSubmit(ctx context.Context, submitted func() bool) bool {
@@ -250,6 +228,23 @@ func awaitDeliveryEvidence(m session.Meta, base deliverySnapshot, prompt string,
 // ("" for none): the retry looks again before its Enter (dialogBeforeEnter), and the state a
 // decided plan left behind must not read as a dialog opened since.
 func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySnapshot, plan string) (held bool, err error) {
+	return confirmArrival(m, pane, prompt, base, plan, arrival{})
+}
+
+// confirmArrival is confirmPromptDelivery for an input that is not the member's (promptMarks.arrived).
+func confirmArrival(m session.Meta, pane, prompt string, base deliverySnapshot, plan string, arrived arrival) (held bool, err error) {
+	box := newBoxMark(m.Name, pane)
+	box.arrived = arrived
+	defer func() {
+		if box.on {
+			box.release(promptReceived(m, base, prompt), false)
+		}
+	}()
+	return confirmDelivery(m, box, prompt, base, plan)
+}
+
+// confirmDelivery is confirmPromptDelivery with the mark of the send, which the caller releases.
+func confirmDelivery(m session.Meta, box *boxMark, prompt string, base deliverySnapshot, plan string) (held bool, err error) {
 	if base.logs == nil {
 		return false, nil
 	}
@@ -263,7 +258,7 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 	// Misdelivery: if the prompt landed in a background agent's transcript, the pane's input
 	// box was bound to that agent rather than to the main conversation (the agents view).
 	// Self-healing from here would only fire the same interruption at the agent again, so fail
-	// without resending. The pre-typing guard (agents_view in session_io.go) normally catches
+	// without resending. The pre-typing guard (agents_view in session_input.go) normally catches
 	// this; the check here is the last line of defence when a changed rail rendering lets the
 	// guard through.
 	if claude.SubagentReceivedSince(session.UUID(m.Dir, m.Name), base.subagents, prompt) {
@@ -276,15 +271,14 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 	// it again. Retyping over a draft that is still there is what must never happen: the
 	// retyped copy is appended to it and one turn carries the prompt twice (measured on a
 	// work-item launch, where claude 2.1.282 held a multi-line draft for review).
-	if promptDraftVisible(tmuxx.CapturePane(session.TmuxName(m.Name)), prompt) {
-		if err := dialogBeforeEnter(m.Name, pane, plan); err != nil {
-			return false, err
-		}
-		log.Printf("delivery: %s composer still holds the prompt — resending Enter", m.Name)
-		_ = tmuxx.Cmd("send-keys", "-t", pane, "Enter").Run()
-	} else {
+	resent, err := resendEnter(m, box, prompt, plan)
+	if err != nil {
+		return false, err
+	}
+	if !resent {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
-		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+		box.again = true
+		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true, arrived: box.arrived, box: box}, box.pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, box.pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %w", err)
 		}
 	}
@@ -292,6 +286,39 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		return st == claude.PromptQueued, nil
 	}
 	return false, fmt.Errorf("prompt did not become a turn (no user turn appended, pane not working)")
+}
+
+// resendEnter presses Enter again when the composer still holds the prompt, and says whether it does.
+// The look and the Enter are one step for every other sender: the text they found must be the one that
+// goes.
+func resendEnter(m session.Meta, box *boxMark, prompt, plan string) (held bool, err error) {
+	defer holdBox(m.Name)()
+	if box.foreign() {
+		return false, fmt.Errorf("delivery retry: the input box may hold the prompt of another send: %w", errSubmitLeft)
+	}
+	if !promptDraftVisible(tmuxx.CapturePane(session.TmuxName(m.Name)), prompt) {
+		return false, nil
+	}
+	if err := dialogBeforeEnter(m.Name, box.pane, plan); err != nil {
+		return false, err
+	}
+	log.Printf("delivery: %s composer still holds the prompt — resending Enter", m.Name)
+	if err := box.set(false); err != nil {
+		return false, fmt.Errorf("delivery retry: %w", err)
+	}
+	if err := pressUnlessPausedFor(m.Name, true, box.arrived, func() error {
+		_ = pressEnter(box.pane)
+		return nil
+	}); err != nil {
+		return false, leftByPause()
+	}
+	return true, nil
+}
+
+// promptReceived says whether the log holds the prompt, as a turn or queued. Unlike
+// deliveryEvidenced it takes no spinner for it, which can be that of other work.
+func promptReceived(m session.Meta, base deliverySnapshot, prompt string) bool {
+	return base.logs != nil && claude.PromptStateSince(session.UUID(m.Dir, m.Name), base.logs, claude.ShapePrompt(prompt)) != claude.PromptAbsent
 }
 
 // withdrawOptimisticWorking takes back the "working" a send wrote on typing (submitPromptTUI)

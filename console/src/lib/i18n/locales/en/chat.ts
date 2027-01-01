@@ -33,7 +33,7 @@ export const chat: Record<keyof typeof jaChat, string> = {
   "chat.switch_agent_note":
     "The history so far is handed over with your next message (that one turn costs extra tokens). The model is re-resolved from each CLI's row in Settings > Assistant.",
   "chat.switch_agent_failed": "Failed to switch the agent.",
-  "chat.switch_agent_offline": "This CLI is not connected (sign in under Settings > Connections to select it).",
+  "chat.switch_agent_offline": "This CLI is not connected (sign in on its page under Settings > Agents to select it).",
   "chat.state_idle": "Idle",
   "chat.assistant_fallback": "Assistant",
   "chat.greeting_empty": "Send a message to start the conversation.",
@@ -70,6 +70,7 @@ export const chat: Record<keyof typeof jaChat, string> = {
   "chat.report.not_run_reason.discarded": "a stop discarded the queue",
   "chat.report.not_run_reason.stopped": "a stop caught it before it started",
   "chat.report.not_run_reason.removed": "it was removed from the queue",
+  "chat.report.not_run_reason.project_paused": "the project was paused before it started",
   "chat.report.unconfirmed": "It is unknown whether the instruction reached the session: the agent restarted while sending it.",
   "chat.report.unknown": "The state changed ({kind}).",
   "chat.report.exit_reason.oom": "OOM (killed — out of memory)",
@@ -165,7 +166,6 @@ export const chat: Record<keyof typeof jaChat, string> = {
   "teams.hint": "Signs in with your own Microsoft account. The tokens stay in your workspace. Sessions you start after connecting can read the channels you can see. If your tenant allows posting, they can also ask to post as you: each post is sent only after you approve it. Your direct messages and group chats are given to a session only if your tenant allows it. Sessions can then also ask to send a message to one of those chats, and send to your chat with yourself without a confirmation. If your tenant allows the search for mentions, the sign-in asks to read your chats, because Microsoft requires that for the search.",
   "teams.connect": "Sign in to Microsoft",
   "teams.reconnect": "Sign in again",
-  "teams.sign_in_again": "sign in again",
   "teams.ended_at": "The sign-in ended on {at}.",
   "teams.ended_mfa": "Microsoft now asks this account for multi-factor authentication. Sign in again and complete it.",
   "teams.ended_password": "The password was changed, or the sign-in was revoked.",
@@ -183,5 +183,4 @@ export const chat: Record<keyof typeof jaChat, string> = {
   "teams.confirm": "Use this account",
   "teams.discard": "Not this one",
   "chat.intro": "Send session notifications to Discord / Slack. Toggle notifications on/off in Personal › Notifications.",
-  "chat.settings": "Notification settings",
 };

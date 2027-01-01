@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -149,7 +148,7 @@ func handlePTY(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Query().Get("tty") == "control" {
-			attachControl(w, r, name)
+			attachControl(w, r, name, controlWriteWait)
 			return
 		}
 		// If the last pane exits after HasSession, -N keeps attach-session from
@@ -313,24 +312,30 @@ func gatedInput(name string, done *atomic.Bool, write func(), b []byte) bool {
 		return false
 	}
 	sessionx.NoteTerminalInput(name, b)
+	sessionx.NotePersonKeys(name, b)
 	write()
+	sessionx.NotePersonKeys(name, b)
+	sessionx.NoteMemberTyped(name, b)
 	return true
 }
 
 // controlConn is the browser side of a control-mode attach.
 type controlConn struct {
-	mu   sync.Mutex // gorilla forbids concurrent writes on one connection
-	conn *websocket.Conn
+	mu        sync.Mutex // gorilla forbids concurrent writes on one connection
+	conn      *websocket.Conn
+	writeWait time.Duration // bounds one write
 }
 
 // controlWriteWait bounds one write to the browser. Without it a peer that reads nothing holds the
 // relay, and the heartbeat's answer behind it, until the kernel gives the connection up.
-var controlWriteWait = 15 * time.Second
+// A test passes attachControl a shorter bound instead of changing this: the goroutines of an
+// attach can outlive the test that started them, so a variable would be a data race.
+const controlWriteWait = 15 * time.Second
 
 func (c *controlConn) write(mt int, b []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(controlWriteWait))
+	_ = c.conn.SetWriteDeadline(time.Now().Add(c.writeWait))
 	return c.conn.WriteMessage(mt, b)
 }
 
@@ -355,13 +360,13 @@ func (c *controlConn) Pane(gen int) error {
 
 // attachControl bridges the browser to a running session through a tmux control-mode client
 // (tmuxx.ControlClient), so the browser's terminal holds the scrollback and the selection.
-func attachControl(w http.ResponseWriter, r *http.Request, name string) {
+func attachControl(w http.ResponseWriter, r *http.Request, name string, writeWait time.Duration) {
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer ws.Close()
-	conn := &controlConn{conn: ws}
+	conn := &controlConn{conn: ws, writeWait: writeWait}
 	closeWith := func(reason string) {
 		_ = conn.write(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, reason))
 	}
@@ -473,15 +478,9 @@ const finalHistoryWait = time.Second
 // finalHistory returns the recorded output of a session that has just ended. The recorder is a
 // process of its own and holds a lock on its file until it has written everything.
 func finalHistory(name string) []byte {
-	f, err := os.Open(terminalHistoryPath(name))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	for end := time.Now().Add(finalHistoryWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil {
-			break
-		}
+	path := terminalHistoryPath(name)
+	for end := time.Now().Add(finalHistoryWait); time.Now().Before(end) && !terminalHistoryReleased(path); {
+		time.Sleep(10 * time.Millisecond)
 	}
 	history, _ := readTerminalHistory(name)
 	return history

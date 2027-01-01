@@ -2,7 +2,7 @@ package engine
 
 // offer_run.go — rule 2's in-memory state for one demand: the candidate list, where in it the
 // walk is, which box the current offer bought and what every earlier offer answered (ADR 0075,
-// ADR 0077). Nothing here calls ECS or EC2; the engine runtime state in package main (engine_offer.go)
+// ADR 0077). Nothing here calls ECS or EC2; the engine runtime state (internal/enginerun/offer.go)
 // drives it.
 
 import (
@@ -168,7 +168,7 @@ func (r *OfferRun) clock() time.Time {
 
 // Begin starts a fresh walk down the candidate list. Called by the start gate, which is the one
 // place that knows the start is actually about to happen — and which refuses to run at all while
-// a box is already bought (see startGate), so this can never throw one away.
+// a box is already bought (see StartGate), so this can never throw one away.
 func (r *OfferRun) Begin(list []Class) {
 	if r == nil {
 		return

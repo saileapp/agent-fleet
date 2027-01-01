@@ -15,10 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
-// waitForAttribution polls because recordUsage does its bookkeeping in a detached goroutine —
+// waitForAttribution polls because RecordUsage does its bookkeeping in a detached goroutine —
 // on purpose, so that nobody's answer waits on it.
 func waitForAttribution(t *testing.T, st store.Store, key string, want func([]store.EngineMembershipHourRow) bool) []store.EngineMembershipHourRow {
 	t.Helper()
@@ -42,14 +43,14 @@ func waitForAttribution(t *testing.T, st store.Store, key string, want func([]st
 // The image role is counted, and that is the whole point of the hourly table.
 //
 // 🔴 The pairing is deliberate. An image answer carries no `usage` object, so engineUsageRowFor
-// refuses it and recordUsage used to return before touching anything durable — which on a
+// refuses it and RecordUsage used to return before touching anything durable — which on a
 // lending deployment meant a GPU bought for a picture with no record of who for. The chat row
 // asserted next to it is what keeps this honest: a bucket that counted EVERYTHING regardless of
 // role would also pass the image half alone, and this way the tokens have to land too.
 func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, tn, mem, _ := usageHourFixture(t)
-	g := engineGateway{mgr: mgr}
+	g := testEngineGateway(t, mgr, nil)
 	mv := store.MembershipView{MembershipID: mem.ID, TenantID: tn.ID}
 	// The chat half posts its ledger row to the member's Agent, so this member needs a resolvable
 	// one. The resolver's cache is the injection point: without it buildResolved reaches for a
@@ -58,8 +59,8 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 	defer agent.Close()
 	mgr.rts[mem.ID] = cachedRT{rt: stubRuntime{endpoint: agent.URL, token: "tok"}}
 
-	img := &engineRuntimeState{def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy"}}
-	g.recordUsage(ctx, img, engineSessionClaims{Key: "image"}, mv, engineUsage{}, 1200*time.Millisecond, true, "sdxl")
+	img := &engineRuntimeState{Def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy"}}
+	g.RecordUsage(ctx, img, engineSessionClaims{Key: "image"}, mv, enginegw.Usage{}, 1200*time.Millisecond, true, "sdxl")
 
 	rows := waitForAttribution(t, st, "image", func(r []store.EngineMembershipHourRow) bool { return len(r) == 1 })
 	if len(rows) != 1 {
@@ -79,9 +80,9 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 		t.Errorf("row = %+v, want the membership and its joined label", rows[0])
 	}
 
-	llm := &engineRuntimeState{def: engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp"}}
-	g.recordUsage(ctx, llm, engineSessionClaims{Key: "llm", Session: "s-1"}, mv,
-		engineUsage{PromptTokens: 24, CompletionTokens: 12, Model: "qwen3"}, 2*time.Second, true, "")
+	llm := &engineRuntimeState{Def: engineDef{Key: "llm", API: engineAPIChat, Provider: "llamacpp"}}
+	g.RecordUsage(ctx, llm, engineSessionClaims{Key: "llm", Session: "s-1"}, mv,
+		enginegw.Usage{PromptTokens: 24, CompletionTokens: 12, Model: "qwen3"}, 2*time.Second, true, "")
 
 	rows = waitForAttribution(t, st, "llm", func(r []store.EngineMembershipHourRow) bool {
 		return len(r) == 1 && r[0].In == 24
@@ -91,8 +92,8 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 	}
 
 	// Same membership, same hour, a second call: buckets accumulate rather than replace.
-	g.recordUsage(ctx, llm, engineSessionClaims{Key: "llm", Session: "s-1"}, mv,
-		engineUsage{PromptTokens: 6, CompletionTokens: 3, Model: "qwen3"}, time.Second, false, "")
+	g.RecordUsage(ctx, llm, engineSessionClaims{Key: "llm", Session: "s-1"}, mv,
+		enginegw.Usage{PromptTokens: 6, CompletionTokens: 3, Model: "qwen3"}, time.Second, false, "")
 	rows = waitForAttribution(t, st, "llm", func(r []store.EngineMembershipHourRow) bool {
 		return len(r) == 1 && r[0].In == 30
 	})
@@ -110,7 +111,7 @@ func TestEngineMembershipHourCountsBothRoles(t *testing.T) {
 func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, tn, mem, _ := usageHourFixture(t)
-	g := engineGateway{mgr: mgr}
+	g := testEngineGateway(t, mgr, nil)
 
 	// A second member of the same tenant, with no workspace at all — the shape of the
 	// purpose-made membership a borrowing deployment is told to use (ADR 0079 decision 3).
@@ -122,11 +123,11 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("membership: %v", err)
 	}
-	row := engineUsageRow{
+	row := enginegw.UsageRow{
 		Feature: "engine.llm", Provider: "llamacpp", Session: "borrower-session-7",
 		Model: "qwen3", In: 24, Out: 12, MS: 900, OK: true, Measured: "exact",
 	}
-	g.postUsage(ctx, store.MembershipView{MembershipID: lender.ID, TenantID: tn.ID}, row, "llm")
+	g.PostUsage(ctx, store.MembershipView{MembershipID: lender.ID, TenantID: tn.ID}, row, "llm")
 
 	day := time.Now().UTC().Format(usageDayFmt)
 	kept, err := st.ListEngineUsageUndelivered(ctx, "", "", day+"T00:00:00Z", day+"T23:59:59Z", 10)
@@ -155,10 +156,12 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	}
 
 	// The other half: a member whose workspace answers. The row goes there and is NOT kept.
-	var got engineUsageRow
+	var got enginegw.UsageRow
+	var auth string
 	seen := make(chan struct{}, 1)
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
+		auth = r.Header.Get("Authorization")
 		select {
 		case seen <- struct{}{}:
 		default:
@@ -166,7 +169,7 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	}))
 	defer agent.Close()
 	mgr.rts[mem.ID] = cachedRT{rt: stubRuntime{endpoint: agent.URL, token: "tok"}}
-	g.postUsage(ctx, store.MembershipView{MembershipID: mem.ID, TenantID: tn.ID}, row, "llm")
+	g.PostUsage(ctx, store.MembershipView{MembershipID: mem.ID, TenantID: tn.ID}, row, "llm")
 	select {
 	case <-seen:
 	case <-time.After(3 * time.Second):
@@ -174,6 +177,9 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 	}
 	if got.Session != "borrower-session-7" {
 		t.Errorf("the agent got %+v", got)
+	}
+	if auth != "Bearer tok" {
+		t.Errorf("the row was posted with %q, want the workspace's own token", auth)
 	}
 	kept, err = st.ListEngineUsageUndelivered(ctx, "", "", day+"T00:00:00Z", day+"T23:59:59Z", 10)
 	if err != nil {
@@ -187,14 +193,14 @@ func TestEngineUsageRowIsKeptWhenThereIsNoWorkspace(t *testing.T) {
 // 🔴 A request that never gets an answer is still attributed, because it still bought the box.
 //
 // This closes the hole the LIVE RUN of 2026-09-13 found and the unit tests above did not: they
-// call recordUsage directly, and three paths never reach it — a `dial` that fails, an upstream
+// call RecordUsage directly, and three paths never reach it — a `dial` that fails, an upstream
 // 3xx-or-worse on the streamed path, and the plain path's refusal. Measured on the live lending deployment: a
 // borrowed request bought a g6.xlarge two seconds after it arrived, the model failed to load
 // 3m53s later, and the attribution tables were empty. That is the most expensive case there is
 // and the one a lending operator most needs a name for.
 //
 // The pairing is the same engine ANSWERING, which is what keeps the split honest: counting the
-// request at admission and again in recordUsage would double every successful call.
+// request at admission and again in RecordUsage would double every successful call.
 func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 	ctx := context.Background()
 	st := testSettingsStore(t)
@@ -203,12 +209,12 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 
 	e := newTestExternalEngine(t, up.URL, st)
 	reg := &engineRegistry{
-		byKey:   map[string]*engineRuntimeState{"image": e},
-		signKey: engineSignKey([]byte(strings.Repeat("k", 32))),
+		ByKey:   map[string]*engineRuntimeState{"image": e},
+		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
 	mgr := &manager{store: st}
-	a := engineAdminAPI{memberAuth{mgr}, reg, st}
-	g := engineGateway{mgr: mgr, reg: reg}
+	a := newEngineAdminAPI(mgr, reg, st)
+	g := testEngineGateway(t, mgr, reg)
 
 	// serve refuses before the demand mark when the catalogue is empty, so the row needs a model
 	// — and that refusal is correct: a request that buys nothing is attributed to nobody.
@@ -221,7 +227,7 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 		`{"enabled":true,"selected":true}`); code != http.StatusOK {
 		t.Fatalf("PUT model = %d (%v)", code, out)
 	}
-	e.catalog.invalidate()
+	e.Catalog.Invalidate()
 
 	tn, err := st.CreateTenant(ctx, "acme", "acme")
 	if err != nil {
@@ -235,14 +241,14 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("membership: %v", err)
 	}
-	tok := mintEngineSessionToken(reg.signKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
+	tok := mintEngineSessionToken(reg.SignKey, mem.ID, "s-1", "image", time.Now().Add(time.Hour))
 	call := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "/engine/image/v1/prompt", strings.NewReader(comfyTestPrompt("")))
 		r.Header.Set("Authorization", "Bearer "+tok)
 		r.SetPathValue("key", "image")
 		r.SetPathValue("path", "prompt")
-		g.serve(rec, r)
+		g.Serve(rec, r)
 		return rec
 	}
 
@@ -257,7 +263,7 @@ func TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers(t *testing.T) {
 		t.Fatalf("after one good call = %+v, want exactly 1 request and 1 success (a double count means the split is wrong)", rows)
 	}
 
-	// And the half the live run found: the engine is gone, so nothing reaches recordUsage.
+	// And the half the live run found: the engine is gone, so nothing reaches RecordUsage.
 	up.Close()
 	if rec := call(); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("serve against a dead engine = %d: %s", rec.Code, rec.Body.String())

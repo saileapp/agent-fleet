@@ -79,8 +79,8 @@ The agent CLIs are not in the package.
 |---|---|
 | claude, codex, opencode, cursor, copilot, agy, rtk | On a workspace's first start, the versions pinned in `versions.json` go into the virtual HOME. Only this step needs the network. |
 | kiro (~855 MB) | The first time a Kiro session starts. |
-| Grok Build | Not until you ask for it: the "**Install Grok Build**" button on its card in ⚙Settings → Agents fetches the pinned version into your home |
-| Muse Code | Not until you ask for it: the "**Install Muse Code**" button on its card in ⚙Settings → Agents fetches the pinned version into your home |
+| Grok Build | Not until you ask for it: the "**Install Grok Build**" button on its page in ⚙Settings → Agents fetches the pinned version into your home |
+| Muse Code | Not until you ask for it: the "**Install Muse Code**" button on its page in ⚙Settings → Agents fetches the pinned version into your home |
 
 ## Data locations
 
@@ -94,7 +94,7 @@ The agent CLIs are not in the package.
 
 ## Connect repositories through OAuth
 
-To clone and push private repositories, connect GitHub, Bitbucket, GitLab, Gitea or Forgejo under **Settings → Git hosting** in the Console.
+To clone and push private repositories, connect GitHub, Bitbucket, GitLab, Gitea or Forgejo under **Settings → Connections** in the Console.
 Pasting a token works with no configuration at all.
 
 To also enable the one-click "Connect via OAuth", register the OAuth app in the Console's tenant settings ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md)). There is no environment variable for it.

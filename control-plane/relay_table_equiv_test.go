@@ -199,6 +199,10 @@ var frozenMemberOriginRoutes = map[string]bool{
 	// Code's contributor mode is one, and a session holds the same AGENT_TOKEN the relay uses.
 	// The Agent asks for the mark only on a write that arms such a setting (workspace/agent/ui_prefs.go); the rest ignore it.
 	"PUT /api/env/ui-prefs":                              true,
+	"POST /api/env/ui-prefs/edit":                        true, // added after the freeze (ADR 0160 decision 3)
+	"POST /api/user-notes/edit":                          true, // added after the freeze (ADR 0160 decision 3)
+	"POST /api/settings-backup":                          true, // added after the freeze (ADR 0160 decision 7)
+	"POST /api/settings-restore":                         true, // added after the freeze (ADR 0160 decision 9)
 	"POST /api/agents/memory/entries/pin":                true,
 	"POST /api/agents/memory/entries/lint-terms":         true, // added after the freeze (ADR 0130)
 	"POST /api/agents/memory/entries/supersede-document": true, // added after the freeze (ADR 0130 decision 11)
@@ -208,6 +212,16 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"POST /api/agents/memory/entries/member-save":        true,
 	"POST /api/agents/memory/entries/purge":              true,
 	"POST /api/agents/memory/entries/project-move":       true,
+	// ADR 0158, added after the freeze: what a project says goes into sessions' first prompts.
+	"POST /api/projects/create":  true,
+	"POST /api/projects/update":  true,
+	"POST /api/projects/delete":  true,
+	"POST /api/projects/launch":  true,
+	"POST /api/projects/deliver": true,
+	"POST /api/projects/pause":   true,
+	"POST /api/projects/lift":    true,
+	"POST /api/projects/resume":  true,
+	"POST /api/projects/take-up": true,
 	// Undoing a past review run (ADR 0117 decision 5): it writes into every kind's memory, so a
 	// session's own AGENT_TOKEN must not be able to do it.
 	"POST /api/agents/memory-review/runs/revert": true,
@@ -239,6 +253,18 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"GET /api/mcp-elicitations": true,
 	// ADR 0150 decision 5: the member's confirmation of a catalog definition's new issuer.
 	"POST /api/mcp-servers/catalog-issuer": true,
+	// ADR 0159 decision 2: the member's press on a start the Assistant proposed.
+	"POST /api/assistant/start":  true,
+	"POST /api/assistant/answer": true,
+	// ADR 0159 decision 5: the first message was shown, and when the Assistant writes.
+	"POST /api/assistant/voice": true,
+	// ADR 0159 decision 6: "Later" and "Not needed".
+	"POST /api/assistant/hide": true,
+	// ADR 0159 decision 7: the run by hand of a source and saving it are the member's alone.
+	"POST /api/assistant/sources/tools":  true,
+	"POST /api/assistant/sources/run":    true,
+	"POST /api/assistant/sources/save":   true,
+	"POST /api/assistant/sources/delete": true,
 }
 
 var frozenMemberOriginHashedRoutes = map[string]bool{
@@ -430,8 +456,21 @@ var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/mcp-elicitations/answer": true,
 	// ADR 0150 decision 5: the member's confirmation of a catalog definition's new issuer.
 	"POST /api/mcp-servers/catalog-issuer": true,
+	// ADR 0159 decision 2: the member's press on a start the Assistant proposed.
+	"POST /api/assistant/start":  true,
+	"POST /api/assistant/answer": true,
 	// ADR 0142 decision 1: a new, empty space under ~/spaces.
 	"POST /api/spaces": true,
+	// ADR 0158: the member's writes to a project.
+	"POST /api/projects/create":  true,
+	"POST /api/projects/update":  true,
+	"POST /api/projects/delete":  true,
+	"POST /api/projects/launch":  true,
+	"POST /api/projects/deliver": true,
+	"POST /api/projects/pause":   true,
+	"POST /api/projects/lift":    true,
+	"POST /api/projects/resume":  true,
+	"POST /api/projects/take-up": true,
 	// ADR 0142 decision 3: renaming a space's display name.
 	"PATCH /api/spaces/{folder}": true,
 	// ADR 0142 decision 2: deleting a space through the trash.

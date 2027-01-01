@@ -28,6 +28,7 @@ import { subscribeLaunchSeed, takeLaunchSeed } from "../../../lib/launchSeed.ts"
 import type { useToast } from "../../../ui/ToastProvider.tsx";
 import { echoLanded, newMessageID, withoutDiscarded, withoutRemoved, withoutStoppedEcho } from "../pendingEcho.ts";
 import { closeStep, restoreStep } from "../stopQueue.ts";
+import { terminalScreenUp } from "../terminalScreen.ts";
 import { getSendEchoes, nextEchoId, sweptDiscards, type SendEcho } from "./sendEcho.ts";
 import { isNoise } from "../transcript/model.ts";
 import type { MirrorState } from "./useMirrorState.ts";
@@ -70,6 +71,14 @@ export function useMirrorActions({
   // holds the session, draft and attachments of the render that started it.
   const liveRef = useRef({ session, echoKey, draft, attachCount: attachments.length });
   liveRef.current = { session, echoKey, draft, attachCount: attachments.length };
+  // A closed view keeps its last liveRef, and writing to its composer goes nowhere.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Low-level: submit one prompt as a semantic turn op — start when idle, steer when a
   // turn is already running (docs/log/27 §4). The Agent adapts it per driver: tui = the same
@@ -150,7 +159,7 @@ export function useMirrorActions({
     composer?: { wire: string; draft?: string },
   ): Promise<"sent" | "unconfirmed" | "refused"> => {
     const trimmed = text.trim();
-    if ((!trimmed && !paths?.length) || sendingRef.current || wsDown() || st.termState === "connector_sign_in") return "refused";
+    if ((!trimmed && !paths?.length) || sendingRef.current || wsDown() || terminalScreenUp(st.termState)) return "refused";
 
     const id = nextEchoId();
     const echo: SendEcho = {
@@ -179,8 +188,7 @@ export function useMirrorActions({
   };
 
   const resendBlocked = !allowResend || stateSession !== session || !running || !st.loaded || !st.alive ||
-    st.composerLocked || sending || st.termState === "resume" || st.termState === "update" ||
-    st.termState === "connector_sign_in";
+    st.composerLocked || sending || terminalScreenUp(st.termState);
   const resendPrompt = async (id: number) => {
     if (resendBlocked || sendingRef.current) return;
     const echo = getSendEchoes(echoKey).find((e) => e.id === id);
@@ -188,6 +196,23 @@ export function useMirrorActions({
     const { prompt } = echo.resend;
     applyEchoes((p) => p.map((e) => e.id === id ? { ...e, resend: { prompt, sending: true } } : e));
     const res = await submitPrompt(prompt, echo.attachmentPaths, echo.messageID);
+    // The input was removed or discarded elsewhere, so no turn will ever settle its bubble. It
+    // goes back to the composer. While that is taken, shows another session or is closed, the
+    // bubble stays, being the only copy of the text, and the next press tries again.
+    const withdrawn = !res.ok && res.code === "input_withdrawn";
+    if (withdrawn) {
+      const now = liveRef.current;
+      if (mountedRef.current && now.echoKey === echoKey) {
+        if (now.draft.trim() || now.attachCount > 0) toast(tr("mirror.resend_withdrawn_busy"), { kind: "error" });
+        else {
+          applyEchoes((p) => p.filter((e) => e.id !== id));
+          setHistIdx(null);
+          intoComposer(echo.text, echo.attachmentPaths);
+          toast(tr("mirror.resend_withdrawn"), { kind: "info", persist: true });
+          return;
+        }
+      }
+    }
     applyEchoes((p) => p.map((e) => e.id !== id ? e : {
       ...e,
       at: Date.now(),
@@ -195,7 +220,7 @@ export function useMirrorActions({
       resend: res.ok ? undefined : { prompt },
     }));
     // A refusal only settles this retry. The first attempt can still turn up in the transcript.
-    if (!res.ok && !res.transportLost && !deliveryUnconfirmed(res.code)) {
+    if (!withdrawn && !res.ok && !res.transportLost && !deliveryUnconfirmed(res.code)) {
       toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
     }
   };

@@ -16,7 +16,7 @@ Use Console settings or files, depending on the configuration type.
 | Local configuration | Workspace location |
 |---|---|
 | The global `CLAUDE.md` | ⚙Settings → Agent instructions ([Configure agent instructions](instructions.md)) |
-| MCP server configuration | ⚙Settings → MCP servers (used by sessions) ([Add an MCP server to your sessions](../integrations/mcp-servers.md)) |
+| MCP server configuration | ⚙Settings → MCP servers ([Add an MCP server to your sessions](../integrations/mcp-servers.md)) |
 | Skills, subagents, hooks | Files in the configuration directory (the table below) |
 
 The configuration directory is `/var/lib/af/claude`. It can differ per deployment, so check by running `echo $CLAUDE_CONFIG_DIR` in a shell.
@@ -41,7 +41,7 @@ Edit from a shell or a Terminal (CLI) session. The Console's file browser does n
 > [!WARNING]
 > - Never copy `.credentials.json` or `.claude.json` anywhere.
 > - Do not put API keys or tokens in `settings.json`, in your hooks' commands or in a committed `.claude/`. The same goes for `env` and command lines.
-> - Sign-ins and credentials belong in **⚙Settings → Connections**.
+> - Sign-ins and credentials belong in **⚙Settings → Agents**, and those of other services in **⚙Settings → Connections**.
 
 You can also ask an agent to edit them. An agent touches these files only when asked, and only your personal skills, subagents and hooks.
 Credentials and Agent Fleet's own hook entries are off-limits to agents too.
@@ -63,7 +63,7 @@ Credentials and Agent Fleet's own hook entries are off-limits to agents too.
 - Open a skill for its path, its `SKILL.md` and the other files in its folder.
 - Cursor, Antigravity, Kiro and Copilot have no personal skills folder.
 
-Skills kept in a repository are not listed here. Right-click the repository in the project tree and open "**Skills…**" to see,
+Skills kept in a repository are not listed here. Right-click the repository in the left pane and open "**Skills…**" to see,
 per agent, the folders it reads, the higher-priority copy and the files' contents. You can also check how the list changes when a session starts in a subdirectory.
 
 ## Configure hooks

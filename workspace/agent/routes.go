@@ -3,7 +3,10 @@ package main
 import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpuprof"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memconsol"
@@ -11,10 +14,13 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memotidy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memreview"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/svnx"
@@ -131,6 +137,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/route-switch", sessionx.HandleSessionRouteSwitch)
 	mux.HandleFunc("POST /sessions/{name}/stop", sessionx.HandleStopSession)
 	mux.HandleFunc("POST /sessions/{name}/halt", sessionx.HandleHaltSession)
+	// Asked by the Control Plane's scheduler alone, so it is absent from the Control Plane's
+	// agent-proxy allowlist.
+	mux.HandleFunc("GET /sessions/{name}/scheduled-run", sessionx.HandleScheduledRun)
 	// Retire (ADR 0137 §6): end what would start the session again and everything it started, then
 	// stop them all. Called by the Control Plane, which needs the same path registered; there is
 	// no MCP tool, so a session cannot retire another.
@@ -208,6 +217,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/archive", sessionx.HandleArchiveSession)
 	// Bulk archive that never stops a session: each one is archived only while still stopped (#5354).
 	mux.HandleFunc("POST /sessions/archive-stopped", sessionx.HandleArchiveStopped)
+	mux.HandleFunc("POST /sessions/{name}/archive-child", sessionx.HandleArchiveChild)
 	mux.HandleFunc("POST /sessions/{name}/restore", sessionx.HandleRestoreSession)
 	// Programmatic drive I/O for the MCP tools (docs/0006 P3-6 E).
 	mux.HandleFunc("POST /sessions/{name}/input", sessionx.HandleSessionInput)
@@ -377,11 +387,11 @@ func buildMux() *http.ServeMux {
 	// Mirror skill picker (docs/log/50 / ADR0034): lists the session's worktree plus the
 	// user-level .claude/skills and commands.
 	// control-plane/routes.go needs the same path registered: the CP is an explicit allowlist.
-	mux.HandleFunc("GET /sessions/{name}/skills", sessionx.HandleSessionSkills)
+	mux.HandleFunc("GET /sessions/{name}/skills", skillsx.HandleSessionSkills)
 	// Settings "Skills" view (#2792): every kind's personal skill roots, and one file from them.
 	// The file route serves only what lies inside those roots; registered in control-plane too.
-	mux.HandleFunc("GET /skills/catalog", sessionx.HandleSkillCatalog)
-	mux.HandleFunc("GET /skills/file", sessionx.HandleSkillFile)
+	mux.HandleFunc("GET /skills/catalog", skillsx.HandleSkillCatalog)
+	mux.HandleFunc("GET /skills/file", skillsx.HandleSkillFile)
 	// The "committed" verdict for the changed-files bar (docs/log/68 P2). Separate from the
 	// transcript's own list: it returns only paths that appeared in a commit made since the
 	// session started.
@@ -467,6 +477,18 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /spaces", spacex.HandleCreate)
 	mux.HandleFunc("PATCH /spaces/{folder}", spacex.HandleRename)
 	mux.HandleFunc("DELETE /spaces/{folder}", handleDeleteSpace)
+	// Projects (ADR 0158): one piece of work across repositories. The writes are the member's own,
+	// because what they say goes into the first prompt of the sessions started from the project.
+	mux.HandleFunc("GET /projects", projectx.HandleList)
+	mux.Handle("POST /projects/create", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleCreate)))
+	mux.Handle("POST /projects/update", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleUpdate)))
+	mux.Handle("POST /projects/launch", memberorigin.Require(1<<20, http.HandlerFunc(sessionx.HandleProjectLaunch)))
+	mux.Handle("POST /projects/deliver", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectDeliver)))
+	mux.Handle("POST /projects/pause", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectPause)))
+	mux.Handle("POST /projects/lift", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectLift)))
+	mux.Handle("POST /projects/resume", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectResume)))
+	mux.Handle("POST /projects/take-up", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectTakeUp)))
+	mux.Handle("POST /projects/delete", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleDelete)))
 	// Repository import jobs (docs/log/78). clone / svn checkout answer 202 and move here;
 	// progress and outcome are observed through this list. DELETE aborts a running job and
 	// marks a finished one as read.
@@ -513,7 +535,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /repos/{name}/autorun-file/instruction", gitx.HandleAutorunInstruction)
 	// The launch modal's skill picker: the mirror's list for a session not started yet
 	// (?kind=, ?subdir=). Registered in control-plane/routes.go too.
-	mux.HandleFunc("GET /repos/{name}/skills", sessionx.HandleRepoSkills)
+	mux.HandleFunc("GET /repos/{name}/skills", skillsx.HandleRepoSkills)
 	// Branch naming resolver (ADR 0103 decision 7): the effective rule, a name for an item or
 	// a session, and the advisory check of a typed name.
 	mux.HandleFunc("GET /repos/{name}/branch-rule", handleGetBranchRule)
@@ -596,6 +618,24 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /usage/all", usageall.Handle)
 	// What the renewed Assistant speaks from (ADR 0159 decision 3), collected without a model.
 	mux.HandleFunc("GET /assistant/facts", assistfacts.Handle)
+	// Its main conversation (decision 2), joined with the facts the Control Plane hands down.
+	mux.HandleFunc("POST /assistant/main", assistmain.HandleOpen)
+	mux.HandleFunc("POST /assistant/summary-run", assistmain.HandleSummaryRun)
+	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
+	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
+	mux.HandleFunc("GET /assistant/drafts/{message}/{key}", assistmain.HandleDraft)
+	mux.HandleFunc("POST /assistant/screen", assistmain.HandleScreen)
+	mux.HandleFunc("GET /assistant/voice", assistmain.HandleVoiceNow)
+	mux.Handle("POST /assistant/voice", memberorigin.Require(assistmain.VoiceMaxRequest, http.HandlerFunc(assistmain.HandleVoice)))
+	mux.Handle("POST /assistant/hide", memberorigin.Require(assistmain.HideMaxRequest, http.HandlerFunc(assistmain.HandleHide)))
+	mux.Handle("POST /assistant/answer", memberorigin.Require(assistmain.AnswerMaxRequest, http.HandlerFunc(assistmain.HandleAnswer)))
+	mux.Handle("POST /assistant/start", memberorigin.Require(assistmain.StartMaxRequest, http.HandlerFunc(assistmain.HandleStart)))
+	// The MCP servers the member picked as its sources (decision 7), read without a model.
+	mux.HandleFunc("GET /assistant/sources", assistsrc.HandleList)
+	mux.Handle("POST /assistant/sources/tools", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleTools)))
+	mux.Handle("POST /assistant/sources/run", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleRun)))
+	mux.Handle("POST /assistant/sources/save", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleSave)))
+	mux.Handle("POST /assistant/sources/delete", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleDelete)))
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)
 	mux.HandleFunc("GET /codex/launch-defaults", codex.HandleLaunchDefaultsGet)
 	mux.HandleFunc("PUT /codex/settings", codex.HandleSettingsPut)
@@ -605,8 +645,15 @@ func buildMux() *http.ServeMux {
 	// rtk token-savings history (rtk gain) for the WsBar rtk-effect chip.
 	mux.HandleFunc("GET /agents/rtk/gain", handleAgentRTKGain)
 	// User instructions (docs/log/60) — the layer between fleet policy and project instructions.
+	// The Agent's own copies of the preferences and the instructions (ADR 0160 decision 7).
+	mux.HandleFunc("GET /settings-backup", settingsbackup.HandleGet)
+	mux.Handle("POST /settings-backup", memberorigin.Require(1<<10, http.HandlerFunc(settingsbackup.HandlePost)))
+	mux.HandleFunc("GET /settings-backup/copy", settingsbackup.HandleCopy)
+	mux.HandleFunc("POST /settings-scan", settingsbackup.HandleScan)
+	mux.Handle("POST /settings-restore", memberorigin.Require(maxRestoreBytes, http.HandlerFunc(handleSettingsRestore)))
 	mux.HandleFunc("GET /user-notes", handleUserNotesGet)
 	mux.HandleFunc("PUT /user-notes", handleUserNotesPut)
+	mux.Handle("POST /user-notes/edit", memberorigin.Require(maxUserNotesEditBytes, http.HandlerFunc(handleUserNotesEdit)))
 	mux.HandleFunc("GET /user-notes/preview", handleUserNotesPreview)
 	// Live model catalogs (codex: `codex debug models` / opencode: `opencode models`)
 	// for the Console's launch model picker.
@@ -652,6 +699,8 @@ func buildMux() *http.ServeMux {
 	skillAPI := skillcurator.API{Roots: skillRoots}
 	mux.HandleFunc("GET /agents/skills/archive", skillAPI.HandleList)
 	mux.HandleFunc("POST /agents/skills/archive/restore", skillAPI.HandleRestore)
+	// `workspace-agent cpu-profile` calls this on loopback. Deliberately not relayed by the CP.
+	mux.HandleFunc("GET /agents/cpu-profile", cpuprof.Handle)
 	// The same operations for a client outside Agent Fleet (#1988), reached only through the
 	// CP's /mcp. They name the project themselves and answer to the externalMemory setting.
 	mux.HandleFunc("GET /agents/memory/external/projects", memoryx.HandleAgentMemoryExternalProjects)
@@ -777,6 +826,7 @@ func buildMux() *http.ServeMux {
 	// Per-user UI preferences (Console display settings, synced across browsers).
 	mux.HandleFunc("GET /env/ui-prefs", handleGetUIPrefs)
 	mux.HandleFunc("PUT /env/ui-prefs", handlePutUIPrefs)
+	mux.HandleFunc("POST /env/ui-prefs/edit", handleEditUIPrefs)
 
 	// AI assist per-feature resolution (docs/log/103 §103.6/§103.7's "いま使うのは"row). Never
 	// starts a CLI — see ai_assist.go's header for why.

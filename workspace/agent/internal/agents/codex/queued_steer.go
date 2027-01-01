@@ -27,7 +27,7 @@ func (h *threadHandle) childReport(origin agents.Origin, prompt string) bool {
 
 // steerableTurn is read under h.mu by both the queue view and the action.
 func (h *threadHandle) steerableTurn() string {
-	if !h.alive || !h.running || h.inter != nil || h.client == nil || h.tq().Steering() {
+	if !h.alive || !h.running || h.pending() != nil || h.client == nil || h.tq().Steering() {
 		return ""
 	}
 	switch h.state {
@@ -38,11 +38,13 @@ func (h *threadHandle) steerableTurn() string {
 	}
 }
 
+var errSteerHeldBack = errors.New("the project was paused before the report was sent")
+
 // SteerQueuedReport never falls back to Steer or Send: only the selected turn can
 // accept it. A refusal either restores ordinary queue delivery or leaves the report parked.
 func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 	h.mu.Lock()
-	if h.inter != nil {
+	if h.pending() != nil {
 		h.mu.Unlock()
 		return false, agents.ErrQuestionPending
 	}
@@ -61,9 +63,20 @@ func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 		return false, err
 	}
 
-	err = steerTurn(cl, tid, turnID, in)
+	err = h.afterProject(cl, func(admit func() bool) error {
+		mark := agents.MarkHold()
+		h.mu.Lock()
+		held := h.tq().HeldBackNow(in) // the wait for the project's block can be long
+		h.mu.Unlock()
+		if held || !mark.Stands() {
+			return errSteerHeldBack
+		}
+		return steerTurn(cl, tid, turnID, in, func() bool { // refused, afterProject comes back here
+			return mark.Stands() && (admit == nil || admit())
+		})
+	})
 	var rejection *rpcError
-	refused := errors.As(err, &rejection) || errors.Is(err, errWriterClosed)
+	refused := errors.As(err, &rejection) || errors.Is(err, errWriterClosed) || errors.Is(err, errSteerHeldBack)
 	h.mu.Lock()
 	finishErr := q.FinishSteer(id, err == nil, refused)
 	h.mu.Unlock()
@@ -95,12 +108,12 @@ func (h *threadHandle) RequeueDeclinedReport(id string) error {
 	return err
 }
 
-func steerTurn(cl *appClient, threadID, turnID string, in agents.TurnInput) error {
-	_, err := cl.call("turn/steer", map[string]any{
+func steerTurn(cl *appClient, threadID, turnID string, in agents.TurnInput, admit func() bool) error {
+	_, err := cl.callIf("turn/steer", map[string]any{
 		"threadId":            threadID,
 		"expectedTurnId":      turnID,
 		"input":               buildInput(in),
 		"clientUserMessageId": in.ClientMessageID,
-	}, 15*time.Second)
+	}, 15*time.Second, admit)
 	return err
 }

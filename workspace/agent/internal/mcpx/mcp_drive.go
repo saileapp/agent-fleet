@@ -129,7 +129,7 @@ func driveTools() []toolSpec {
 					return mcpToolErr(req.ID, "choices（質問順の 1-based 選択肢番号の配列）が必要です")
 				}
 				reqBody, _ := json.Marshal(map[string]any{"choices": a.Choices})
-				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/answer-question", reqBody)
+				out, err := AgentPOST(byAssistant("/sessions/"+url.PathEscape(a.Name)+"/answer-question"), reqBody)
 				if err != nil {
 					return mcpToolErr(req.ID, "質問への回答に失敗しました: "+err.Error())
 				}
@@ -168,7 +168,7 @@ func driveTools() []toolSpec {
 					return mcpToolErr(req.ID, "decision は approve か reject を指定してください")
 				}
 				reqBody, _ := json.Marshal(map[string]string{"decision": a.Decision, "feedback": a.Feedback})
-				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/plan-respond", reqBody)
+				out, err := AgentPOST(byAssistant("/sessions/"+url.PathEscape(a.Name)+"/plan-respond"), reqBody)
 				if err != nil {
 					return mcpToolErr(req.ID, "プランへの応答に失敗しました: "+err.Error())
 				}
@@ -353,7 +353,7 @@ func driveTools() []toolSpec {
 				if err := sessionDriveAllowed(a.Name); err != nil {
 					return mcpToolErr(req.ID, err.Error())
 				}
-				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/start", nil)
+				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/start?"+StartByToolQuery+"=1", nil)
 				if err != nil {
 					return mcpToolErr(req.ID, "セッションの再開に失敗しました: "+err.Error())
 				}
@@ -386,7 +386,7 @@ func driveTools() []toolSpec {
 				if a.Name == "" {
 					return mcpToolErr(req.ID, "name（セッション名）が必要です")
 				}
-				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/archive", nil)
+				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/archive?unless_coordinator=1", nil)
 				if err != nil {
 					return mcpToolErr(req.ID, "セッションのアーカイブに失敗しました: "+err.Error())
 				}

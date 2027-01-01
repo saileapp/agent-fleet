@@ -28,7 +28,7 @@ When you add a server under "**Operations → MCP distribution**", it appears in
 
 ![The "Distribute an MCP server" form: display name, ID and URL, the credentials checkbox, the authentication choice and the closed Advanced section](../assets/admin-mcp-form-en-light.webp)
 
-Distributed servers appear under each member's **⚙ Settings → Connections → "MCP servers (used by sessions)"**, labeled "**Tenant**". Members can test the connection and disable a distributed server in their own workspace, but cannot edit or delete it.
+Distributed servers appear under each member's **⚙ Settings → Connections → "MCP servers"**, labeled "**Tenant**". Members can test the connection and disable a distributed server in their own workspace, but cannot edit or delete it.
 
 ## Decide how credentials are handled
 
@@ -259,7 +259,7 @@ When disabled:
 - The tenant is removed from the consent screen choices, and authorization code exchanges and token refreshes are rejected.
 - Other tenants and personal access tokens (PATs) are unaffected.
 
-Re-enabling this setting does not restore revoked connections; members must reconnect from their external applications. To revoke a single connection, a member removes it under "**Connected apps**" in **⚙ Settings → Outside access → "MCP tokens & apps"**.
+Re-enabling this setting does not restore revoked connections; members must reconnect from their external applications. To revoke a single connection, a member removes it in **⚙ Settings → Connections → Access from outside → "Connected apps"**.
 
 ## Read the MCP call counts
 
@@ -278,7 +278,7 @@ Open Tenant settings → "**Operations**" → "**MCP call counts**" to view tool
 - **Pending settings notice (`"has not taken the current settings of … yet"`)**: Lists enabled servers whose daily limit was added, changed, or removed after the settings last reported by that member's current workspace run.
   - Reports from earlier runs are superseded once the first collection after a restart stores the new run's report; rolling a workspace back to an older Agent that does not report settings causes it to appear listed again until that Agent takes the settings.
   - Stopped workspaces apply pending settings on start. Workspaces running an Agent older than daily-limit support remain listed while any server has a limit until the Agent is updated.
-- Members can check their own counts under **⚙ Settings → Workspace → "MCP call counts"** ([See your MCP call counts](../user/integrations/mcp-servers.md#see-your-mcp-call-counts)).
+- Members can check their own counts under **⚙ Settings → Reports → "MCP call counts"** ([See your MCP call counts](../user/integrations/mcp-servers.md#see-your-mcp-call-counts)).
 
 ## Troubleshooting
 

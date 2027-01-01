@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
 )
 
 type shareStopRuntime struct{ stopped chan struct{} }
@@ -102,7 +102,11 @@ func TestSharedTranscriptDTOAllowsContentAndRejectsEveryUnknownCoordinate(t *tes
 			"info": "edited", "output": "visible tool output", "edits": []any{map[string]any{"old": "a", "new": "b", "path": "/edit/path"}},
 		}},
 	}}}
+	v["status"], v["turnRunning"] = "question", true
 	out := sharedTranscriptDTO(v)
+	if out["status"] != "question" || out["turnRunning"] != true {
+		t.Errorf("the recipient cannot tell that the turn runs on: %v", out)
+	}
 	encoded, _ := json.Marshal(out)
 	for _, secret := range []string{"jsonlPath", "futureTopSecret", "cwd", "file_path", "filePath", "attachmentPath", "unknownCoordinate", "secret.txt", "attachment.png", "/generic", "/edit/path",
 		// branch names the owner's work in their repo and is not needed to render the
@@ -129,20 +133,22 @@ func TestSharedTranscriptDTOPassesNoticeByAllowlist(t *testing.T) {
 		map[string]any{"role": "user", "text": "CI failed", "source": "notice", "notice": map[string]any{
 			"kind": "pr-feedback", "path": "/secret/a", "events": []any{map[string]any{
 				"source": "github", "type": "pr.checks.failed", "ref": "o/r#1", "url": "https://github.com/o/r/pull/1", "count": float64(2),
-				"path": "/secret/b", "items": []any{map[string]any{"text": "build", "url": "https://github.com/o/r/runs/1", "path": "/secret/c"}},
+				"result": "failed", "at": "2026-01-01T00:00:00Z", "more": float64(3), "name": "Private team > Channel",
+				"path": "/secret/b", "items": []any{map[string]any{"role": "job", "text": "build", "url": "https://github.com/o/r/runs/1",
+					"state": "down", "at": "2026-01-01T00:01:00Z", "path": "/secret/c"}},
 			}},
 		}},
 		map[string]any{"role": "user", "text": "idle", "source": "notice", "notice": map[string]any{
 			"kind": "stalled-tree", "sessions": []any{"child1", map[string]any{"path": "/secret/d"}}, "minutes": float64(15), "detail": "why",
 		}},
-		map[string]any{"role": "user", "text": "typed"},
+		map[string]any{"role": "user", "text": "typed", "project": true},
 	}}
 	got, _ := json.Marshal(sharedTranscriptDTO(v)["messages"])
-	want := `[{"notice":{"events":[{"count":2,"items":[{"text":"build","url":"https://github.com/o/r/runs/1"}],` +
-		`"ref":"o/r#1","source":"github","type":"pr.checks.failed","url":"https://github.com/o/r/pull/1"}],"kind":"pr-feedback"},` +
+	want := `[{"notice":{"events":[{"at":"2026-01-01T00:00:00Z","count":2,"items":[{"at":"2026-01-01T00:01:00Z","role":"job","state":"down","text":"build","url":"https://github.com/o/r/runs/1"}],` +
+		`"more":3,"ref":"o/r#1","result":"failed","source":"github","type":"pr.checks.failed","url":"https://github.com/o/r/pull/1"}],"kind":"pr-feedback"},` +
 		`"parts":[],"role":"user","source":"notice","text":"CI failed"},` +
 		`{"notice":{"detail":"why","kind":"stalled-tree","minutes":15,"sessions":["child1"]},"parts":[],"role":"user","source":"notice","text":"idle"},` +
-		`{"parts":[],"role":"user","text":"typed"}]`
+		`{"parts":[],"project":true,"role":"user","text":"typed"}]`
 	if string(got) != want {
 		t.Fatalf("shared notice\n got %s\nwant %s", got, want)
 	}
@@ -849,7 +855,7 @@ func TestOwnerLeaseSerializesShareAndLifecycleAcrossManagers(t *testing.T) {
 	lifecycleToken := store.NewID()
 	lifecycleNow := time.Now().UTC()
 	acquired, err := managerB.store.AcquireSessionShareOwnerLease(ctx, owner.ID, lifecycleToken,
-		lifecycleNow.Format(time.RFC3339), lifecycleNow.Add(workspaceLifecycleLease).Format(time.RFC3339))
+		lifecycleNow.Format(time.RFC3339), lifecycleNow.Add(wslease.Length).Format(time.RFC3339))
 	if err != nil || !acquired {
 		t.Fatalf("lifecycle lease acquired=%v err=%v", acquired, err)
 	}
@@ -859,88 +865,6 @@ func TestOwnerLeaseSerializesShareAndLifecycleAcrossManagers(t *testing.T) {
 		t.Fatalf("claim crossed lifecycle lease: state=%q err=%v", state, err)
 	}
 	if err := managerB.store.ReleaseSessionShareOwnerLease(ctx, owner.ID, lifecycleToken); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLifecycleLeaseHeartbeatAndFencingCheckpoint(t *testing.T) {
-	ctx := context.Background()
-	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	tenant, _ := st.EnsureDefaultTenant(ctx)
-	identity, _ := st.UpsertIdentity(ctx, "lease-heartbeat@example.com", "lease-heartbeat", "")
-	member, _ := st.EnsureMembership(ctx, identity.ID, tenant.ID, "member")
-
-	// A live holder renews beyond its original TTL, so another manager cannot
-	// acquire the owner even after that first deadline has passed.
-	live, err := acquireWorkspaceLifecycleLeaseWithTiming(ctx, st, member.ID, 300*time.Millisecond, 50*time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(650 * time.Millisecond)
-	now := time.Now().UTC()
-	acquired, err := st.AcquireSessionShareOwnerLease(ctx, member.ID, store.NewID(), leaseTS(now), leaseTS(now.Add(time.Second)))
-	if err != nil {
-		live.Close()
-		t.Fatal(err)
-	}
-	if acquired {
-		live.Close()
-		t.Fatal("heartbeat did not preserve lifecycle lease ownership")
-	}
-	live.Close()
-
-	// Simulate a paused CP whose heartbeat cannot run. Once a new holder acquires
-	// the expired row, the old holder's CAS checkpoint must fail before the next
-	// destructive lifecycle stage and its Close must not delete the new lease.
-	old, err := acquireWorkspaceLifecycleLeaseWithTiming(ctx, st, member.ID, 100*time.Millisecond, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(250 * time.Millisecond)
-	newToken := store.NewID()
-	now = time.Now().UTC()
-	acquired, err = st.AcquireSessionShareOwnerLease(ctx, member.ID, newToken, leaseTS(now), leaseTS(now.Add(time.Second)))
-	if err != nil || !acquired {
-		old.Close()
-		t.Fatalf("new holder acquired=%v err=%v", acquired, err)
-	}
-	rt := &shareLifecycleRuntime{}
-	if err := old.checkpoint(ctx); err == nil {
-		_ = rt.Start(ctx) // represents the next wipe/start stage
-	}
-	if rt.starts.Load() != 0 {
-		old.Close()
-		t.Fatal("expired holder advanced past its fencing checkpoint")
-	}
-	fencedDir := filepath.Join(t.TempDir(), "must-survive")
-	if err := os.MkdirAll(fencedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fencedFile := filepath.Join(fencedDir, "data")
-	if err := os.WriteFile(fencedFile, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.RemoveAllContext(old.Context(), fencedDir); err == nil {
-		old.Close()
-		t.Fatal("fenced holder entered cancellable wipe")
-	}
-	if _, err := os.Stat(fencedFile); err != nil {
-		old.Close()
-		t.Fatalf("fenced holder removed data: %v", err)
-	}
-	old.Close()
-	now = time.Now().UTC()
-	if renewed, err := st.RenewSessionShareOwnerLease(ctx, member.ID, newToken, leaseTS(now), leaseTS(now.Add(time.Second))); err != nil || !renewed {
-		t.Fatalf("old holder removed/replaced new lease: renewed=%v err=%v", renewed, err)
-	}
-	if err := st.ReleaseSessionShareOwnerLease(ctx, member.ID, newToken); err != nil {
 		t.Fatal(err)
 	}
 }

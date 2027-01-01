@@ -23,7 +23,7 @@ A slot that could not mount a home is quarantined by the Control Plane. This is 
 | Action | Behavior |
 |---|---|
 | Takes it out of the pool. | Its tag becomes `af-role=quarantined`, and other users cannot use the slot. |
-| Detaches its home. | The home is free to use another slot. |
+| Detaches its home. | The home is free to use another slot. If the slot may still be using it, the home stays attached until the instance has stopped. The member's next start then moves it to another slot. |
 | Stops the instance. | The root volume stays and keeps billing. |
 
 A quarantined slot is not removed automatically. It stays on the **Slots** page with its reason.
@@ -32,6 +32,8 @@ A quarantined slot is not removed automatically. It stays on the **Slots** page 
 2. If there is anything to examine, do it first. The instance and its root volume cannot be brought back once terminated.
 3. Press **Terminate** at the end of the row, check the reason in the confirmation and terminate it.
 
+- If a home is still attached, have the member start their workspace once. When the slot no longer shows a workspace, terminate it.
+- If that start fails because the slot has not stopped, stop the instance in the EC2 console, with a forced stop if it stays `stopping`. Once it reads `stopped`, have the member start again. Do not detach the volume by hand before that: the home can be damaged.
 - The quarantine reason goes into the audit log before the instance and its tags disappear.
 - This button is the only route in the product that deletes a machine on request (`DELETE /api/admin/ec2-pool/slots/{id}`, super_admin).
 - It accepts only an instance of this pool tagged `af-role=quarantined`, with no home attached and no live claim. A working slot is refused; it leaves through `Ec2SlotTerminateAfterSec` instead.
@@ -60,7 +62,8 @@ How to notice one before anybody starts is in [Notice a slot that does not answe
 | The start fails with `no workspace subnet in … (AF_ECS_WORKSPACE_SUBNETS)`. | An AZ of `AF_ECS_SUBNETS` has no workspace subnet. Add one for every AZ. |
 | Only tasks landing in one AZ never come up. | That AZ has no EFS mount target, so the logins cannot be mounted ([Before you use several AZs](slot-pool.md#before-you-use-several-azs)). |
 | On an arm64 class the slot launches but the task does not run. | The workspace image has no arm64 manifest ([Add a Graviton (arm64) class](slot-types.md#add-a-graviton-arm64-class)). |
-| A start sits at starting for a long time, then the workspace is rebuilt on another slot. | The slot was EC2-`running` but the cluster could not reach its agent. After `AF_ECS_EC2_SLOT_LOST_AFTER_SEC` (default 300 seconds) the Control Plane stops using it and rebuilds elsewhere. |
+| A start sits at starting for a long time, then the workspace is rebuilt on another slot. | The slot was EC2-`running` but the cluster could not reach its agent. After `AF_ECS_EC2_SLOT_LOST_AFTER_SEC` (default 300 seconds) the Control Plane quarantines the slot, stops the instance and rebuilds elsewhere. |
+| The start ends with `the slot this workspace was on stopped answering, and its home could not be moved yet`. | The home comes off such a slot only once its instance has stopped; before that the slot could still be writing to it. Have the member start again after a few minutes. If it repeats, look at the instance in the EC2 console. If it is not `stopped`, force-stop it, wait for `stopped`, and have the member start again. Do not detach the volume by hand before that. If it is already `stopped`, the end of the message says what failed, for example a refused detach. |
 | A member moved to a class of another architecture takes minutes longer to start. | Architecture-dependent tools are being reinstalled. The member reinstalls what they built under `~/repos` ([Move a member to a class of another architecture](slot-types.md#move-a-member-to-a-class-of-another-architecture)). |
 
 ## Slow or heavy

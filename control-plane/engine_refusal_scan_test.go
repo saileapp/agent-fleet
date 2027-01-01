@@ -10,37 +10,35 @@ package main
 // retried. A 409 in this area means something is IN THE WAY, and something in the way has an
 // owner and one act that clears it.
 //
-// So this walks the area's files and fails on a conflict written any other way. Two escapes, both
-// deliberate and both narrow:
+// So this walks the area's files and fails on a conflict written any other way. One escape,
+// deliberate and narrow:
 //
 //   - the exempt list below: a handful of 409s that are not about a holder at all (nothing is
 //     holding anything, the refusal is a judgement about the row itself). Each is named by
 //     function, and the scan fails if one of them stops existing — an exempt list that rots is
-//     one that quietly exempts something else;
-//   - a file that does not exist yet is skipped, because lane A's `objects` and `complete` land
-//     in another pull request and this scan has to be written before them, not after.
+//     one that quietly exempts something else.
+//
+// A listed file that cannot be read fails the scan: a file that moves takes its entry with it.
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"testing"
 )
 
 // engineRefusalScanFiles is decision 5's list: the files whose 409s a person acts on.
 var engineRefusalScanFiles = []string{
-	"engine_admin.go",
-	"engine_admin_ingest.go",
-	"engine_admin_models.go",
+	"internal/engineadmin/admin.go",
+	"internal/engineadmin/ingest.go",
+	"internal/engineadmin/models.go",
 	"engine_admin_routes.go",
-	"engine_admin_row.go",
-	"engine_plan.go",
-	"engine_file_move.go",
-	"engine_family_parts.go",
-	// Lane A's, and scanned the day they arrive.
-	"engine_objects.go",
-	"engine_complete.go",
+	"internal/engineadmin/row.go",
+	"internal/engineadmin/plan.go",
+	"internal/engineadmin/file_move.go",
+	"internal/engineadmin/family_parts.go",
+	"internal/engineadmin/objects.go",
+	"internal/engineadmin/complete.go",
 }
 
 // engineRefusalExempt is the 409s that carry no holder because there is none. Written as
@@ -54,21 +52,18 @@ var engineRefusalExempt = map[string]string{
 	"engineFilesGuard": "the row's own gap, not a holder",
 	// This deployment has nothing to exclude / does not manage this engine's box. Neither is an
 	// object, a row or a job standing in the way.
-	"putNegative": "the engine declares no exclusion setting",
-	"replaceBox":  "the box belongs to another deployment",
+	"PutNegative": "the engine declares no exclusion setting",
+	"ReplaceBox":  "the box belongs to another deployment",
 	// Interruption is being accepted for a role that declares no interruptible offer. Nothing
 	// holds the consent: it is a statement about a list that does not exist yet, and the act
 	// that makes it possible is the operator's, in CloudFormation.
-	"putSpot": "the engine declares no spot offer to accept",
+	"PutSpot": "the engine declares no spot offer to accept",
 }
 
 func TestEveryCatalogueConflictNamesAHolderAndANextAct(t *testing.T) {
 	scanned, conflicts := 0, 0
 	seenExempt := map[string]bool{}
 	for _, name := range engineRefusalScanFiles {
-		if _, err := os.Stat(name); err != nil {
-			continue
-		}
 		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)

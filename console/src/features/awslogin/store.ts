@@ -3,7 +3,8 @@
 // account, role, who asks — always comes from GET /api/aws-login, which the Agent joins
 // with Settings. An id the Agent does not list shows nothing.
 import { create } from "zustand";
-import { api, getTenant } from "../../core/api/client.ts";
+import { api } from "../../core/api/client.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { deadlineFrom } from "../cloudlogin/countdown.ts";
 
 export interface AwsLoginWaiter {
@@ -125,8 +126,12 @@ interface AwsLoginState {
   closeProfile(): void;
   /** Profiles a logout is running for; their buttons stay off until it answers. */
   loggingOut: Record<string, true>;
-  /** Logs the workspace out of one profile, then re-reads the list. A second call while one runs is refused. */
-  logoutProfile(name: string): Promise<AwsLogoutResult>;
+  /**
+   * Logs the workspace out of one profile, then re-reads the list. scope is the getFoldScopeRev()
+   * the member pressed under: under any other user or tenant the call sends nothing, and an answer
+   * that arrives there is dropped ("scope_changed"). A second call while one runs is refused.
+   */
+  logoutProfile(name: string, scope: number): Promise<AwsLogoutResult>;
 }
 
 /** POST api/aws-login/profiles/{name}/logout as the Agent sends it (awsx.ProfileLogoutWire). */
@@ -153,7 +158,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
   hidden: {},
   modal: null,
   async refresh() {
-    const tenant = getTenant();
+    const scope = getFoldScopeRev();
     let d: { requests?: (AwsLoginRequest & { expiresInSec?: unknown })[]; error?: unknown } | null = null;
     try {
       d = await api("api/aws-login");
@@ -161,7 +166,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
       return; // a dropped connection proves nothing; the next poll asks again
     }
     if (!d || d.error || !Array.isArray(d.requests)) return;
-    if (getTenant() !== tenant) return; // asked under the previous tenant
+    if (getFoldScopeRev() !== scope) return; // asked as another user, or under another tenant
     const now = Date.now();
     set({ requests: d.requests.map((r) => ({ ...r, deadline: deadlineFrom(r.expiresInSec, now) })) });
   },
@@ -183,7 +188,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
   hiddenExpiry: {},
   profileModal: null,
   async refreshExpiry() {
-    const tenant = getTenant();
+    const scope = getFoldScopeRev();
     let d: { profiles?: unknown[]; signIns?: unknown; error?: unknown } | null = null;
     try {
       d = await api("api/aws-login/profiles");
@@ -191,7 +196,7 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
       return null;
     }
     if (!d || d.error || !Array.isArray(d.profiles)) return null;
-    if (getTenant() !== tenant) return null; // asked under the previous tenant
+    if (getFoldScopeRev() !== scope) return null; // asked as another user, or under another tenant
     const now = Date.now();
     const profiles: AwsProfileState[] = [];
     for (const raw of d.profiles) {
@@ -246,7 +251,10 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
     set({ profileModal: null });
   },
   loggingOut: {},
-  async logoutProfile(name) {
+  async logoutProfile(name, scope) {
+    // The request carries the tenant selected when it is sent: a press made under another one
+    // would sign out a same-named profile of a different workspace.
+    if (getFoldScopeRev() !== scope) return { ok: false, code: "scope_changed", message: "" };
     // === true, not truthiness: a profile named "constructor" would read Object.prototype's.
     if (get().loggingOut[name] === true) return { ok: false, code: "busy", message: "" };
     set((s) => ({ loggingOut: { ...s.loggingOut, [name]: true } }));
@@ -254,13 +262,15 @@ export const useAwsLoginStore = create<AwsLoginState>((set, get) => ({
     try {
       d = await api(`api/aws-login/profiles/${encodeURIComponent(name)}/logout`, { method: "POST" });
     } catch (e) {
-      return { ok: false, code: "", message: String((e as Error)?.message || e) };
+      d = { error: { code: "", message: String((e as Error)?.message || e) } };
     } finally {
       set((s) => {
         const { [name]: _, ...rest } = s.loggingOut;
         return { loggingOut: rest };
       });
     }
+    // An answer about the previous workspace says nothing about this one.
+    if (getFoldScopeRev() !== scope) return { ok: false, code: "scope_changed", message: "" };
     // Whatever the answer, the cache may have changed under the list.
     void get().refreshExpiry();
     if (!d || d.error) return { ok: false, code: d?.error?.code || "", message: d?.error?.message || "" };

@@ -10,6 +10,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -106,7 +107,7 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	// be applied on every path that could spawn a host, and a sign-in that arrives later must
 	// not find an unclamped file waiting for it.
 	if !readCredential().Present {
-		return nil, errors.New("Muse Code にログインしていません（設定 > 接続 の Muse Code カードでログイン）")
+		return nil, errors.New("Muse Code にログインしていません（設定 > エージェント > Muse Code でログイン）")
 	}
 
 	handlesMu.Lock()
@@ -148,7 +149,7 @@ func (managedDriver) resume(m session.Meta) (agents.ThreadHandle, error) {
 	// The pending fork, carried until the slot actually opens a session. Cleared by the same
 	// stored-session check openSession makes, so a slot that has already lived never re-forks
 	// even though its meta keeps the provenance forever.
-	if _, opened := readSession(h.slotSid); !opened {
+	if _, opened, err := sessions.Load(h.slotSid); !opened && (err == nil || errors.Is(err, fstore.ErrDamaged)) {
 		h.forkFrom, h.forkAt = m.ForkFrom, m.ForkAt
 	}
 	// Whether to skip the permission prompt is resolved from meta and ui-prefs on every
@@ -233,7 +234,7 @@ func (h *threadHandle) Abort() {
 
 func (h *threadHandle) Down() (stop func()) {
 	h.mu.Lock()
-	h.alive = false
+	h.alive, h.down = false, true
 	cmd, stdin, exited := h.cmd, h.stdin, h.exited
 	h.mu.Unlock()
 	return func() { stopChild(cmd, stdin, exited) }
@@ -271,7 +272,7 @@ func DropHandle(name string) {
 		return
 	}
 	h.mu.Lock()
-	h.alive = false
+	h.alive, h.down, h.dropped = false, true, true
 	h.tq().DropAll() // teardown discards the queue (ADR 0105 decision 8)
 	cmd, stdin, exited, running := h.cmd, h.stdin, h.exited, h.running || h.starting != ""
 	h.mu.Unlock()

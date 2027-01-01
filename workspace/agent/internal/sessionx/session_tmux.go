@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
@@ -27,6 +28,9 @@ import (
 // jsonl exists); for shell it runs a login bash.
 func startSessionTmux(m session.Meta, ssmForce bool) error {
 	defer markLaunching(m.Name)()
+	if err := forgetFinishedStop(m.Name, false); err != nil { // a first launch has no meta to clear
+		return err
+	}
 	// Write the MCP registry into this kind's own config before the CLI reads it
 	// (docs/log/48 §8.3). Doing it here rather than in BuildLaunch keeps it out of the
 	// per-kind agents, and covers every tui launch — create, start, recreate, handoff.
@@ -44,6 +48,9 @@ func startSessionTmux(m session.Meta, ssmForce bool) error {
 	// Session-side MCP tools need a provider-neutral owner identity. Native IDs differ
 	// across CLIs, while this slug is stable for every Agent Fleet session.
 	plan.Env = append(plan.Env, "AF_SESSION_NAME="+m.Name)
+	if ids := projectsOver(m); len(ids) > 0 {
+		plan.Env = append(plan.Env, paneProjectsEnv+"="+strings.Join(ids, ","))
+	}
 	// The session's throwaway directory (docs/log/116), created here so the path is real
 	// by the time the CLI reads it; removed when the session is deleted. A failure to create
 	// it does not block the launch — the variable is simply not set.
@@ -138,6 +145,13 @@ func ensureSessionTmux(lease *lifegate.Lease, name string, ssmForce bool) error 
 // request (snap): a delete that settled the session since is judged against that read, not
 // against the one made here, which may already be the delete's result (reserveLaunch).
 func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, snap *session.Meta) error {
+	return ensureSessionTmuxUnder(lease, name, ssmForce, snap, toStart, nil, false)
+}
+
+// ensureSessionTmuxUnder is ensureSessionTmuxFrom with what a pause lets through (reserveFor), and a
+// last condition (reserveLaunchIf). judged is a start nobody pressed, which the member's session
+// limit can refuse (claimSessionPlace).
+func ensureSessionTmuxUnder(lease *lifegate.Lease, name string, ssmForce bool, snap *session.Meta, purpose reserveFor, refuse func() *SpawnRefusal, judged bool) error {
 	if err := lease.Check(name); err != nil {
 		return err
 	}
@@ -159,11 +173,20 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 		if ref := startRefusalOf(m); ref != nil {
 			return &StartRefusalError{ref}
 		}
-		release, ref := reserveLaunch(m, src)
+		release, ref := reserveFolder(m, src, refuse, purpose)
 		if ref != nil {
 			return &StartRefusalError{ref}
 		}
 		defer release()
+		// After the folder, whose refusals a caller acts on (a held-back message is queued).
+		claim, ref := claimSessionPlace(m.Kind, name, judged)
+		if ref != nil {
+			return &StartRefusalError{ref}
+		}
+		defer claim.release()
+		if err := forgetFinishedStop(name, true); err != nil {
+			return err
+		}
 		if _, err := mcpx.StartManagedSession(d, m); err != nil {
 			log.Printf("managed resume %s: %v", name, err)
 			return err
@@ -193,11 +216,16 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 	if ref := recallAndRefuse(&m); ref != nil {
 		return &StartRefusalError{ref}
 	}
-	release, ref := reserveLaunch(m, src)
+	release, ref := reserveFolder(m, src, refuse, purpose)
 	if ref != nil {
 		return &StartRefusalError{ref}
 	}
 	defer release()
+	claim, ref := claimSessionPlace(m.Kind, name, judged)
+	if ref != nil {
+		return &StartRefusalError{ref}
+	}
+	defer claim.release()
 	if err := startSessionTmux(m, ssmForce); err != nil {
 		log.Printf("resume %s: %v", name, err)
 		return err

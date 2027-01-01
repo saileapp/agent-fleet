@@ -83,7 +83,7 @@ export function HomeBreakdownSection({ own }: { own: boolean }) {
   const [failed, setFailed] = useState(false);
   const [allRepos, setAllRepos] = useState(false);
   const [allAfWork, setAllAfWork] = useState(false);
-  const closeSettings = useSettingsUI((s) => s.closeSettings);
+  const closeSettingsThen = useSettingsUI((s) => s.closeSettingsThen);
   const openCleanup = useSessionUI((s) => s.openCleanup);
   const alive = useRef(true);
 
@@ -128,16 +128,13 @@ export function HomeBreakdownSection({ own }: { own: boolean }) {
 
   const u = st?.result;
   const label = (key: string) => tMaybe("machine.home_cat_" + key) ?? key;
-  const openTrash = () => {
-    closeSettings();
-    openCleanup();
-  };
+  const openTrash = () => closeSettingsThen(() => openCleanup());
   const repos = u ? (allRepos ? u.repos : u.repos.slice(0, TOP)) : [];
   const afWork = u ? (allAfWork ? u.af_work : u.af_work.slice(0, TOP)) : [];
   const reclaimable = u ? u.categories.reduce((n, c) => n + c.reclaimable, 0) : 0;
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="machine.home">
       <h4 className="ds-title">{tr("machine.home_title")}</h4>
       {failed && <p className="muted ds-note">{tr("machine.home_failed")}</p>}
       {st?.error && <p className="muted ds-note">{tr("machine.home_walk_failed", { error: st.error })}</p>}
