@@ -230,10 +230,10 @@ export class Sessions {
     }
   }
 
-  private async acquire(s: Session, size: Lease["size"]) {
+  private async acquire(s: Session, size: Lease["size"], seconds: number) {
     if (s.lease) {
       requireThat(s.lease.provider === this.provider.name, "Provider unavailable");
-      if (s.lease.expires > this.now() + (taskSeconds + 120) * 1000) {
+      if (s.lease.expires > this.now() + (seconds + 120) * 1000) {
         const warm = await this.provider.attach(s.lease);
         if (warm) return warm;
       } else {
@@ -351,7 +351,7 @@ export class Sessions {
       this.update(s, s.lease ? "ready" : "sleeping");
       return;
     }
-    const machine = await this.acquire(s, size);
+    const machine = await this.acquire(s, size, taskSeconds(program));
     const preview = this.previews?.allows(s) && !compose ? this.previews : undefined;
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
       if (s.repository && !preview) await machine.prepareRepository?.();
@@ -422,7 +422,7 @@ export class Sessions {
     }
     this.db.prepare("UPDATE tasks SET output=?, exit=? WHERE owner=? AND request=?")
       .run(result.output, result.exit, s.owner, request);
-    if (!compose && !startApp && result.exit === 0) {
+    if (!compose && !startApp && (result.exit === 0 || result.conversation)) {
       s.pendingResume = true;
       if (result.conversation) s.conversation = result.conversation;
     }

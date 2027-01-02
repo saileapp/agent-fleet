@@ -35,7 +35,9 @@ export function validateDevelopment(program: Program, devTools: boolean, image: 
   }
 }
 
-export const taskSeconds = 600;
+export function taskSeconds(program: Program) {
+  return program.signIn === "claude-member" && program.trustedDevelopment ? 1800 : 600;
+}
 export const maxBytes = 32 * 1024 * 1024;
 // Prepare a cold machine before sending any private checkpoint to it.
 // The binary lives outside the checkpoint. Use the matching npm platform
@@ -151,10 +153,11 @@ export async function execute(machine: Machine, program: Program, input: string,
   const root = workspaceRoot(privateSession);
   const file = "/tmp/input-" + randomUUID();
   const native = isNative(program.signIn);
+  const seconds = taskSeconds(program);
   if (native && resume && !conversation) throw Error("Missing conversation ID");
   let argv = resume && program.resume ? program.resume : program.start;
   if (native) {
-    argv = ["node", "-e", nativeRunner, program.start[0], conversation ?? "", program.model ?? ""];
+    argv = ["node", "-e", nativeRunner(seconds), program.start[0], conversation ?? "", program.model ?? ""];
     if (program.trustedDevelopment || program.effort) argv.push(program.trustedDevelopment ? "development" : "");
     if (program.effort || program.peerModel) argv.push(program.effort ?? "");
     if (program.peerModel) argv.push("shared");
@@ -212,12 +215,12 @@ export async function execute(machine: Machine, program: Program, input: string,
     argv: ["sh", "-c", script, "task", file, ...argv],
     env: { ...program.env, HOME: root + "/home",
       ...(program.peerModel && { FLEET_GEMINI_MODEL: program.peerModel }),
-      ...((program.signIn === "codex-member" || program.peerModel) && { CODEX_HOME: root + "/home/.codex" }) }, cwd: root + "/work", seconds: taskSeconds,
+      ...((program.signIn === "codex-member" || program.peerModel) && { CODEX_HOME: root + "/home/.codex" }) }, cwd: root + "/work", seconds,
   });
-  if (native && result.exit === 0) {
+  if (native && (result.exit === 0 || (program.signIn === "claude-member" && result.exit === 124))) {
     const match = /^([0-9a-f-]{36})\n/i.exec(result.output);
-    if (!match) throw Error("Missing native conversation");
-    return { exit: 0, output: result.output.slice(match[0].length), conversation: match[1] };
+    if (match) return { exit: result.exit, output: result.output.slice(match[0].length), conversation: match[1] };
+    if (result.exit === 0) throw Error("Missing native conversation");
   }
   return { exit: result.exit, output: result.output.slice(-32768) };
 }

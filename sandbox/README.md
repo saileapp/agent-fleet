@@ -501,7 +501,12 @@ member's credentials or existing worker login are imported.
 - Check provider quotas and cost limits before increasing capacity. The
   broker transfers one checkpoint at a time to bound memory usage. Commands
   can run concurrently, subject to any shared login restrictions.
-- Tasks have a 10-minute timeout. Fleet stores the input, exit status and last
+- Tasks have a 10-minute timeout, extended to 30 minutes for trusted Claude
+  development turns. Claude and Gemini stop 50 seconds early so the runner
+  can report a timeout (exit 124). When a first Claude turn times out with
+  a transcript, Fleet saves its exact ID for the next message. Review the
+  checkpoint before continuing. Fleet never automatically replays a task.
+- Fleet stores the input, exit status and last
   32 KiB of combined output. The UI loads 20 tasks per page.
 - After each completed command, including a nonzero exit, Fleet atomically
   replaces the last checkpoint with up to 32 MiB by default of compressed work and HOME

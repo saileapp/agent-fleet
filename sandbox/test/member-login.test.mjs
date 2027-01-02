@@ -201,7 +201,7 @@ test("native runner uses explicit IDs for both CLIs and never emits account or d
       return {status:0,stdout:JSON.stringify(data),stderr:"private"};
     };
     let settings;
-    runInNewContext(nativeRunner,{
+    runInNewContext(nativeRunner(600),{
       require: () => ({readFileSync:()=>"--user-input",spawnSync,
         writeFileSync:(_path,value,options)=>{assert.equal(options.flag,"wx");settings=JSON.parse(value);}}), Buffer,
       process:{argv:["node",cli,id,"gemini-test",development?"development":"","",mode],env:cli==="claude" || mode==="shared"?{CLAUDE_CODE_OAUTH_TOKEN:"fixture"}:{},getuid:()=>1000,exit:()=>assert.fail("unexpected exit")},
@@ -346,4 +346,66 @@ test("shared sessions require an existing primary login and wait for its current
   assert.throws(()=>run("codex",{id:current,peers:true}),/Sleep/);
   profiles.codex.loginSlot = "second";
   assert.throws(()=>run("claude",{peers:true}),/Matching trusted/);
+});
+
+test("native failures keep diagnostics private and timeouts preserve only an existing transcript", () => {
+  const id = randomUUID();
+  for (const [result, hasFile, expected, code] of [
+    [{error:{code:"ETIMEDOUT"}},true,/timed out after 1750 seconds/,124],
+    [{error:{code:"ETIMEDOUT"}},false,/timed out/,124],
+    [{error:{code:"ENOBUFS"}},true,/capture limit/,1],
+    [{status:1},true,/exit 1/,1],
+    [{signal:"SIGKILL"},true,/signal/,1],
+  ]) {
+    const lines = [];
+    const spawnSync = (_,args,options) => {
+      if (args[0] === "auth") return {status:0,stdout:JSON.stringify({
+        loggedIn:true, authMethod:"oauth_token", apiProvider:"firstParty",
+      })};
+      assert.equal(options.timeout,1750000);
+      assert.equal(args[args.indexOf("--session-id")+1],id);
+      return {...result,stdout:"private",stderr:"private"};
+    };
+    const stop = new Error("exit");
+    assert.throws(()=>runInNewContext(nativeRunner(1800), {
+      require:()=>({readFileSync:()=>"input",randomUUID:()=>id,spawnSync,
+        lstatSync:path=>({isFile:()=>path==="/home/.claude/projects/-var-tmp-fleet-work/"+id+".jsonl",size:hasFile?99:0})}),
+      process:{cwd:()=>"/var/tmp/fleet/work",argv:["node","claude","","","development"],env:{HOME:"/home",CLAUDE_CODE_OAUTH_TOKEN:"fixture"},
+        getuid:()=>1000,exit:status=>{assert.equal(status,code); throw stop;}},
+      console:{log:line=>lines.push(line)},
+    }),err=>err===stop);
+    assert.match(lines.pop(),expected);
+    assert.deepEqual(lines,hasFile && code===124?[id]:[]);
+  }
+});
+
+test("first Claude timeout stays failed but the next turn resumes its exact ID after sleep", async t => {
+  const {sessions,provider,machines} = fixture(t);
+  const agent={signIn:"claude-member",secret:"TEST_CLAUDE",start:["claude"],trustedDevelopment:true};
+  const conversation=randomUUID();
+  const dispatch=data=>sessions.dispatch("a",{agent},data);
+  const start=id=>dispatch({action:"run",agent:"agent",input:"test",request:randomUUID(),id});
+  const create=provider.create;
+  provider.create=async lease=>{
+    const m=await create(lease);
+    const run=m.run;
+    m.run=async opts=>{
+      if (opts.argv[3]==="task" && machines.length===1) {
+        assert.equal(opts.seconds,1800);
+        return {exit:124,output:conversation+"\nCLI timed out"};
+      }
+      return run(opts);
+    };
+    return m;
+  };
+  const {id}=start();
+  await sessions.drain();
+  const [task]=dispatch({action:"get",id}).tasks;
+  assert.equal(task.exit,124);
+  assert.equal(task.output,"CLI timed out");
+  dispatch({action:"sleep",id});
+  await sessions.drain();
+  start(id);
+  await sessions.drain();
+  assert.deepEqual(machines[1].argv.slice(-4),["claude",conversation,"","development"]);
 });
