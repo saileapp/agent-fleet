@@ -1,3 +1,4 @@
+import { Turn } from "./turn.ts";
 import { engine, validSelection, type Catalog } from "./models.ts";
 import type { Previews, PreviewSession } from "./previews.ts";
 import type { GoogleLogins } from "./google-login.ts";
@@ -18,6 +19,7 @@ interface Session {
   title: string;
   model?: string;
   effort?: string;
+  maxMinutes?: number;
   baseBranch?: string;
   status: Status;
   changed: number;
@@ -80,6 +82,7 @@ export class Sessions {
   private limits: ReturnType<typeof sandboxLimits>;
   private transfers = Promise.resolve();
   private sleepAfterTurn = new Set<string>();
+  private turns = new Map<string, Turn>();
   private jobs = new Map<string, Promise<void>>();
 
   constructor(db: DatabaseSync, provider: Provider, now = Date.now, checkpointKey?: Buffer, bootstrapCodex = false, authorize?: Authorize,
@@ -233,15 +236,16 @@ export class Sessions {
   private async acquire(s: Session, size: Lease["size"], seconds: number) {
     if (s.lease) {
       requireThat(s.lease.provider === this.provider.name, "Provider unavailable");
-      if (s.lease.expires > this.now() + (seconds + 120) * 1000) {
+      if (s.lease.expires > this.now() + 15 * minute) {
         const warm = await this.provider.attach(s.lease);
-        if (warm) return warm;
+        if (warm && (warm.renew || s.lease.expires > this.now() + (seconds + 300) * 1000)) return warm;
+        if (warm) await this.provider.destroy(s.lease);
       } else {
         await this.provider.destroy(s.lease);
       }
     }
     delete s.application;
-    s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + 60 * minute, size,
+    s.lease = { provider: this.provider.name, ticket: randomUUID(), expires: this.now() + (this.provider.renewable ? 60 * minute : Math.max(60 * minute, (seconds + 900) * 1000)), size,
       ...(s.claudeSecret && { claudeSecret: s.claudeSecret }),
       ...((s.signIn || s.repository) && { unprivileged: true }) };
     this.update(s, "starting");
@@ -284,7 +288,7 @@ export class Sessions {
     return this.transfer(() => this.saveCheckpoint(s, machine));
   }
 
-  private async saveCheckpoint(s: Session, machine?: Machine) {
+  private async saveCheckpoint(s: Session, machine?: Machine, interim = false) {
     if (!machine && s.lease?.provider === this.provider.name) machine = (await this.provider.attach(s.lease)) ?? undefined;
     if (!machine) throw new Error("Sandbox unavailable");
     const next = { ...s, version: s.version + 1, resume: s.pendingResume ?? s.resume };
@@ -297,12 +301,12 @@ export class Sessions {
       try {
         next.parts = await saveRepository(machine, (i, data) => {
           insert.run(s.id, next.version, i, this.seal(next, data, i));
-        }, s.peers);
+        }, s.peers || s.signIn === "codex-member");
       } catch (error) {
         this.db.prepare("DELETE FROM repository_parts WHERE session=? AND version=?").run(s.id, next.version);
         throw error;
       }
-    } else archive = await save(machine, !!s.signIn);
+    } else archive = await save(machine, !!s.signIn, s.signIn === "codex-member");
     this.db.exec("BEGIN");
     try {
       if (archive) {
@@ -311,8 +315,9 @@ export class Sessions {
       } else {
         this.db.prepare("DELETE FROM repository_parts WHERE session=? AND version<>?").run(s.id, next.version);
       }
-      this.update(next, "ready");
+      this.update(next, interim ? "running" : "ready");
       this.db.exec("COMMIT");
+      if (interim) Object.assign(s, next);
     } catch (error) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
@@ -335,10 +340,11 @@ export class Sessions {
   }
 
   private describe(s: Session) {
-    if (!this.previews?.allows(s)) return summary(s);
+    const turn = this.turns.get(s.id)?.info();
+    if (!this.previews?.allows(s)) return { ...summary(s), turn };
     const links = s.application === "ready" && s.lease && ["starting","running","saving","ready"].includes(s.status)
       ? this.previews.links(s) : {};
-    return { ...summary(s), preview: { state: s.application ?? "off", ...links } };
+    return { ...summary(s), turn, preview: { state: s.application ?? "off", ...links } };
   }
 
   private async run(s: Session, request: string, input: string, program: Program, size: Lease["size"], compose: boolean, startApp: boolean) {
@@ -351,11 +357,33 @@ export class Sessions {
       this.update(s, s.lease ? "ready" : "sleeping");
       return;
     }
+    const control = this.turns.get(s.id);
+    if (control?.controller.signal.aborted) {
+      this.db.prepare("UPDATE tasks SET output=?, exit=130 WHERE owner=? AND request=?")
+        .run("Task cancelled before launch.", s.owner, request);
+      this.update(s, s.lease ? "ready" : "sleeping");
+      return;
+    }
     const machine = await this.acquire(s, size, taskSeconds(program));
     const preview = this.previews?.allows(s) && !compose ? this.previews : undefined;
+    const reserved = program.signIn === "claude-member" && !s.conversation ? randomUUID() : undefined;
+    const rememberTranscript = async () => {
+      if (!reserved || s.conversation) return;
+      const path = "/var/tmp/fleet/home/.claude/projects/-var-tmp-fleet-work/" + reserved + ".jsonl";
+      const found = await machine.run({ argv: ["sh", "-c", 'test -s "$1" && test ! -L "$1" && echo yes', "transcript", path], seconds: 5 });
+      if (found.exit === 0 && found.output.trim() === "yes") {
+        s.conversation = reserved;
+        s.pendingResume = true;
+      }
+    };
     const invoke = async (env: Record<string, string>, scrub: (text: string) => string) => {
       if (s.repository && !preview) await machine.prepareRepository?.();
       this.update(s, "running");
+      control?.start(machine, s.lease!, () => this.update(s, "running"), () => this.transfer(async () => {
+        if (control.ending) return;
+        await rememberTranscript();
+        await this.saveCheckpoint(s, machine, true);
+      }));
       try {
         const turn = (googleModel?: string) => execute(machine, {
           ...program, model: program.model || (program.signIn === "gemini-member" ? googleModel : undefined),
@@ -372,7 +400,7 @@ export class Sessions {
               }
               return output;
             });
-          }, !!(s.signIn || s.repository), s.conversation);
+          }, !!(s.signIn || s.repository), s.conversation, control, reserved);
         const run = (googleModel?: string) => shared || program.signIn === "codex-member"
           ? withMemberLogin(this.db, this.key!, codexLogin(s), machine, () => turn(googleModel))
           : turn(googleModel);
@@ -381,6 +409,7 @@ export class Sessions {
           : await run();
         return { ...result, output: scrub(result.output) };
       } finally {
+        await control?.finish();
         this.tails.delete(s.id);
       }
     };
@@ -410,7 +439,7 @@ export class Sessions {
       result = startApp
         ? { exit: s.application === "ready" ? 0 : 1, output: s.application === "ready" ? "Application ready" : "Application startup failed" }
         : program.repository && this.authorize
-        ? await withRepository(machine, program.repository, this.authorize, s.version || preview ? undefined : "fleet/" + s.id, invoke, s.baseBranch)
+        ? await withRepository(machine, program.repository, this.authorize, s.version || preview ? undefined : "fleet/" + s.id, invoke, s.baseBranch, failed => { if (control) control.gitWarning = failed; })
         : await invoke({}, text => text);
     } catch (error) {
       if (s.status === "starting" && program.repository) {
@@ -426,6 +455,7 @@ export class Sessions {
       s.pendingResume = true;
       if (result.conversation) s.conversation = result.conversation;
     }
+    if (result.exit === 130 || result.exit === 124) await rememberTranscript().catch(() => {});
     await this.checkpoint(s, machine);
   }
 
@@ -483,18 +513,24 @@ export class Sessions {
       }),
     };
     let s = rows.find(item => item.id === id);
+    if (action === "cancel") {
+      const turn = s && this.turns.get(s.id);
+      requireThat(s && turn && !turn.ending && turn.request === request, "This task is no longer active");
+      turn.controller.abort();
+      return { id: s.id };
+    }
     if (action === "run" || compose || startApp) {
       if (startApp) requireThat(s && s.version > 0 && this.previews?.allows(s), "Preview unavailable");
       if (compose) requireThat(this.provider.compose && s?.signIn && data.confirm === true, "Confirm service action");
       requireThat(typeof request === "string" && /^[0-9a-f-]{36}$/.test(request), "Missing request ID");
       requireThat(typeof input === "string" && (draft || input.trim()) && input.length <= 16000, "Invalid input");
-      const { model, effort, title, baseBranch } = data;
+      const { model, effort, title, baseBranch, maxMinutes } = data;
       requireThat(title === undefined || (action === "run" && !id && typeof title === "string" &&
         title.length <= 100 && !/[\x00-\x1f\x7f]/.test(title)), "Invalid session title");
       requireThat(baseBranch === undefined || (action === "run" && !id && typeof baseBranch === "string" &&
         /^[a-zA-Z0-9_][a-zA-Z0-9._/-]{0,199}$/.test(baseBranch) && !/\.\.|\/\.|\/\/|[./]$|\.lock(\/|$)/.test(baseBranch)),
         "Invalid base branch");
-      const launch = JSON.stringify({ action, agent: id ? undefined : agent, model, effort, title, baseBranch, peers });
+      const launch = JSON.stringify({ action, agent: id ? undefined : agent, model, effort, title, baseBranch, peers, maxMinutes });
       const old = this.db.prepare("SELECT session,input,launch FROM tasks WHERE owner=? AND request=?").get(owner, request);
       if (old) {
         requireThat(old.input === input && (!id || old.session === id) && (old.launch === null || launch === old.launch), "Request ID conflict");
@@ -513,6 +549,11 @@ export class Sessions {
       }
       requireThat(s && Object.hasOwn(programs, s.agent), "Session or agent unavailable");
       if (action === "run") {
+        if (maxMinutes !== undefined) {
+          requireThat(s.signIn && typeof maxMinutes === "number" && Number.isInteger(maxMinutes) &&
+            maxMinutes >= 5 && maxMinutes <= 360, "Choose a task limit from 5 to 360 minutes");
+          s.maxMinutes = maxMinutes;
+        }
         const selected = model === undefined ? s.model ?? "" : model;
         const level = effort === undefined ? (model === undefined ? s.effort ?? "" : "") : effort;
         requireThat(typeof selected === "string" && typeof level === "string" &&
@@ -580,8 +621,10 @@ export class Sessions {
       }
       // Never elevate an existing checkpoint when an operator enables development.
       const program: Program = startApp ? { start: [] } : compose ? { start: compose }
-        : { ...programs[session.agent], model: session.model, effort: session.effort, trustedDevelopment: session.trustedDevelopment };
-      const run = () => this.run(session, request, input, program, repo?.size, !!compose, startApp);
+        : { ...programs[session.agent], maxMinutes: session.maxMinutes, model: session.model, effort: session.effort, trustedDevelopment: session.trustedDevelopment };
+      if (program.signIn) this.turns.set(session.id, new Turn(request, this.now));
+      const run = () => this.run(session, request, input, program, repo?.size, !!compose, startApp)
+        .finally(() => this.turns.delete(session.id));
       if (program.signIn === "codex-member" || (session.peers && program.signIn)) {
         // Wait before allocating compute or issuing Git credentials. Only one
         // CLI per saved sign-in may hold the renewable login at a time.
@@ -645,5 +688,6 @@ function codexLogin(s: Session) {
 function summary(s: Session) {
   const { id, title, agent, status, version, changed } = s;
   return { id, title, agent, status, version, changed, ...(s.peers && { peers: true }), ...(s.model && { model: s.model }),
+    ...(s.signIn && { maxMinutes: s.maxMinutes ?? (s.trustedDevelopment && s.repository ? 360 : 10) }),
     ...(s.effort && { effort: s.effort }), ...(s.baseBranch && { baseBranch: s.baseBranch }), ...((s.signIn || s.repository) && { privateCheckpoint: true }) };
 }

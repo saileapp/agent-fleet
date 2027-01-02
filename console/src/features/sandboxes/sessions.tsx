@@ -16,6 +16,9 @@ export interface Session {
   title: string;
   model?: string;
   effort?: string;
+  maxMinutes?: number;
+  turn?: { request: string; started?: number; lastSave?: number; quiet: boolean; cancelling: boolean;
+    gitWarning: boolean; leaseWarning: boolean; saveWarning: boolean };
   baseBranch?: string;
   agent: string;
   version: number;
@@ -77,6 +80,7 @@ export function SandboxProvider({ children, standalone = false }: { children: Re
   const ready = useTenantStore(s => s.resolved && !s.notProvisioned && (!s.showPicker || (standalone && !!s.tenant)));
   const [catalog, setCatalog] = useState<(Catalog & { scope: string }) | null>(null);
   const [tick, setTick] = useState(0);
+  const notified = useRef(new Set<string>());
   const refresh = useCallback(() => setTick(n => n + 1), []);
   useEffect(() => {
     if (!ready) { setCatalog(null); return; }
@@ -90,6 +94,14 @@ export function SandboxProvider({ children, standalone = false }: { children: Re
         if (!list || !Array.isArray(list.sessions) || !list.agents?.length) {
           setCatalog(null);
           return;
+        }
+        for (const { turn } of list.sessions) {
+          if (!turn?.quiet || turn.cancelling || notified.current.has(turn.request)) continue;
+          notified.current.add(turn.request);
+          if ("Notification" in window && Notification.permission === "granted") {
+            try { new Notification(t("sandbox.quiet_hint"), { tag: "fleet-" + turn.request }); }
+            catch { /* Mobile browsers may only support service worker notifications. */ }
+          }
         }
         setCatalog({ ...list, scope });
         if (list.sessions.some(active)) delay = 2500;
@@ -191,7 +203,7 @@ export function SandboxRail({ onOpen = open }: { onOpen?: (id: string | null) =>
             <span className="sess-l1">{s.title}
               {access.profiles?.[s.agent] && <small className="sb-row-model">{s.model || s.agent}{s.baseBranch && " · " + s.baseBranch}{s.effort && " · " + s.effort}</small>}
             </span>
-            <small>{label(s)}</small>
+            <small>{s.turn?.quiet ? tr("sandbox.quiet") : label(s)}</small>
           </Button>
         </div>;
       })}

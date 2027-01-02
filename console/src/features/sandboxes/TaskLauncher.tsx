@@ -15,6 +15,19 @@ export interface Profile {
 }
 
 type Engine = Profile["engine"];
+export function TaskLimit({ minutes, choose }: { minutes: number; choose: (value: number) => void }) {
+  const tr = useT();
+  const options = [...new Set([5, 10, 30, 60, 120, 240, 360, minutes])].sort((a,b) => a-b);
+  return <label className="ui-field">
+    <span className="ui-field-label">{tr("sandbox.task_limit")}</span>
+    <select value={minutes} onChange={event => choose(Number(event.target.value))}>
+      {options.map(n => <option key={n} value={n}>
+        {n % 60 === 0 ? tr("sandbox.hours", { n: n / 60 }) : tr("sandbox.minutes", { n })}
+      </option>)}
+    </select>
+  </label>;
+}
+
 export interface Selection { model: string; effort: string }
 const engines: Engine[] = ["codex", "claude", "gemini", "shell", "command"];
 const auto = { model: "", effort: "" };
@@ -102,6 +115,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
     return initial ? { [JSON.stringify([initial.repository ?? "", initial.engine])]: agent } : {};
   });
   const [choices, setChoices] = useState<Record<string, Selection>>({});
+  const [minutes, setMinutes] = useState<number>();
   const [peers, setPeers] = useState(false);
   const [task, setTask] = useState("");
   const [command, setCommand] = useState("");
@@ -122,6 +136,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
   const accounts = group.filter(k => profiles[k].engine === kind);
   const compute = access.computeByAgent?.[agent] ?? access.compute;
   const selection = choices[agent] ?? restored(access, agent);
+  const timed = kind !== "shell" && kind !== "command";
   const unavailable = kind === "gemini" && !access.googleConnected;
   const select = (name: string) => {
     setPeers(false);
@@ -157,6 +172,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
     if (!canSubmit) return;
     const body = { action: "run", agent, input, title: title.trim() || undefined,
       baseBranch: repo ? branch.trim() || undefined : undefined, ...selection,
+      ...(timed && minutes && { maxMinutes: minutes }),
       ...(current.peers && peers && { peers: true }) };
     const key = JSON.stringify(body);
     if (pending.current?.key !== key) pending.current = { key, request: crypto.randomUUID() };
@@ -220,6 +236,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
       </details>}
       <ModelFields access={access} agent={agent} value={selection}
         onChange={next => setChoices({ ...choices, [agent]: next })} />
+      {timed && <TaskLimit minutes={minutes ?? (current.development && repo ? 360 : 10)} choose={setMinutes} />}
       {current.peers && <AgentSharing checked={peers} toggle={setPeers} />}
       <label className="ui-field sb-task-text">
         <span className="ui-field-label">{shell ? tr("sandbox.command") : tr("sandbox.task")}</span>

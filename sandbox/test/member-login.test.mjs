@@ -384,7 +384,7 @@ test("first Claude timeout stays failed but the next turn resumes its exact ID a
   const agent={signIn:"claude-member",secret:"TEST_CLAUDE",start:["claude"],trustedDevelopment:true};
   const conversation=randomUUID();
   const dispatch=data=>sessions.dispatch("a",{agent},data);
-  const start=id=>dispatch({action:"run",agent:"agent",input:"test",request:randomUUID(),id});
+  const start=id=>dispatch({action:"run",agent:"agent",input:"test",request:randomUUID(),id,maxMinutes:30});
   const create=provider.create;
   provider.create=async lease=>{
     const m=await create(lease);
@@ -408,4 +408,158 @@ test("first Claude timeout stays failed but the next turn resumes its exact ID a
   start(id);
   await sessions.drain();
   assert.deepEqual(machines[1].argv.slice(-4),["claude",conversation,"","development"]);
+});
+
+
+test("a six hour development turn checkpoints, renews and warns without replaying", async t => {
+  t.mock.timers.enable({apis:["Date","setInterval","setTimeout"],now:1000000});
+  const {provider,sessions,send,run,calls,checkpoints}=sharedFixture(t);
+  provider.renewable=true;
+  let renewals=0, seconds=0, sample="A";
+  const create=provider.create;
+  const gate=Promise.withResolvers();
+  provider.gate=gate.promise;
+  provider.create=async lease=>{
+    const m=await create(lease);
+    const execute=m.run;
+    m.renew=async duration=>{renewals++;return Date.now()+duration*1000;};
+    m.run=async cmd=>{
+      if (cmd.argv[3]==="progress") return {exit:0,output:sample};
+      if (cmd.argv[3]==="task") seconds=cmd.seconds;
+      return execute(cmd);
+    };
+    return m;
+  };
+  const id=run("claude");
+  const read=()=>send({action:"get",id});
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  await flush();
+  assert.equal(seconds,21600);
+  for(let i=1;i<360;i++) {
+    t.mock.timers.tick(60000);
+    await flush();
+    if(i===17) {
+      assert.equal(read().turn.quiet,true);
+      sample="B";
+    }
+    if(i===18) assert.equal(read().turn.quiet,false);
+    if(i===31) {
+      assert.equal(read().status,"running");
+      assert.equal(read().version,2);
+      assert.ok(read().turn.lastSave);
+      assert.throws(()=>run("claude",{id}),/busy/);
+    }
+  }
+  assert.ok(renewals>=10);
+  assert.equal(read().version,23);
+  gate.resolve();
+  await sessions.drain();
+  assert.equal(read().status,"ready");
+  assert.equal(read().version,24);
+  assert.equal(read().turn,undefined);
+  assert.equal(checkpoints.length,24);
+  assert.equal(calls.length,1);
+  t.mock.timers.tick(15*60000);
+  sessions.sweep();
+  await sessions.drain();
+  assert.equal(read().status,"sleeping");
+});
+
+test("only the current task can be cancelled and the next one retains the limit", async t => {
+  const {provider,sessions,send,run}=sharedFixture(t);
+  for (const maxMinutes of [0,1,361,"60",6.2]) assert.throws(()=>run("claude",{maxMinutes}),/limit/);
+  const create=provider.create;
+  let attempts=0;
+  provider.create=async lease=>{
+    const m=await create(lease);
+    const exec=m.run;
+    m.run=async cmd=>{
+      if(cmd.argv[3]==="task"){
+        assert.equal(cmd.seconds,7200);
+        if(++attempts===1) {
+          await new Promise(resolve=>cmd.signal.addEventListener("abort",resolve,{once:true}));
+          return {exit:130,output:"cancelled"};
+        }
+      }
+      return exec(cmd);
+    };
+    return m;
+  };
+  const request=randomUUID();
+  const id=run("claude",{maxMinutes:120,request});
+  await new Promise(resolve=>setImmediate(resolve));
+  const cancel={action:"cancel",id,request};
+  assert.throws(()=>send({...cancel,request:randomUUID()}),/no longer active/);
+  send(cancel);
+  await sessions.drain();
+  const first=send({action:"get",id});
+  assert.equal(first.version,1);
+  assert.equal(first.tasks[0].exit,130);
+  assert.equal(first.maxMinutes,120);
+  run("claude",{id});
+  assert.throws(()=>send(cancel),/no longer active/);
+  await sessions.drain();
+  assert.equal(attempts,2);
+  assert.equal(send({action:"get",id}).tasks[1].exit,0);
+});
+
+test("an unsuccessful periodic save retains the last checkpoint and retries", async t=>{
+  t.mock.timers.enable({apis:["Date","setInterval","setTimeout"],now:1000000});
+  const {provider,sessions,send,run}=sharedFixture(t);
+  const gate=Promise.withResolvers();
+  provider.gate=gate.promise;
+  const create=provider.create;
+  let saves=0;
+  provider.create=async lease=>{
+    const m=await create(lease);
+    const exec=m.run;
+    m.run=async cmd=>{
+      if(cmd.argv[0]==="tar" && ++saves===2) throw Error("file changed");
+      return exec(cmd);
+    };
+    return m;
+  };
+  const id=run("claude");
+  const read=()=>send({action:"get",id});
+  const tick=async n=>{t.mock.timers.tick(n*60000);await new Promise(resolve=>setImmediate(resolve));};
+  await tick(0);
+  await tick(15);
+  assert.equal(read().version,1);
+  await tick(15);
+  assert.equal(read().turn.saveWarning,true);
+  assert.equal(read().version,1);
+  await tick(5);
+  assert.equal(read().version,2);
+  assert.equal(read().turn.saveWarning,false);
+  gate.resolve();
+  await sessions.drain();
+});
+
+test("a provider outage stops the turn with time to save", async t=>{
+  t.mock.timers.enable({apis:["Date","setInterval","setTimeout"],now:1000000});
+  const {provider,sessions,send,run}=sharedFixture(t);
+  provider.renewable=true;
+  const create=provider.create;
+  provider.create=async lease=>{
+    const machine=await create(lease);
+    machine.renew=async()=>{throw Error("outage");};
+    const exec=machine.run;
+    machine.run=async cmd=>{
+      if(cmd.argv[3]!=="task") return exec(cmd);
+      await new Promise(resolve=>cmd.signal.addEventListener("abort",resolve,{once:true}));
+      return {exit:130,output:"cancelled"};
+    };
+    return machine;
+  };
+  const id=run("claude");
+  const tick=async n=>{t.mock.timers.tick(n*60000);await new Promise(resolve=>setImmediate(resolve));};
+  await tick(0);
+  await tick(26);
+  assert.equal(send({action:"get",id}).turn.leaseWarning,true);
+  await tick(26);
+  await sessions.drain();
+  const state=send({action:"get",id});
+  assert.equal(state.status,"ready");
+  assert.equal(state.tasks[0].exit,124);
+  assert.match(state.tasks[0].output,/extend sandbox/);
 });

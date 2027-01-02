@@ -1,4 +1,4 @@
-import { AgentSharing, TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
+import { TaskLimit, AgentSharing, TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { MarkdownView } from "../viewer/MarkdownView.tsx";
 import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from "react";
@@ -59,6 +59,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const [agent, setAgent] = useState(agents[0]);
   const [peers, setPeers] = useState(false);
   const [input, setInput] = useState("");
+  const [minutes, setMinutes] = useState<number>();
   const [selection, setSelection] = useState<Selection>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -120,6 +121,8 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       title: tr(action === "compose-up" ? "sandbox.start_services" : "sandbox.stop_services"),
       body: tr("sandbox.compose_warning"), confirmLabel: tr("sandbox.confirm"),
     })) return;
+    if (action === "cancel" && !await confirm({ title: tr("sandbox.cancel_task"), danger: true,
+      body: tr("sandbox.cancel_hint"), confirmLabel: tr("sandbox.cancel_task") })) return;
     if (action === "discard" && !await confirm({ title: tr("sandbox.discard_title"), danger: true,
       body: tr("sandbox.discard_hint"), confirmLabel: tr("sandbox.discard") })) return;
     if (!current()) return;
@@ -137,20 +140,20 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         return;
       }
       if (action === "run" || compose || action === "start-app") {
-        const options = action === "run" ? { input, ...selection, ...(peers && !session?.peers && { peers: true }) } : {};
+        const options = action === "run" ? { input, ...selection, ...(minutes && { maxMinutes: minutes }), ...(peers && !session?.peers && { peers: true }) } : {};
         const key = JSON.stringify([action, id, agent, options]);
         if (retry.current?.key !== key) retry.current = { key, request: crypto.randomUUID() };
         const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : options), request: retry.current.request });
         if (!current()) return;
         retry.current = null;
         follow.current = true;
-        if (action === "run") { setInput(""); setSelection(undefined); setPeers(false); }
+        if (action === "run") { setInput(""); setSelection(undefined); setMinutes(undefined); setPeers(false); }
         const store = useLayoutStore.getState();
         const view = viewById(store.layout, paneId);
         if (!id && view?.content.kind === "sandbox" && !view.content.sandboxId) {
           store.setPaneTarget(paneId, sandboxTarget(result.id));
         }
-      } else await request({ action, id });
+      } else await request({ action, id, ...(action === "cancel" && { request: session?.turn?.request }) });
       if (current()) { refresh(); setTick(t => t + 1); }
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
@@ -199,6 +202,19 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         {session.version > 0 && !session.privateCheckpoint && <IconButton disabled={busy} label={tr("sandbox.download")} icon="cloud-download" onClick={() => act("export")} />}
       </>}
     </div>
+    {session?.turn && <div className="sb-toolbar" role="status">
+      {session.maxMinutes && <span>{tr("sandbox.task_limit")} · {tr("sandbox.minutes", { n: session.maxMinutes })}</span>}
+      {session.turn.lastSave && <span>{tr("sandbox.saved_at", { time: new Date(session.turn.lastSave).toLocaleTimeString() })}</span>}
+      {session.turn.quiet && <strong role="alert">{tr("sandbox.quiet_hint")}</strong>}
+      {session.turn.leaseWarning && <strong role="alert">{tr("sandbox.lease_warning")}</strong>}
+      {session.turn.gitWarning && <strong role="alert">{tr("sandbox.git_warning")}</strong>}
+      {session.turn.saveWarning && <strong role="alert">{tr("sandbox.save_warning")}</strong>}
+      <span className="sb-fill" />
+      {["starting","running"].includes(session.status) && <Button small variant="danger"
+        disabled={busy || session.turn.cancelling} onClick={() => act("cancel")}>
+        {tr(session.turn.cancelling ? "sandbox.cancelling" : "sandbox.cancel_task")}
+      </Button>}
+    </div>}
     <div className="sb-history" ref={history} onScroll={({ currentTarget: el }) => {
       follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 40;
     }}>
@@ -235,6 +251,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       <Button small onClick={() => { setError(""); setTick(t => t + 1); refresh(); }}>{tr("sandbox.refresh")}</Button>
     </div>}
     {canRun && <form className="sb-composer" onSubmit={e => { e.preventDefault(); if (input.trim()) void act("run"); }}>
+      {session?.maxMinutes && <TaskLimit minutes={minutes ?? session.maxMinutes} choose={setMinutes} />}
       {session && <ModelFields access={access} agent={session.agent} onChange={setSelection}
         value={selection ?? { model: session.model ?? "", effort: session.effort ?? "" }} />}
       {session && profile?.peers && !session.peers && <AgentSharing checked={peers} toggle={setPeers}

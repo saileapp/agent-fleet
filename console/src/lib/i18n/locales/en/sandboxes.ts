@@ -1,6 +1,18 @@
 import type { sandboxes as jaSandboxes } from "../ja/sandboxes.ts";
 
 export const sandboxes: Record<keyof typeof jaSandboxes, string> = {
+  "sandbox.task_limit": "Time limit per message",
+  "sandbox.hours": "{n} h",
+  "sandbox.minutes": "{n} min",
+  "sandbox.saved_at": "Checkpoint saved at {time}",
+  "sandbox.cancel_task": "Cancel task",
+  "sandbox.cancel_hint": "Stop this task and save the current files? Completed actions won’t be undone.",
+  "sandbox.cancelling": "Stopping…",
+  "sandbox.quiet": "Check progress",
+  "sandbox.quiet_hint": "No activity detected for 15 minutes. The task may still be working.",
+  "sandbox.lease_warning": "Sandbox renewal failed. Retrying.",
+  "sandbox.git_warning": "GitHub access renewal failed. Retrying.",
+  "sandbox.save_warning": "Checkpoint failed. Retrying in 5 minutes.",
   "sandbox.peers": "Let Codex, Claude and Gemini call each other",
   "sandbox.peers_hint": "For the rest of this session, code in this sandbox can access all three logins. Tasks sharing the primary ChatGPT login run one at a time.",
   "sandbox.peers_sleep": "Choose Sleep first to attach the Claude login on the next start. Sleep stops previews and removes local containers and volumes.",

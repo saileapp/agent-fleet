@@ -95,17 +95,57 @@ export function gitEnv(path: string, name: string) {
 }
 
 export async function withRepository<T>(machine: Machine, repo: Repository, authorize: Authorize,
-  branch: string | undefined, task: (env: Record<string, string>, scrub: (text: string) => string) => Promise<T>, baseBranch?: string) {
+  branch: string | undefined, task: (env: Record<string, string>, scrub: (text: string) => string) => Promise<T>, baseBranch?: string,
+  onRenewal?: (failed: boolean) => void) {
   repositoryId(repo);
   const folder = "/tmp/fleet-git-" + randomUUID();
   const path = folder + "/helper";
   const env = gitEnv(path, repo.name);
-  const { token, revoke } = await authorize(repo);
+  let grant = await authorize(repo);
+  const masks = new Set<string>();
+  const remember = (token: string) => {
+    masks.add(token);
+    masks.add(Buffer.from("x-access-token:" + token).toString("base64"));
+  };
+  remember(grant.token);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let refreshing: Promise<void> | undefined;
+  let closed = false;
+  const retire = async (old: typeof grant) => {
+    try { await old.revoke(); } catch { console.warn("GitHub installation token revocation unconfirmed"); }
+  };
+  const schedule = (minutes: number) => {
+    if (closed) return;
+    timer = setTimeout(() => {
+      refreshing = rotate().then(() => {
+        onRenewal?.(false);
+        schedule(45);
+      }, () => {
+        onRenewal?.(true);
+        schedule(2);
+      });
+    }, minutes * 60_000);
+  };
+  const rotate = async () => {
+    const next = await authorize(repo);
+    remember(next.token);
+    try {
+      // Machine.put replaces the file atomically within a 0700 directory.
+      await machine.put(path + ".token", Buffer.from(next.token));
+    } catch (error) {
+      await retire(next);
+      throw error;
+    }
+    const old = grant;
+    grant = next;
+    if (old.token !== next.token) await retire(old);
+  };
   try {
     if ((await machine.run({ argv: ["mkdir", "-m", "700", folder], seconds: 10 })).exit)
       throw Error("Could not create private credential directory");
     await machine.put(path, Buffer.from(helper));
-    await machine.put(path + ".token", Buffer.from(token));
+    await machine.put(path + ".token", Buffer.from(grant.token));
+    schedule(45);
     const result = await machine.run({
       argv: ["sh", "-ec", [
         'umask 077', 'chmod 700 "$1"', 'chmod 600 "$1.token"',
@@ -122,13 +162,17 @@ export async function withRepository<T>(machine: Machine, repo: Repository, auth
       env: { ...env, HOME: "/var/tmp/fleet/home" }, cwd: "/var/tmp/fleet/work", seconds: 240,
     });
     if (result.exit !== 0) throw Error("Repository setup failed");
-    const auth = Buffer.from("x-access-token:" + token).toString("base64");
-    return await task(env, text => text.replaceAll(token, "[redacted]").replaceAll(auth, "[redacted]"));
+    return await task(env, text => {
+      for (const mask of masks) text = text.replaceAll(mask, "[redacted]");
+      return text;
+    });
   } finally {
-    const [revoked, removed] = await Promise.allSettled([
-      revoke(), machine.run({ argv: ["rm", "-rf", "--", folder], seconds: 15 }),
+    closed = true;
+    clearTimeout(timer);
+    await refreshing;
+    const [, removed] = await Promise.allSettled([
+      retire(grant), machine.run({ argv: ["rm", "-rf", "--", folder], seconds: 15 }),
     ]);
-    if (revoked.status === "rejected") console.warn("GitHub installation token revocation unconfirmed");
     if (removed.status === "rejected" || removed.value.exit) throw Error("Credential cleanup failed");
   }
 }

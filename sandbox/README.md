@@ -431,7 +431,7 @@ on completion, cancellation or timeout. No profile disk is needed.
 
 Fleet stores the selected model and encrypted personal login in
 `google.sqlite` alongside the broker database. Each turn receives its
-own copy. Fleet removes the token before taking the checkpoint. A late
+own copy. Fleet excludes the token from live saves and removes it before the final save. A late
 task cannot replace a newer refresh token or undo a disconnect.
 Native CLI history remains in the encrypted session checkpoint. If
 Google requires a new sign-in, reconnect and start a new session.
@@ -501,11 +501,29 @@ member's credentials or existing worker login are imported.
 - Check provider quotas and cost limits before increasing capacity. The
   broker transfers one checkpoint at a time to bound memory usage. Commands
   can run concurrently, subject to any shared login restrictions.
-- Tasks have a 10-minute timeout, extended to 30 minutes for trusted Claude
-  development turns. Claude and Gemini stop 50 seconds early so the runner
-  can report a timeout (exit 124). When a first Claude turn times out with
-  a transcript, Fleet saves its exact ID for the next message. Review the
-  checkpoint before continuing. Fleet never automatically replays a task.
+- **Time limit per message** applies to each AI turn in a session, including
+  later MCP messages. Choose 5 to 360 minutes with `maxMinutes` on a run.
+  Trusted development repositories default to six hours. Other AI turns
+  default to ten minutes. Shell and Compose commands stay at ten minutes.
+  The clock starts with the CLI command. Claude and Gemini reserve the last
+  50 seconds to report a timeout (exit 124). Longer runs can increase spend.
+- **Cancel task** targets the request ID of the current turn. Cancellation
+  during setup or while waiting for a login prevents the CLI from starting.
+  A running process is stopped before the final save. Cancellation does
+  not undo external actions. Check the saved state before sending the next
+  message. No automatic replay occurs. MCP stop still sleeps after the turn.
+- The broker attempts an encrypted checkpoint every 15 minutes during AI
+  work, retries failed saves after five minutes and saves again at the end.
+  A live archive can contain in-progress edits. This is file recovery, not
+  an atomic snapshot of a running database. The previous complete checkpoint
+  remains usable until all parts of its replacement have been saved.
+- The open console warns after 15 minutes without a change in CLI output
+  or observed transcript metadata. Browser notifications require existing
+  permission. Quiet builds can trigger this warning. Fleet never ends a
+  task solely because it is quiet.
+- The broker refreshes GitHub installation tokens for the original grant
+  every 45 minutes and retries failures every two minutes. It revokes the
+  old grant after swapping the helper file. This cannot add permissions.
 - Fleet stores the input, exit status and last
   32 KiB of combined output. The UI loads 20 tasks per page.
 - After each completed command, including a nonzero exit, Fleet atomically
@@ -519,7 +537,10 @@ member's credentials or existing worker login are imported.
 - Idle cleanup runs every 30 seconds and releases ready machines after 15
   minutes. Archive also releases compute. Reopening restores on the next task.
   Default Daytona machines request 1 CPU, 2 GiB RAM, 10 GiB disk and deletion after
-  one hour. Fleet rotates before a task if too little time remains.
+  one hour. While an AI command runs, Fleet renews the one-hour lifetime
+  when 35 minutes remain. If renewal fails and only eight minutes remain,
+  Fleet stops the command to make time for saving. A broker outage leaves
+  the last server-side deletion deadline in force.
 - A failed save keeps the previous checkpoint. Retry saving before the
   provider deadline or discard unsaved work. An interrupted task may have
   external effects. Inspect them before discarding or resubmitting.

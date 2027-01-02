@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { githubApp, repositoryId, gitEnv, helper } from "../src/repository.ts";
+import { githubApp, repositoryId, gitEnv, helper, withRepository } from "../src/repository.ts";
 import { Sessions } from "../src/sessions.ts";
 
 const repo = { name: "fixture/project", installation: 123 };
@@ -166,4 +166,38 @@ test("real Git branches, commits, staged and dirty files survive a machine repla
   assert.equal(issued, 4);
   assert.equal(revoked, issued);
   assert.equal(db.prepare("SELECT count(*) AS n FROM repository_parts").get().n, 1);
+});
+
+test("long turns renew the same repository grant, scrub every token and stop renewal on completion", async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const revoked=[],tokens=[],warnings=[];
+  let calls=0;
+  const authorize=async r=>{
+    assert.equal(r,repo);
+    if(++calls===2) throw Error("temporary outage");
+    const token=randomUUID();
+    return {token,revoke:async()=>{revoked.push(token);}};
+  };
+  const machine={run:async()=>({exit:0,output:""}),put:async(path,data)=>{
+    if(path.endsWith(".token")) tokens.push(data.toString());
+  }};
+  const tick=async n=>{t.mock.timers.tick(n*60000); await new Promise(resolve=>setImmediate(resolve));};
+  await withRepository(machine,repo,authorize,undefined,async (_,scrub)=>{
+    await tick(45);
+    assert.equal(tokens.length,1);
+    assert.equal(revoked.length,0);
+    await tick(2);
+    for(let i=0;i<6;i++) await tick(45);
+    assert.equal(tokens.length,8);
+    assert.deepEqual(revoked,tokens.slice(0,-1));
+    assert.equal(warnings[0],true);
+    assert.equal(warnings[1],false);
+    for(const token of tokens) {
+      assert.equal(scrub(token),"[redacted]");
+      assert.equal(scrub(Buffer.from("x-access-token:"+token).toString("base64")),"[redacted]");
+    }
+  },undefined,x=>warnings.push(x));
+  assert.deepEqual(revoked,tokens);
+  await tick(120);
+  assert.equal(calls,9);
 });

@@ -41,7 +41,46 @@ function machine(s: Sandbox, lease: Lease, setup?: string, prebuilt = false): Ma
       if (!link.token) throw Error("Expected a private preview");
       return link;
     },
-    async run({ argv, seconds, cwd, env }) {
+    async renew(seconds) {
+      const policy = await s.updateLifecyclePolicy({ timeoutSeconds: seconds, onTimeout: "delete" });
+      const until = Date.parse(policy.timeoutAt ?? "");
+      if (policy.onTimeout !== "delete" || !Number.isFinite(until) ||
+        Math.abs(until - Date.now() - seconds * 1000) > 30_000) throw Error("Lease renewal unconfirmed");
+      return until;
+    },
+    async run({ argv, seconds, cwd, env, signal }) {
+      if (signal) {
+        const cancelled = { exit: 130, output: "Task cancelled. Check saved work before continuing." };
+        if (signal.aborted) return cancelled;
+        // Aborting exec only ends the HTTP request. Stop the exact process
+        // tree and wait for termination before returning account credentials.
+        const handle = await s.process.start({ argv }, { cwd, env, executionTimeoutSeconds: seconds });
+        const stop = () => {
+          void handle.kill({ signal: "TERM", escalateAfterSeconds: 5 }).catch(async () => {
+            await handle.kill({ signal: "KILL" }).catch(() => {});
+          });
+        };
+        signal.addEventListener("abort", stop, { once: true });
+        try {
+          if (signal.aborted) stop();
+          const end = await handle.wait({ timeoutSeconds: seconds + 30 });
+          if (end.reason === "timed_out" && (await handle.get()).state !== "terminal") {
+            await handle.kill({ signal: "KILL" });
+            await handle.wait({ timeoutSeconds: 15 });
+            if ((await handle.get()).state !== "terminal") throw Error("Process still running");
+          }
+          if (signal.aborted) return cancelled;
+          if (end.reason === "timed_out") return { exit: 124, output: "Task time limit reached. Check saved work." };
+          let output = "", cursor: string | undefined;
+          for (let i = 0; i < 32; i++) {
+            const page = await handle.logs({ cursor });
+            output += page.items.map(item => item.data).join("");
+            if (page.eof) return { exit: end.exitCode ?? 1, output };
+            cursor = page.nextCursor;
+          }
+          throw Error("Task output exceeded capture limit");
+        } finally { signal.removeEventListener("abort", stop); }
+      }
       const result = await s.exec({ argv }, {
         cwd: cwd ?? (lease.unprivileged ? "/tmp" : undefined), env, executionTimeoutSeconds: seconds, timeoutSeconds: seconds + 15,
       });
@@ -56,6 +95,7 @@ function machine(s: Sandbox, lease: Lease, setup?: string, prebuilt = false): Ma
 
 export class DaytonaProvider implements Provider {
   readonly name = "daytona-v2";
+  readonly renewable = true;
   readonly projectSecrets = true;
   readonly resources;
   readonly fullStackResources = { cpu: 4, memoryMib: 12288, diskMib: 32768 };

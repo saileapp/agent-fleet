@@ -21,7 +21,7 @@ export function nativeProfile(program: Program, owner: string, assigned: Map<str
 // Runs *inside* the sandbox. Keep
 // diagnostics, account details and raw JSON out of the broker and live tail.
 // Each session resumes by explicit ID, even if another ran more recently.
-export function nativeRunner(seconds: number) {
+export function nativeRunner(seconds: number, reserved?: string) {
   return String.raw`
 const {readFileSync} = require("node:fs");
 const {spawnSync} = require("node:child_process");
@@ -63,7 +63,7 @@ if (mode === "development") {
 }
 // Reserve the ID before launch. On timeout there is no JSON result, and
 // other Claude processes in a shared checkout can own more recent sessions.
-const fresh = claude && !previous ? require("node:crypto").randomUUID() : "";
+const fresh = claude && !previous ? (${JSON.stringify(reserved ?? "")} || require("node:crypto").randomUUID()) : "";
 if (fresh) args.push("--session-id", fresh);
 if (previous) args.push(claude ? "--resume" : "--conversation", previous);
 if (claude) {

@@ -26,13 +26,13 @@ function Shell() {
     {view?.content.kind === "sandbox" && <SandboxPane paneId={view.id} id={view.content.sandboxId} />}
   </>;
 }
-async function mount(enabled = true, device = false, previews = false, launcher = false, older = false) {
+async function mount(enabled = true, device = false, previews = false, launcher = false, older = false, running = false) {
   g.IS_REACT_ACT_ENVIRONMENT = true;
   setLocale("en");
   useTenantStore.setState({ tenant: "test", resolved: true, notProvisioned: false, showPicker: false });
   useWorkspaceStore.setState({ state: "stopped" });
   useLayoutStore.getState().initSinglePane({ kind: "home" }, null, null, "split");
-  let status = "";
+  let status = running ? "running" : "";
   const requests: Record<string, unknown>[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     if (!String(url).endsWith("api/sandbox-sessions")) return Response.json({});
@@ -42,7 +42,7 @@ async function mount(enabled = true, device = false, previews = false, launcher 
     const preview = previews ? (status === "ready"
       ? { state: "ready", app: "https://app.example.org", mail: "https://mail.example.org" }
       : { state: "off" }) : undefined;
-    const session = { id, preview, title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
+    const session = { id, preview, ...(running && {maxMinutes:120, turn:{request:"latest",quiet:true}}), title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
     if (body.action === "list") return Response.json({
       ...(launcher && {
         agents: ["device", "dev", "second", "assistant", "terminal"],
@@ -210,6 +210,13 @@ it("starts a named task from the Start dialog and keeps the prompt away from she
     combo.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
   });
   expect(combo.value).toBe("alpha");
+  const limit = [...document.querySelectorAll<HTMLSelectElement>(".sb-task select")].find(s =>
+    [...s.options].some(opt => opt.value === "360"))!;
+  expect(limit.value).toBe("360");
+  await act(async () => {
+    limit.value = "120";
+    limit.dispatchEvent(new Event("change", {bubbles:true}));
+  });
   const effort = document.querySelector<HTMLSelectElement>(".sb-model-fields select")!;
   await act(async () => {
     effort.value = "high";
@@ -220,7 +227,7 @@ it("starts a named task from the Start dialog and keeps the prompt away from she
   await type(fields[1], "feature/one");
   await click("Start task");
   expect(requests.filter(r => r.action === "run")).toMatchObject([{
-    agent:"dev", title:"Named task", input:"Explain the project", model:"alpha", effort:"high", baseBranch:"feature/one",
+    agent:"dev", maxMinutes:120, title:"Named task", input:"Explain the project", model:"alpha", effort:"high", baseBranch:"feature/one",
   }]);
   expect(activePane(useLayoutStore.getState().layout)?.content).toEqual({ kind:"sandbox", sandboxId:id });
 });
@@ -269,4 +276,15 @@ it("requires a fresh opt-in for sharing when the selected profile changes", asyn
   });
   await click("Start task");
   expect(requests.find(r => r.action === "run")).toMatchObject({ agent: "assistant", input: "review", peers: true });
+});
+
+it("warns about a quiet turn and sends cancellation for the displayed request only", async () => {
+  history.replaceState({}, "", "/?sandbox="+id);
+  const requests=await mount(true,true,false,false,false,true);
+  expect(host.textContent).toContain("No activity detected");
+  await click("Cancel task");
+  expect(requests.some(r=>r.action==="cancel")).toBe(false);
+  const confirm=[...document.querySelectorAll("button")].filter(b=>b.textContent?.trim()==="Cancel task").at(-1)!;
+  await act(async()=>confirm.click());
+  expect(requests.find(r=>r.action==="cancel")).toMatchObject({id,request:"latest"});
 });

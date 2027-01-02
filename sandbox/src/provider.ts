@@ -13,6 +13,7 @@ export interface Lease {
 export interface Run {
   argv: string[];
   seconds: number;
+  signal?: AbortSignal;
   cwd?: string;
   env?: Record<string, string>;
 }
@@ -23,6 +24,7 @@ export interface Result {
 export interface Machine {
   id: string;
   expires: number;
+  renew?(seconds: number): Promise<number>;
   prepare?(): Promise<void>;
   // Only for fresh machines, after checkout or checkpoint restoration.
   prepareRepository?(): Promise<void>;
@@ -34,6 +36,7 @@ export interface Machine {
 }
 export interface Provider {
   readonly name: string;
+  readonly renewable?: boolean;
   readonly compose?: boolean;
   readonly projectSecrets?: boolean;
   readonly resources?: { cpu: number; memoryMib: number; diskMib: number };

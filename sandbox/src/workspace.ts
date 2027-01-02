@@ -1,3 +1,4 @@
+import type { Turn } from "./turn.ts";
 import { isNative, nativeRunner } from "./native-profile.ts";
 import { randomUUID } from "node:crypto";
 import type { Machine } from "./provider.ts";
@@ -13,6 +14,7 @@ export interface Program {
   // Set by the broker only for a shared turn, after opening the Google login.
   peerModel?: string;
   effort?: string;
+  maxMinutes?: number;
   start: string[];
   resume?: string[];
   env?: Record<string, string>;
@@ -36,7 +38,8 @@ export function validateDevelopment(program: Program, devTools: boolean, image: 
 }
 
 export function taskSeconds(program: Program) {
-  return program.signIn === "claude-member" && program.trustedDevelopment ? 1800 : 600;
+  if (!program.signIn) return 600;
+  return (program.maxMinutes ?? (program.trustedDevelopment && program.repository ? 360 : 10)) * 60;
 }
 export const maxBytes = 32 * 1024 * 1024;
 // Prepare a cold machine before sending any private checkpoint to it.
@@ -136,10 +139,10 @@ export async function saveRepository(machine: Machine, write: (i: number, data: 
   }
 }
 
-export async function save(machine: Machine, privateSession = false) {
+export async function save(machine: Machine, privateSession = false, excludeLogin = false) {
   const path = "/tmp/checkpoint-" + randomUUID();
   try {
-    await pack(machine, path, privateSession);
+    await pack(machine, path, privateSession, excludeLogin);
     const data = await machine.get(path, maxBytes);
     if (!data.length || data.length > maxBytes) throw new Error("Checkpoint size invalid");
     return data;
@@ -149,7 +152,8 @@ export async function save(machine: Machine, privateSession = false) {
 }
 
 export async function execute(machine: Machine, program: Program, input: string, resume: boolean,
-  watch?: (read: () => Promise<string>) => void, privateSession = !!program.signIn, conversation?: string) {
+  watch?: (read: () => Promise<string>) => void, privateSession = !!program.signIn, conversation?: string,
+  turn?: Turn, reserved?: string) {
   const root = workspaceRoot(privateSession);
   const file = "/tmp/input-" + randomUUID();
   const native = isNative(program.signIn);
@@ -157,7 +161,7 @@ export async function execute(machine: Machine, program: Program, input: string,
   if (native && resume && !conversation) throw Error("Missing conversation ID");
   let argv = resume && program.resume ? program.resume : program.start;
   if (native) {
-    argv = ["node", "-e", nativeRunner(seconds), program.start[0], conversation ?? "", program.model ?? ""];
+    argv = ["node", "-e", nativeRunner(seconds, reserved), program.start[0], conversation ?? "", program.model ?? ""];
     if (program.trustedDevelopment || program.effort) argv.push(program.trustedDevelopment ? "development" : "");
     if (program.effort || program.peerModel) argv.push(program.effort ?? "");
     if (program.peerModel) argv.push("shared");
@@ -211,12 +215,28 @@ export async function execute(machine: Machine, program: Program, input: string,
     const part = await machine.run({ argv: ["tail", "-c", "32768", file + ".out"], seconds: 5 });
     return part.exit === 0 ? part.output.slice(-32768) : "";
   });
+  // Native JSON arrives only at exit. Sample file metadata, never logins,
+  // conversation contents or the prompt, to warn about quiet turns.
+  turn?.observe(async () => {
+    const sample = await machine.run({
+      argv: ["sh", "-c", [
+        'stat -c "%Y:%s" "$1.out" 2>/dev/null',
+        'for f in "$2"/.claude/projects/-var-tmp-fleet-work/*.jsonl "$2"/.gemini/antigravity-cli/conversations/* "$2"/.codex/sessions/*/*/*/*.jsonl; do',
+        '  if [ -f "$f" ]; then stat -c "%Y:%s" "$f"; fi',
+        'done | sort -rn | head -1',
+      ].join("\n"), "progress", file, root + "/home"], seconds: 8,
+    });
+    return sample.output.slice(0, 100);
+  });
   const result = await machine.run({
+    signal: turn?.controller.signal,
     argv: ["sh", "-c", script, "task", file, ...argv],
     env: { ...program.env, HOME: root + "/home",
       ...(program.peerModel && { FLEET_GEMINI_MODEL: program.peerModel }),
       ...((program.signIn === "codex-member" || program.peerModel) && { CODEX_HOME: root + "/home/.codex" }) }, cwd: root + "/work", seconds,
   });
+  if (turn?.leaseExpired && result.exit === 130)
+    return { exit: 124, output: "Could not extend sandbox lifetime. Stopped early to save work." };
   if (native && (result.exit === 0 || (program.signIn === "claude-member" && result.exit === 124))) {
     const match = /^([0-9a-f-]{36})\n/i.exec(result.output);
     if (match) return { exit: result.exit, output: result.output.slice(match[0].length), conversation: match[1] };
