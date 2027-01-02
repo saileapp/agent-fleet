@@ -10,20 +10,21 @@ import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
-import { active, label, request, sandboxTarget, useSandboxes, type Session } from "./sessions.tsx";
+import { AssistantContext, usageMarker } from "./SandboxAssistant.tsx";
+import { active, label, request, sandboxTarget, SandboxStart, useSandboxes, type Session } from "./sessions.tsx";
 
 interface Task { request: string; input: string; output: string | null; exit: number | null; created: number }
 interface Detail extends Session { tasks: Task[]; more?: boolean }
 
-function Exchange({ task, engine, agent, working }: {
-  task: Task; engine?: string; agent: string; working: boolean;
+function Exchange({ task, engine, agent, working, draft }: {
+  task: Task; engine?: string; agent: string; working: boolean; draft?: (text: string) => void;
 }) {
   const tr = useT();
   const output = task.output ?? "";
   const ai = engine === "claude" || engine === "gemini" || engine === "codex";
   // Only the text after the Codex usage footer is a completed assistant
   // message. Keep the preceding CLI transcript available verbatim.
-  const marker = engine === "codex" && task.exit === 0 && /\ntokens used\r?\n[\d,]+\r?\n(?=\S)/.exec(output);
+  const marker = task.exit === 0 && usageMarker(engine, output);
   const reply = marker ? output.slice(marker.index + marker[0].length) : output;
   const complete = ai && task.exit === 0 && (marker || engine !== "codex" || !/OpenAI Codex v/.test(output));
   const ts = new Date(task.created);
@@ -41,6 +42,7 @@ function Exchange({ task, engine, agent, working }: {
         <pre>{output || (task.exit === null ? tr(working ? "sandbox.working" : "sandbox.unknown") : tr("sandbox.silent"))}</pre>
         <small>{ts.toLocaleString()}{task.exit !== null && " · " + tr("sandbox.exit", { n: task.exit })}</small>
       </div>}
+    {draft && answer && <Button small variant="ghost" icon="add" onClick={() => draft(reply)}>{tr("sandbox.delegate")}</Button>}
   </div>;
 }
 interface Props { paneId: string; id: string | null; headerActions?: ReactNode }
@@ -74,6 +76,8 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const [peers, setPeers] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [input, setInput] = useState("");
+  const [draft, setDraft] = useState("");
+  const assistant = session?.origin === "assistant";
   const [minutes, setMinutes] = useState<number>();
   const [selection, setSelection] = useState<Selection>();
   const [busy, setBusy] = useState(false);
@@ -174,7 +178,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
     finally { setBusy(false); }
   }
 
-  const canRun = !id || (session && ["ready", "sleeping"].includes(session.status) && agents.includes(session.agent));
+  const canRun = !id || (session && (!assistant || access.profiles?.[session.agent]?.assistant) && ["ready", "sleeping"].includes(session.status) && agents.includes(session.agent));
   const selected = session?.agent ?? agent;
   const compute = access.computeByAgent?.[selected] ?? access.compute;
   const profile = access.profiles?.[selected];
@@ -209,7 +213,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
           <Button small variant="ghost" disabled={busy} onClick={() => act("start-app")}>
             {tr(session.preview.app ? "sandbox.refresh_app" : "sandbox.start_app")}
           </Button>}
-        {canRun && !shell && !session.preview && access.compose && session.privateCheckpoint && <>
+        {canRun && !assistant && !shell && !session.preview && access.compose && session.privateCheckpoint && <>
           <Button small variant="ghost" disabled={busy} onClick={() => act("compose-up")}>{tr("sandbox.start_services")}</Button>
           {session.status === "ready" && <Button small variant="ghost" disabled={busy} onClick={() => act("compose-down")}>{tr("sandbox.stop_services")}</Button>}
         </>}
@@ -252,6 +256,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       </Button>}
       {session?.tasks.map((task, i) => <Exchange key={task.request || task.created + "-" + i}
         task={task} engine={profile?.engine} agent={session.agent}
+        draft={assistant ? setDraft : undefined}
         working={i === session.tasks.length - 1 && active(session)} />)}
     </div>
     {lost && <div className="sb-toolbar">{tr("sandbox.lost")}
@@ -261,12 +266,15 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
     {error && <div className="sb-toolbar" role="alert">{error}
       <Button small onClick={() => { setError(""); setTick(t => t + 1); refresh(); }}>{tr("sandbox.refresh")}</Button>
     </div>}
-    {canRun && <form className="sb-composer" onSubmit={e => { e.preventDefault(); if (input.trim()) void act("run"); }}>
+    {draft && <SandboxStart seed={{prompt:draft, title:"", aiOnly:true}} onClose={() => setDraft("")} />}
+    {canRun && <form className="sb-composer" onSubmit={e => { e.preventDefault(); if (input.trim() && input.length <= 16000) void act("run"); }}>
       {optionsOpen && session?.maxMinutes && <TaskLimit minutes={minutes ?? session.maxMinutes} choose={setMinutes} />}
       {optionsOpen && session && <ModelFields access={access} agent={session.agent} onChange={setSelection}
         value={selection ?? { model: session.model ?? "", effort: session.effort ?? "" }} />}
       {optionsOpen && session && profile?.peers && !session.peers && <AgentSharing checked={peers} toggle={setPeers}
         disabled={busy} needsSleep={session.status === "ready" && profile.engine !== "claude"} />}
+      {assistant && <AssistantContext disabled={busy} append={text => setInput(t => [t,text].filter(Boolean).join("\n\n"))} />}
+      {input.length > 16000 && <small role="alert">{tr("sandbox.too_long")}</small>}
       <textarea aria-label={shell ? tr("sandbox.command") : tr("sandbox.message")} maxLength={16000} rows={3} value={input} disabled={busy}
         placeholder={shell ? tr("sandbox.enter") : tr("sandbox.send_message")} onChange={e => setInput(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
@@ -275,7 +283,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       <div>{session && !shell ? <Button small variant="ghost" icon="chevron-down" aria-expanded={optionsOpen} onClick={() => setOptionsOpen(!optionsOpen)}>
         {selection?.model || session.model || tr("sandbox.auto_model")} · {selection?.effort ?? session.effort ?? tr("sandbox.auto")}
       </Button> : <small>Ctrl / ⌘ + Enter</small>}
-        <Button variant="primary" icon="send" type="submit" disabled={busy || !input.trim()}>{shell ? tr("sandbox.run") : tr("sandbox.send")}</Button>
+        <Button variant="primary" icon="send" type="submit" disabled={busy || !input.trim() || input.length > 16000}>{shell ? tr("sandbox.run") : tr("sandbox.send")}</Button>
       </div>
     </form>}
   </div>;

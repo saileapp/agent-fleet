@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
+import { assistantTarget } from "../assistant/open.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane, allViews } from "../../layout/ops.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -103,9 +104,9 @@ function SessionPanes({ access }: { access: Access }) {
       const link = url.searchParams.get("sandbox") ?? url.searchParams.get("session");
       const ids = new Set(access.sessions.map(s => s.id));
       const latest = access.sessions.filter(s => s.status !== "archived").sort((a,b) => b.changed - a.changed)[0];
-      const target = sandboxTarget(link ? (ids.has(link) ? link : null) : latest?.id ?? null);
+      const target = link === "assistant" ? assistantTarget : sandboxTarget(link ? (ids.has(link) ? link : null) : latest?.id ?? null);
       const views = allViews(store.layout);
-      if (!views.length || views.some(v => v.content.kind !== "sandbox" || (v.content.sandboxId && !ids.has(v.content.sandboxId)))) {
+      if (!views.length || views.some(v => v.content.kind !== "assistant" && (v.content.kind !== "sandbox" || (v.content.sandboxId && !ids.has(v.content.sandboxId))))) {
         store.initSinglePane(target.content, null, null, store.layout.mode ?? "split");
       } else if (link) store.openTarget(target);
       setReady(true);
@@ -117,6 +118,7 @@ function SessionPanes({ access }: { access: Access }) {
     const url = new URL(location.href);
     url.searchParams.delete("session");
     if (current?.kind === "sandbox") url.searchParams.set("sandbox", current.sandboxId ?? "new");
+    else if (current?.kind === "assistant") url.searchParams.set("sandbox", "assistant");
     else url.searchParams.delete("sandbox");
     history.replaceState(history.state, "", url);
   }, [current, ready]);

@@ -12,6 +12,7 @@ import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { SandboxStartHost } from "./SandboxConsole.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useLaunchSeed } from "../repos/store.ts";
+import { SandboxAssistant, finalText } from "./SandboxAssistant.tsx";
 import { SandboxPane } from "./SandboxPane.tsx";
 import { SandboxProvider, SandboxRail, useSandboxLink } from "./sessions.tsx";
 
@@ -20,16 +21,17 @@ const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let root: Root;
 let host: HTMLDivElement;
 
-function Shell() {
+function Shell({ assistant }: {assistant?: boolean}) {
   useSandboxLink(true);
   const view = useLayoutStore(s => activePane(s.layout));
   return <>
     <WsBar />
+    {assistant && <SandboxAssistant hidden={false} />}
     <SandboxRail />
     {view?.content.kind === "sandbox" && <SandboxPane paneId={view.id} id={view.content.sandboxId} />}
   </>;
 }
-async function mount(enabled = true, device = false, previews = false, launcher = false, older = false, running = false) {
+async function mount(enabled = true, device = false, previews = false, launcher = false, older = false, running = false, assistant = false) {
   g.IS_REACT_ACT_ENVIRONMENT = true;
   setLocale("en");
   useTenantStore.setState({ tenant: "test", resolved: true, notProvisioned: false, showPicker: false });
@@ -59,7 +61,15 @@ async function mount(enabled = true, device = false, previews = false, launcher 
         },
         models: { codex: { alpha: ["low", "high"] }, claude: { sonnet: ["medium"] } },
       }),
-      sessions: status ? [session] : [], ...(!launcher && { agents: device ? ["Codex"] : ["shell", "builder"] }),
+      ...(assistant && {
+        agents: ["personal", "dev", "terminal"],
+        profiles: {
+          personal: {engine:"claude",assistant:true},
+          dev: {engine:"codex",repository:"example/project"},
+          terminal: {engine:"shell"},
+        },
+      }),
+      sessions: status ? [session] : [], ...(!launcher && !assistant && { agents: device ? ["Codex"] : ["shell", "builder"] }),
       compose: device, deviceLogin: device ? ["Codex"] : [],
       compute: { provider: "test", cpu: 2, memoryMib: 4096, diskMib: 20480 },
       computeByAgent: { builder: { provider: "test", cpu: 4, memoryMib: 12288, diskMib: 32768 } },
@@ -74,7 +84,7 @@ async function mount(enabled = true, device = false, previews = false, launcher 
   document.body.append(host);
   root = createRoot(host);
   await act(async () => root.render(<ToastProvider><ConfirmProvider><SandboxProvider>
-    <Shell />
+    <Shell assistant={assistant} />
     <SandboxStartHost />
   </SandboxProvider></ConfirmProvider></ToastProvider>));
   return requests;
@@ -313,4 +323,30 @@ it("opens a shared Start draft for review without executing it as a command", as
   await click("Shell");
   expect(prompt().value).toBe("");
   expect(requests.every(r => r.action === "list")).toBe(true);
+});
+
+
+it("keeps the Assistant idle until the member submits using a personal profile", async () => {
+  history.replaceState({}, "", "/");
+  const requests = await mount(true, false, false, false, false, false, true);
+  const form = host.querySelector<HTMLFormElement>(".sb-ask form")!;
+  expect([...form.querySelectorAll("select option")].map(o => o.textContent)).toEqual(["personal"]);
+  expect(requests.every(r => r.action === "list")).toBe(true);
+  const question = form.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(question),"value")!.set!.call(question,"Plan the review");
+    question.dispatchEvent(new Event("input", {bubbles:true}));
+  });
+  expect(requests.every(r => r.action === "list")).toBe(true);
+  await act(async () => form.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
+  expect(requests.filter(r => r.action === "run")).toEqual([
+    expect.objectContaining({assistant:true,agent:"personal",input:"Plan the review"}),
+  ]);
+  expect(activePane(useLayoutStore.getState().layout)?.content).toMatchObject({kind:"sandbox",sandboxId:id});
+});
+
+it("keeps CLI transcripts out of context drafts", () => {
+  expect(finalText("codex","OpenAI Codex v1\nlog")).toBe("");
+  expect(finalText("codex","OpenAI Codex v1\nlog\ntokens used\n1,024\nDraft")).toBe("Draft");
+  expect(finalText("claude","Draft")).toBe("Draft");
 });

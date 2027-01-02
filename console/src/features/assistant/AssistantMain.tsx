@@ -5,6 +5,8 @@
 // only what the Control Plane holds is shown, and the view says so.
 import { Fragment, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
+import { apiJSON } from "../../core/api/client.ts";
+import { SandboxAssistant } from "../sandboxes/SandboxAssistant.tsx";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
@@ -52,6 +54,8 @@ const AF_ASSISTANT_ID = "af";
 /** Each stay under one user and tenant is a view of its own. Comparing names is not enough: after a
  *  switch away and back, or a sign-in as somebody else in the same tenant, a late answer is still
  *  the earlier stay's. */
+const sandboxOnly = import.meta.env.VITE_SESSION_MODE === "sandbox";
+
 export function AssistantMain({ headerActions }: { headerActions?: ReactNode }) {
   const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
   return <MainOf key={rev} rev={rev} headerActions={headerActions} />;
@@ -127,7 +131,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     const hidesThen = hides.current;
     changed.current = undefined;
     setLoading(true);
-    const r = await assistantMain(look && knowsLook.current ? LOOK : refresh).catch(() => null);
+    // The facts endpoint reads only the control plane. A sandbox chat has
+    // no workspace message ledger, wake switches or background summaries.
+    const r: Awaited<ReturnType<typeof assistantMain>> | null = sandboxOnly
+      ? await apiJSON("api/assistant/facts", "GET").catch(() => null)
+      : await assistantMain(look && knowsLook.current ? LOOK : refresh).catch(() => null);
     if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
     setLoading(false);
     asking.current = false;
@@ -439,7 +447,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
           {view ? tr("asst.main.reload_failed", { time: fmtDateTime(view.collectedAt) }) : tr("asst.main.load_failed")}
         </p>
       )}
-      {view && view.workspace !== "read" && (
+      {!sandboxOnly && view && view.workspace !== "read" && (
         <div className="asstmain-note">
           <span role="status">{tr(view.workspace === "stopped" ? "asst.main.stopped" : "asst.main.agent_failed")}</span>
           {view.workspace === "stopped" && wsState !== "running" && (
@@ -451,11 +459,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
           )}
         </div>
       )}
-      <UnsentDrafts />
+      {!sandboxOnly && <UnsentDrafts />}
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
         <Hide.Provider value={{ busy: hiding, hide }}>
-        {view && tab === "talk" && <Talk key={asked} goTo={goTo} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} draft={setDrafting} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
+        {!sandboxOnly && view && tab === "talk" && <Talk key={asked} goTo={goTo} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} draft={setDrafting} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
             {view.workspace === "read" && view.voice && (
               <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
             )}
@@ -464,7 +472,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
         </Hide.Provider>
         {drafting && <DraftLaunch key={drafting.message + drafting.key} target={drafting} rev={rev} onClose={() => setDrafting(null)} onStarted={() => void load()} />}
         {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
-        <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
+        {sandboxOnly ? <SandboxAssistant key={rev} hidden={tab !== "talk"} facts={view?.facts} /> :
+          <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />}
       </div>
     </div>
   );

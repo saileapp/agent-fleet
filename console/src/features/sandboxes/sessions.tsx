@@ -13,7 +13,7 @@ import { Modal } from "../../ui/Modal.tsx";
 import "./sandbox.css";
 
 export interface Session {
-  origin?: "queue" | "schedule";
+  origin?: "queue" | "schedule" | "assistant";
   queueCategoryId?: string;
   scheduleId?: string;
   id: string;
@@ -164,7 +164,7 @@ export function useSandboxLink(booted: boolean) {
 export function SandboxStart({ onClose, onWorkspace, seed }: {
   onClose: () => void;
   onWorkspace?: () => void;
-  seed?: { prompt: string; title: string };
+  seed?: { prompt: string; title: string; aiOnly?: boolean };
 }) {
   const tr = useT();
   const access = useSandboxes();
@@ -190,6 +190,7 @@ export function SandboxStart({ onClose, onWorkspace, seed }: {
 
 const baseViews: RailView[] = ["sessions", "active", "terminals", "workitems", "memo"];
 export function sandboxView(id: RailView, access?: Access | null) {
+  if (id === "assistant") return Object.values(access?.profiles ?? {}).some(p => p.assistant);
   if (id === "files") return Object.values(access?.profiles ?? {}).some(p => p.inspect);
   const tasks = access?.tasks;
   return baseViews.includes(id) || (id === "autorun" && !!tasks?.queues) || (id === "schedules" && !!tasks?.schedules);
@@ -197,7 +198,7 @@ export function sandboxView(id: RailView, access?: Access | null) {
 
 export function SandboxRail({ onOpen = openSandbox, view = "sessions" }: {
   onOpen?: (id: string | null) => void;
-  view?: "sessions" | "active" | "terminals";
+  view?: "sessions" | "active" | "terminals" | "assistant";
 }) {
   const tr = useT();
   const access = useSandboxes();
@@ -213,6 +214,7 @@ export function SandboxRail({ onOpen = openSandbox, view = "sessions" }: {
   const filter = query.trim().toLocaleLowerCase();
   const repo = (s: Session) => access.profiles?.[s.agent]?.repository ?? "";
   const subset = (s: Session) => view === "active" ? active(s) || s.status === "ready" :
+    view === "assistant" ? s.origin === "assistant" :
     view === "terminals" ? access.profiles?.[s.agent]?.engine === "shell" : true;
   const visible = access.sessions.filter(s => subset(s) && (s.status === "archived") === archived &&
     [s.title, s.model, s.agent, s.baseBranch, repo(s), label(s)].join(" ").toLocaleLowerCase().includes(filter))
@@ -223,17 +225,17 @@ export function SandboxRail({ onOpen = openSandbox, view = "sessions" }: {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(s);
   }
-  const heading = view === "active" ? tr("rail.view.active") : view === "terminals" ? tr("rail.view.terminals") :
+  const heading = view === "assistant" ? tr("sandbox.chats") : view === "active" ? tr("rail.view.active") : view === "terminals" ? tr("rail.view.terminals") :
     archived ? tr("sandbox.past") : tr(access.standalone ? "ui.repositories" : "sandbox.sessions");
   return <Section id={"sandbox-" + view} title={heading}
-    icon={view === "terminals" ? "terminal" : view === "active" ? "pulse" : "repo"} count={visible.length} actions={<>
+    icon={view === "assistant" ? "comment-discussion" : view === "terminals" ? "terminal" : view === "active" ? "pulse" : "repo"} count={visible.length} actions={<>
       {view === "sessions" && <IconButton icon="add" label={tr("sandbox.new")} onClick={() => { setArchived(false); onOpen(null); }} />}
       {view === "sessions" && <IconButton icon={archived ? "arrow-left" : "archive"} label={archived ? tr("sandbox.current") : tr("sandbox.past")}
         onClick={() => { setQuery(""); setArchived(!archived); }} />}
     </>}>
     <input className="sb-filter" type="search" value={query} aria-label={tr("sandbox.filter")}
       placeholder={tr("sandbox.filter")} onChange={e => setQuery(e.target.value)} />
-    {!visible.length && <div className="section-empty">{filter ? tr("sandbox.no_results") : archived ? tr("sandbox.empty") :
+    {!visible.length && <div className="section-empty">{filter ? tr("sandbox.no_results") : archived || view === "assistant" ? tr("sandbox.empty") :
       <Button small variant="ghost" icon="add" onClick={() => onOpen(null)}>{tr("sandbox.new_task")}</Button>}</div>}
     {[...groups].map(([name, items]) => <details key={name} className="sb-group" open>
       <summary><Icon name={name ? "repo" : "folder"} /><span>{name || tr("sandbox.no_repo")}</span><small>{items.length}</small></summary>

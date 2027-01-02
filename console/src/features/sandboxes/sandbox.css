@@ -121,3 +121,11 @@
 .sb-file-list strong { padding: 4px 8px; }
 .sb-read.ui-modal { width: min(90vw, 1040px); }
 .sb-read pre { overflow: auto; max-height: 68vh; padding: 12px; font-size: var(--fs-12); }
+.sb-ask { display: grid; gap: 12px; padding-block: clamp(4px, 4vh, 40px); min-width: 0; }
+.sb-ask :is(h3, p, form) { margin: 0; }
+.sb-ask fieldset { min-width: 0; display: grid; gap: 12px; border: 0; padding: 4px; }
+.sb-ask fieldset > button { justify-self: end; }
+.sb-ask select, .sb-context select { min-width: 0; max-width: 100%; padding: 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 5px; }
+.sb-ask > button { min-width: 0; justify-content: flex-start; text-align: start; overflow-wrap: anywhere; white-space: normal; height: auto; }
+.sb-context { min-width: 0; margin-bottom: 6px; }
+.sb-composer [role="alert"] { color: var(--warn); }

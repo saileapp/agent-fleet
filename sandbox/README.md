@@ -31,6 +31,28 @@ The list of previous Workspace sessions and their files is untouched.
 This is a Console setting. It does not turn off separately exposed
 Workspace APIs, migration tools or provisioned worker resources.
 
+## Ask the Assistant
+
+In the sandbox Console, open **Assistants → Assistant** or
+`/?sandbox=assistant`. The To do tab reads the member's control-plane
+facts. Opening the view, reviewing context or reading a saved chat does
+not start compute. A new conversation needs a personal Claude, Codex or
+Gemini profile without a repository or development access.
+
+Choose an account and model, then optionally add a status snapshot or
+a completed session's latest reply to the editable message. Review the
+text before sending it. Sending starts a regular, billable session with
+the selected login. Reopen a chat from the sidebar to continue it after
+sleep. The session keeps its own history and counts toward storage limits.
+
+**Review as new task** copies an answer to the normal task launcher.
+Choose the target profile and review the instructions before launching.
+The Assistant has no direct Fleet control tools or repository grant.
+It uses the normal personal CLI sandbox permissions. Its planning prompt
+is guidance, not a tool restriction. Background summaries, voice,
+workspace MCP sources and custom assistant personas still require the
+workspace agent.
+
 ## Run recurring agents and memo queues
 
 Use the sandbox Console and set `AF_SANDBOX_AUTOMATION=1` on the control

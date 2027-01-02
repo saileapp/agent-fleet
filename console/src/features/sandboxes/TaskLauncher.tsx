@@ -12,6 +12,7 @@ export interface Profile {
   peers?: boolean;
   development: boolean;
   inspect?: boolean;
+  assistant?: boolean;
   preview: boolean;
 }
 
@@ -99,14 +100,15 @@ interface Props {
   access: Access;
   submit: (body: Record<string, unknown>) => Promise<void>;
   workspace?: () => void;
-  seed?: { prompt: string; title: string };
+  seed?: { prompt: string; title: string; aiOnly?: boolean };
   setLocked?: (busy: boolean) => void;
 }
 
 export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Props) {
   const tr = useT();
   const profiles = access.profiles!;
-  const names = access.agents.filter(name => Object.hasOwn(profiles, name));
+  const names = access.agents.filter(name => Object.hasOwn(profiles, name) &&
+    (!seed?.aiOnly || ["codex", "claude", "gemini"].includes(profiles[name].engine)));
   const pref = "af.sandbox.agent." + access.scope;
   const preferred = (candidates: string[]) => candidates.find(k => profiles[k].development && profiles[k].engine === "codex")
     ?? candidates.find(k => access.memberLogin?.includes(k)) ?? candidates.find(k => profiles[k].engine !== "shell") ?? candidates[0];
@@ -171,7 +173,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Pro
     setChoices({ ...choices, [name]: selection });
     select(name);
   };
-  const canSubmit = !!input.trim() && !busy && !unavailable &&
+  const canSubmit = !!input.trim() && input.length <= 16000 && !busy && !unavailable &&
     (!selection.model || Object.hasOwn(access.models?.[kind] ?? {}, selection.model));
   async function launch() {
     if (!canSubmit) return;

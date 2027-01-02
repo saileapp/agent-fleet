@@ -66,6 +66,7 @@ import { StoppedAssistantSection, StoppedRailSection } from "./StoppedRailSectio
 import { ActiveSection } from "../features/active/ActiveSection.tsx";
 import { MemoryRailSection } from "../features/memory/MemoryRailSection.tsx";
 import { wireRailReveals } from "./activity/reveals.ts";
+import { AssistantRow } from "../features/assistant/AssistantRow.tsx";
 import { AssistantSection } from "../features/chat/AssistantSection.tsx";
 import { MemoQueueSection } from "../features/memo/MemoQueueSection.tsx";
 import { WorkItemsSection } from "../features/workitems/WorkItemsSection.tsx";
@@ -583,6 +584,10 @@ export function App() {
               </RailView>
               <RailView id="terminals" active={railView} shown={railShown}>
                 <SandboxRail view="terminals" />
+              </RailView>
+              <RailView id="assistant" active={railView} shown={railShown}>
+                <AssistantRow />
+                <SandboxRail view="assistant" />
               </RailView>
             </> : <>
             <RailView id="sessions" active={railView} shown={railShown} scoped>

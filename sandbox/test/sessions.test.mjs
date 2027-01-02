@@ -463,3 +463,41 @@ test("the private MCP route requires the grant and excludes previously configure
   await f.drain();
   assert.equal(f.sessions.dispatch(owner,renamed,{action:"get",id:created.name}).tasks[0].input,"hello");
 });
+
+test("Assistant chats use personal grants, survive sleep and reject privileged profiles", async t => {
+  const f = setup(t, Buffer.alloc(32, 3));
+  const profiles = {
+    personal: { start:["first"], resume:["resume"], signIn:"codex-member" },
+    claude: { start:["claude"], signIn:"claude-member" },
+    google: { start:["agy"], signIn:"gemini-member" },
+    dev: { start:["first"], signIn:"codex-member", trustedDevelopment:true },
+    project: { start:["first"], signIn:"codex-member", repository:{name:"org/project",installation:1} },
+    shell: { start:["sh"] },
+  };
+  const send = body => f.sessions.dispatch("A",profiles,body);
+  const list = send({action:"list"});
+  assert.deepEqual(Object.keys(list.profiles).filter(k => list.profiles[k].assistant),["personal","claude","google"]);
+  assert.equal(f.boxes.size,0);
+  const first = {action:"run",agent:"personal",assistant:true,request:randomUUID(),input:"Help me plan"};
+  for (const agent of ["dev","project","shell","unknown"])
+    assert.throws(() => send({...first,agent}),/personal assistant/);
+  assert.throws(() => send({...first,peers:true}));
+  const {id} = send(first);
+  assert.equal(send(first).id,id);
+  assert.throws(() => send({...first,assistant:undefined}),/conflict/);
+  await f.drain();
+  assert.equal(f.get(id).origin,"assistant");
+  assert.equal(f.get(id).tasks[0].input,first.input);
+  assert.match(f.get(id).tasks[0].output,/Fleet Assistant/);
+  assert.throws(() => f.send({action:"get", id},"B"));
+  assert.throws(() => send({action:"compose-up",id,confirm:true}));
+  send({action:"sleep",id});
+  await f.drain();
+  f.restart();
+  assert.equal(send({action:"list"}).sessions[0].origin,"assistant");
+  assert.equal(f.boxes.size,0);
+  send({action:"run",id,input:"And then?",request:randomUUID()});
+  await f.drain();
+  assert.equal(f.get(id).tasks.length,2);
+  assert.match(f.get(id).tasks[1].output,/And then/);
+});
