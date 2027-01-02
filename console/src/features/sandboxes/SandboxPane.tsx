@@ -1,4 +1,4 @@
-import { TaskLimit, AgentSharing, TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
+import { TaskLimit, TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { TranscriptTurn } from "../mirror/transcript/TranscriptTurn.tsx";
 import { groupTurns } from "../mirror/transcript/model.ts";
@@ -73,7 +73,6 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const confirm = useConfirm();
   const [session, setSession] = useState<Detail>();
   const [agent, setAgent] = useState(agents[0]);
-  const [peers, setPeers] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [input, setInput] = useState("");
   const [draft, setDraft] = useState("");
@@ -159,14 +158,14 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
         return;
       }
       if (action === "run" || compose || action === "start-app") {
-        const options = action === "run" ? { input, ...selection, ...(minutes && { maxMinutes: minutes }), ...(peers && !session?.peers && { peers: true }) } : {};
+        const options = action === "run" ? { input, ...selection, ...(minutes && { maxMinutes: minutes }) } : {};
         const key = JSON.stringify([action, id, agent, options]);
         if (retry.current?.key !== key) retry.current = { key, request: crypto.randomUUID() };
         const result = await request<{ id: string }>({ action, id: id ?? undefined, agent, ...(compose ? { confirm: true } : options), request: retry.current.request });
         if (!current()) return;
         retry.current = null;
         follow.current = true;
-        if (action === "run") { setInput(""); setSelection(undefined); setMinutes(undefined); setPeers(false); }
+        if (action === "run") { setInput(""); setSelection(undefined); setMinutes(undefined); }
         const store = useLayoutStore.getState();
         const view = viewById(store.layout, paneId);
         if (!id && view?.content.kind === "sandbox" && !view.content.sandboxId) {
@@ -271,8 +270,6 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       {optionsOpen && session?.maxMinutes && <TaskLimit minutes={minutes ?? session.maxMinutes} choose={setMinutes} />}
       {optionsOpen && session && <ModelFields access={access} agent={session.agent} onChange={setSelection}
         value={selection ?? { model: session.model ?? "", effort: session.effort ?? "" }} />}
-      {optionsOpen && session && profile?.peers && !session.peers && <AgentSharing checked={peers} toggle={setPeers}
-        disabled={busy} needsSleep={session.status === "ready" && profile.engine !== "claude"} />}
       {assistant && <AssistantContext disabled={busy} append={text => setInput(t => [t,text].filter(Boolean).join("\n\n"))} />}
       {input.length > 16000 && <small role="alert">{tr("sandbox.too_long")}</small>}
       <textarea aria-label={shell ? tr("sandbox.command") : tr("sandbox.message")} maxLength={16000} rows={3} value={input} disabled={busy}

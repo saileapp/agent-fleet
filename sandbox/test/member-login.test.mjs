@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { withMemberLogin } from "../src/member-login.ts";
+import { sandboxTool } from "../src/mcp.ts";
 import { Sessions } from "../src/sessions.ts";
 
 const auth = "/var/tmp/fleet/home/.codex/auth.json";
@@ -294,7 +295,7 @@ function sharedFixture(t) {
   return {profiles,calls,checkpoints,sessions,send,run,provider};
 }
 
-test("shared turns offer the other two CLIs and remove member files before checkpointing", async t => {
+test("trusted turns automatically offer the other two CLIs and remove member files before checkpointing", async t => {
   const {run,sessions,calls,checkpoints,send,profiles} = sharedFixture(t);
   const lead = run("claude");
   await sessions.drain();
@@ -303,7 +304,7 @@ test("shared turns offer the other two CLIs and remove member files before check
   run("codex");
   await sessions.drain();
   for (const agent of ["claude","codex","gemini"]) {
-    const id = run(agent,{peers:true,...(agent === "claude" && {id:lead})});
+    const id = run(agent,agent === "claude" ? {id:lead} : {});
     await sessions.drain();
     assert.equal(send({action:"get",id}).status,"ready");
     const last = calls.at(-1);
@@ -327,23 +328,79 @@ test("shared turns offer the other two CLIs and remove member files before check
   assert.equal(send({action:"list"}).profiles.claude.peers,undefined);
 });
 
-test("shared sessions require an existing primary login and wait for its current holder", async t => {
-  const {run,sessions,calls,send,provider,profiles} = sharedFixture(t);
-  const first = run("claude",{peers:true});
-  await sessions.drain();
-  assert.match(send({action:"get",id:first}).tasks[0].output,/primary ChatGPT/);
-  assert.equal(calls.length,0);
+test("automatic sharing queues behind the primary login, including first sign-in", async t => {
+  const {run,sessions,calls,send,provider} = sharedFixture(t);
   const gate = Promise.withResolvers();
   provider.gate = gate.promise;
   const current = run("codex");
-  run("gemini",{peers:true});
+  run("gemini");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length,1);
+  assert.equal(calls[0].codex,false);
+  assert.equal(calls[0].google,true);
   gate.resolve();
   await sessions.drain();
   assert.equal(calls.length,2);
   assert.equal(calls[1].codex,true);
-  assert.throws(()=>run("codex",{id:current,peers:true}),/Sleep/);
+  assert.equal(send({action:"get",id:current}).peers,true);
+});
+
+test("MCP, schedules and queued tasks share the matching development logins", async t => {
+  const {run,sessions,calls,profiles} = sharedFixture(t);
+  run("codex");
+  await sessions.drain();
+  const mcp = (tool,args) => sandboxTool(sessions, "a", profiles,
+    { tool, args, kinds: ["claude","codex","gemini"] });
+  const draft = mcp("create_session", {kind:"claude",dir:"example/project"});
+  assert.equal(draft.sharedAgents,true);
+  mcp("send_to_session",{name:draft.name,prompt:"review"});
+  await sessions.drain();
+  for (const origin of ["schedule","queue"]) {
+    sessions.dispatch("a",profiles,{action:"run",agent:"gemini",request:randomUUID(),input:"review"},false,{origin});
+    await sessions.drain();
+  }
+  assert.equal(calls.length,4);
+  for (const call of calls.slice(1)) assert.ok(call.codex && call.google && call.secret);
+});
+
+test("MCP cannot add a hidden helper or resume a shared turn with reduced grants", async t => {
+  const {run,sessions,calls,profiles} = sharedFixture(t);
+  const id = run("codex");
+  await sessions.drain();
+  const restricted = (tool,args) => sandboxTool(sessions,"a",profiles,
+    {tool,args,kinds:["codex","claude"]});
+  const draft = restricted("create_session",{kind:"claude",dir:"example/project"});
+  assert.equal(draft.sharedAgents,false);
+  restricted("send_to_session",{name:draft.name,prompt:"review"});
+  await sessions.drain();
+  assert.equal(calls.at(-1).google,false);
+  assert.equal(calls.at(-1).codex,false);
+  assert.throws(() => restricted("send_to_session",{name:id,prompt:"review"}),/Matching trusted/);
+});
+
+test("old machines keep their checkout until sleep and untrusted or alternate profiles stay isolated", async t => {
+  const {run,sessions,calls,send,profiles} = sharedFixture(t);
+  const secret = profiles.claude.secret;
+  delete profiles.claude.secret;
+  const id = run("codex");
+  await sessions.drain();
+  profiles.claude.secret = secret;
+  run("codex",{id});
+  await sessions.drain();
+  assert.equal(calls.at(-1).google,false);
+  send({action:"sleep",id});
+  await sessions.drain();
+  run("codex",{id});
+  await sessions.drain();
+  assert.ok(calls.at(-1).google && calls.at(-1).secret);
+  profiles.alt = {...profiles.codex,loginSlot:"second"};
+  profiles.isolated = {...profiles.claude,trustedDevelopment:false};
+  for (const agent of ["alt","isolated"]) {
+    const other = run(agent);
+    await sessions.drain();
+    assert.equal(send({action:"get",id:other}).peers,undefined);
+    assert.equal(calls.at(-1).google,false);
+  }
   profiles.codex.loginSlot = "second";
   assert.throws(()=>run("claude",{peers:true}),/Matching trusted/);
 });

@@ -75,7 +75,7 @@ automations before switching targets to avoid running work on another host.
   **Memos**. Monitor deliveries under **Auto-run**. Use member-authored text
   and a matching repository. Attachments, references, custom spend caps and
   spaces are unsupported. Automated tasks use the profile's existing access
-  to code and tools. They never opt in to account sharing.
+  to code and tools, including shared logins in eligible trusted checkouts.
 - The broker persists delivery keys per member, so a retry after a lost
   response does not start a second session. Each new run still counts
   towards the 100 saved sessions per membership, including archives.
@@ -103,8 +103,9 @@ original catalog. Refresh cached tool descriptions after switching.
 The control plane binds calls to the live membership and tenant. The
 broker uses the same session records, repository grants, subscription
 logins and limits as the Console. Write access can execute code, including
-in trusted development sessions with Docker or already shared logins.
-MCP cannot enable sharing. Limit grants to trusted callers.
+in trusted development sessions with Docker and shared logins.
+Sharing respects the allowed agent kinds on each MCP request. Limit
+grants to trusted callers.
 
 Use `list_my_sessions` to find allowed targets. Give `create_session` a
 `kind` and the target's `dir` (owner/repository). Omit the directory for a
@@ -429,24 +430,28 @@ Docker. Avoid printing credentials. Task input and output are retained.
 
 ### Calling other agents in a trusted checkout
 
-Sharing is off by default. Select **Let Codex, Claude and Gemini call
-each other** before submitting a task or a follow-up. This enables the
-three native CLIs in that session until archive. Existing warm Claude
-sessions can opt in directly. Sleep other warm sessions first so the
-provider can attach the Claude secret at creation. Sleep stops previews
-and discards ephemeral containers and volumes.
+Fleet automatically makes Codex, Claude and Gemini available to one
+another on trusted development turns. The same rules apply to Console,
+MCP, scheduled and queued tasks. Personal profiles, Assistant chats,
+shells and alternate Codex accounts remain separate. Existing trusted
+sessions pick up sharing on their next task. A running machine without
+the Claude secret keeps its checkout until sleep, then picks it up on
+the next launch. Sleep stops previews and discards ephemeral containers
+and volumes.
 
 Only use this with trusted repositories and processes. All code in the
 sandbox can use all three accounts during the turn. The Claude secret
 alias remains attached for the machine lifetime. A shared turn reserves
 the primary ChatGPT login even if no helper is called. The broker removes
 the ChatGPT and Google login files before checkpointing. This cannot
-prevent a process in the sandbox from copying them. Use a fresh session
-without sharing for isolated work.
+prevent a process in the sandbox from copying them. Use a personal
+profile for isolated work.
 
 The same member needs matching trusted development profiles for the
 same repository grant, a primary Codex login, a single Claude secret
-and a connected Google account. Complete primary ChatGPT sign-in first.
+and a connected Google account. Primary Codex can
+complete device sign-in during its first turn. Until that login is
+available, new Claude and Gemini tasks can still run independently.
 The broker rechecks grants on subsequent tasks. It supplies the lead CLI
 with instructions for calling the other two in the current checkout.
 The agents share working files, not conversation IDs. Helper calls use

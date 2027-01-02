@@ -3,7 +3,7 @@ import type { Program } from "./workspace.ts";
 export const isNative = (mode?: Program["signIn"]) => mode === "claude-member" || mode === "gemini-member";
 
 // A reference names a user-controlled project secret. The provider, not
-// the broker, attaches it to the member's Claude and explicitly shared sandboxes.
+// the broker, attaches it to the member's Claude and shared development sandboxes.
 export function nativeProfile(program: Program, owner: string, assigned: Map<string,string>): Program {
   const { signIn, secret, repository, trustedDevelopment } = program;
   if (Object.hasOwn(program,"volume")) throw Error("Remove the obsolete profile disk setting");

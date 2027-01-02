@@ -15,6 +15,7 @@ export function sandboxTool(sessions: Sessions, owner: string, programs: Record<
   const args = request.args ?? {};
   check(Array.isArray(kinds) && typeof args === "object" && !Array.isArray(args) &&
     Object.values(args).every(v => typeof v === "string"), "Invalid sandbox arguments");
+  // Match helper accounts only within the kinds allowed by the control plane.
   const profiles = Object.fromEntries(Object.entries(programs).filter(([, p]) =>
     (p.signIn === "codex-member" || p.signIn === "claude-member" || p.signIn === "gemini-member") &&
     kinds.includes(engine(p))));
@@ -49,7 +50,7 @@ export function sandboxTool(sessions: Sessions, owner: string, programs: Record<
       (p.repository.name === dir || p.repository.name.split("/").at(-1) === dir) : !p.repository);
     check(matches.length === 1 && (!args.dir || dir), "Choose an available kind and exact repository from list_my_sessions");
     const draft = args.initial_prompt === undefined || args.initial_prompt === "";
-    const result = sessions.dispatch(owner, programs, {
+    const result = sessions.dispatch(owner, profiles, {
       action: "run", request: randomUUID(), agent: matches[0][0], input: args.initial_prompt ?? "",
       title: args.title, baseBranch: args.branch || undefined, model: args.model,
     }, draft);
@@ -63,7 +64,7 @@ export function sandboxTool(sessions: Sessions, owner: string, programs: Record<
     case "get_session_status":
       return session;
     case "get_session_output": {
-      const result = sessions.dispatch(owner, programs, { action: "get", id });
+      const result = sessions.dispatch(owner, profiles, { action: "get", id });
       check("tasks" in result, "Output unavailable");
       const turn = result.tasks.at(-1);
       const text = String(turn?.output ?? "");
@@ -72,7 +73,7 @@ export function sandboxTool(sessions: Sessions, owner: string, programs: Record<
         output: args.since === cursor ? "" : text.slice(-32000) };
     }
     case "send_to_session":
-      sessions.dispatch(owner, programs, { action: "run", id, input: args.prompt, request: randomUUID() });
+      sessions.dispatch(owner, profiles, { action: "run", id, input: args.prompt, request: randomUUID() });
       return lookup(id);
     case "resume_session":
       check(["ready","sleeping"].includes(session.state), "Session busy or unavailable");
@@ -82,11 +83,11 @@ export function sandboxTool(sessions: Sessions, owner: string, programs: Record<
         sessions.stopAfterTurn(owner, id);
         return { ...session, sleepAfterTurn: true };
       }
-      if (session.state !== "sleeping") sessions.dispatch(owner, programs, { action: "sleep", id });
+      if (session.state !== "sleeping") sessions.dispatch(owner, profiles, { action: "sleep", id });
       return lookup(id);
     case "archive_session":
       check(session.state === "sleeping", "Only stopped AI sessions can be archived. Ask before stopping one.");
-      sessions.dispatch(owner, programs, { action: "archive", id });
+      sessions.dispatch(owner, profiles, { action: "archive", id });
       return { name: id, state: "archived" };
     default:
       throw new Refusal("Unsupported session tool");

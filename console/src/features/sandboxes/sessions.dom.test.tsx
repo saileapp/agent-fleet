@@ -270,26 +270,24 @@ it("explains Codex logins and retains the alternate login when switching agents"
   expect(requests.find(r => r.action === "run")).toMatchObject({ agent: "second", input: "hello" });
 });
 
-it("requires a fresh opt-in for sharing when the selected profile changes", async () => {
+it("shows automatic agent sharing without sending a per-task switch", async () => {
   history.replaceState({}, "", "/?sandbox=new");
   const requests = await mount(true, false, false, true);
-  const checkbox = () => host.querySelector<HTMLInputElement>(".sb-peers input");
-  expect(checkbox()).toBeNull();
   await click("Claude");
-  expect(checkbox()?.checked).toBe(false);
-  await act(async () => checkbox()!.click());
+  expect(host.textContent).toContain("Agent sharing on");
+  expect(host.querySelector('input[type="checkbox"]')).toBeNull();
   await click("Codex");
-  expect(checkbox()).toBeNull();
+  expect(host.textContent).not.toContain("Agent sharing on");
   await click("Claude");
-  expect(checkbox()?.checked).toBe(false);
   await act(async () => {
-    checkbox()!.click();
     const input = host.querySelector("textarea")!;
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "review");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await click("Start task");
-  expect(requests.find(r => r.action === "run")).toMatchObject({ agent: "assistant", input: "review", peers: true });
+  const run = requests.find(r => r.action === "run");
+  expect(run).toMatchObject({ agent: "assistant", input: "review" });
+  expect(run).not.toHaveProperty("peers");
 });
 
 it("warns about a quiet turn and sends cancellation for the displayed request only", async () => {

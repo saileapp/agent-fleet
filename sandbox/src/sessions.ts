@@ -76,8 +76,7 @@ function requireThat(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Refusal(reason);
 }
 
-// A browser can opt in, but cannot choose credentials or widen a repository
-// grant. Keep the alternate Codex slot independent of shared sessions.
+// Match the exact repository grant. Keep the alternate Codex slot independent.
 function peerSecret(programs: Programs, current: Program) {
   if (!current.trustedDevelopment || !current.repository || current.loginSlot ||
       !(current.signIn === "codex-member" || isNative(current.signIn))) return;
@@ -439,11 +438,20 @@ export class Sessions {
     return { ...summary(s), turn, preview: { state: s.application ?? "off", ...links } };
   }
 
+  private sharedSecret(owner: string, programs: Programs, profile: Program) {
+    const secret = this.provider.projectSecrets && peerSecret(programs, profile);
+    if (!secret || !this.google?.connection(owner)) return;
+    // A running turn temporarily removes the saved login. Queue behind it
+    // and recheck in run(). Primary Codex can perform initial device login.
+    if (profile.signIn === "codex-member" || this.logins.has(owner) ||
+        this.db.prepare("SELECT 1 FROM codex_logins WHERE owner=?").get(owner)) return secret;
+  }
+
   private async run(s: Session, request: string, input: string, program: Program, size: Lease["size"], compose: boolean, startApp: boolean) {
     this.update(s, "starting");
     // Check after the login queue drains. An active turn removes its row.
     const shared = !!(s.peers && program.signIn);
-    if (shared && !this.db.prepare("SELECT 1 FROM codex_logins WHERE owner=?").get(codexLogin(s))) {
+    if (shared && program.signIn !== "codex-member" && !this.db.prepare("SELECT 1 FROM codex_logins WHERE owner=?").get(codexLogin(s))) {
       this.db.prepare("UPDATE tasks SET output=?, exit=1 WHERE owner=? AND request=?")
         .run("Sign in with the primary ChatGPT login in a separate Codex task first.", s.owner, request);
       this.update(s, s.lease ? "ready" : "sleeping");
@@ -590,7 +598,7 @@ export class Sessions {
         development: p.trustedDevelopment === true,
         ...(assistantProfile(p) && { assistant: true }),
         ...(p.trustedDevelopment && p.repository && this.provider.inspection && { inspect: true }),
-        ...(this.provider.projectSecrets && peerSecret(programs, p) && { peers: true }),
+        ...(this.sharedSecret(owner, programs, p) && { peers: true }),
         preview: this.previews?.allows({ owner, id: "", agent: key, repository: p.repository && repositoryId(p.repository),
           trustedDevelopment: p.trustedDevelopment, signIn: p.signIn }) ?? false,
       }])),
@@ -677,16 +685,20 @@ export class Sessions {
         "Development access revoked. Start a new session.");
       requireThat(s.loginSlot === programs[s.agent].loginSlot, "Login changed. Start a new session.");
       const profile = programs[s.agent];
-      const secret = (peers || s.peers) && peerSecret(programs, profile);
-      if (peers || s.peers) {
-        requireThat(s.trustedDevelopment && secret, "Matching trusted agent profiles required");
-        if (!s.peers) {
-          requireThat(!s.lease || s.lease.claudeSecret === secret, "Sleep this session before enabling other agents");
-          if (s.signIn !== "claude-member") s.claudeSecret = secret;
-          if (s.signIn !== "gemini-member") s.googleConnection = this.google?.connection(owner);
-          s.peers = true;
-        }
+      // The broker decides for every entry point, including MCP and schedules.
+      // Never upgrade an old untrusted checkpoint or replace a running
+      // checkout. Older machines without the secret qualify after sleep.
+      const secret = s.peers ? peerSecret(programs, profile)
+        : action === "run" && s.trustedDevelopment && this.sharedSecret(owner, programs, profile);
+      if (s.peers) requireThat(s.trustedDevelopment && secret, "Matching trusted agent profiles required");
+      if (!s.peers && secret && (!s.lease || s.lease.claudeSecret === secret)) {
+        if (s.signIn !== "claude-member") s.claudeSecret = secret;
+        if (s.signIn !== "gemini-member") s.googleConnection = this.google?.connection(owner);
+        s.peers = true;
       }
+      // Older consoles may still explicitly request sharing. Never silently
+      // accept that request if the session cannot provide it.
+      requireThat(!peers || s.peers, "Matching trusted agent profiles and connected logins required");
       if (s.signIn === "claude-member" || s.peers) {
         requireThat(this.provider.projectSecrets && s.claudeSecret && s.claudeSecret === (secret || profile.secret),
           "Claude login unavailable or changed. Start a new session.");

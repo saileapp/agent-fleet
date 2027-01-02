@@ -85,17 +85,6 @@ export function ModelFields({ access, agent, value, onChange }: {
   </div>;
 }
 
-export function AgentSharing({ checked, toggle, needsSleep, disabled }: {
-  checked: boolean; toggle: (next: boolean) => void; needsSleep?: boolean; disabled?: boolean;
-}) {
-  const tr = useT();
-  return <label className="sb-peers">
-    <input type="checkbox" checked={checked} disabled={disabled || needsSleep}
-      onChange={e => toggle(e.target.checked)} />
-    <span>{tr("sandbox.peers")}<small>{tr(needsSleep ? "sandbox.peers_sleep" : "sandbox.peers_hint")}</small></span>
-  </label>;
-}
-
 interface Props {
   access: Access;
   submit: (body: Record<string, unknown>) => Promise<void>;
@@ -123,7 +112,6 @@ export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Pro
   });
   const [choices, setChoices] = useState<Record<string, Selection>>({});
   const [minutes, setMinutes] = useState<number>();
-  const [peers, setPeers] = useState(false);
   const [task, setTask] = useState(seed?.prompt ?? "");
   const [command, setCommand] = useState("");
   const [title, setTitle] = useState(seed?.title ?? "");
@@ -146,7 +134,6 @@ export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Pro
   const timed = kind !== "shell" && kind !== "command";
   const unavailable = kind === "gemini" && !access.googleConnected;
   const select = (name: string) => {
-    setPeers(false);
     setAgent(name);
     const p = profiles[name];
     setConnections({ ...connections, [JSON.stringify([p.repository ?? "", p.engine])]: name });
@@ -179,8 +166,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Pro
     if (!canSubmit) return;
     const body = { action: "run", agent, input, title: title.trim() || undefined,
       baseBranch: repo ? branch.trim() || undefined : undefined, ...selection,
-      ...(timed && minutes && { maxMinutes: minutes }),
-      ...(current.peers && peers && { peers: true }) };
+      ...(timed && minutes && { maxMinutes: minutes }) };
     const key = JSON.stringify(body);
     if (pending.current?.key !== key) pending.current = { key, request: crypto.randomUUID() };
     setError("");
@@ -244,7 +230,6 @@ export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Pro
       <ModelFields access={access} agent={agent} value={selection}
         onChange={next => setChoices({ ...choices, [agent]: next })} />
       {timed && <TaskLimit minutes={minutes ?? (current.development && repo ? 360 : 10)} choose={setMinutes} />}
-      {current.peers && <AgentSharing checked={peers} toggle={setPeers} />}
       <label className="ui-field sb-task-text">
         <span className="ui-field-label">{shell ? tr("sandbox.command") : tr("sandbox.task")}</span>
         <textarea autoFocus rows={5} value={input} maxLength={16000} spellCheck={!shell}
@@ -268,6 +253,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Pro
       <div className="sb-facts">
         {compute && <span><Icon name="server" />{compute.cpu} CPU · {compute.memoryMib / 1024} GiB RAM</span>}
         {repo && <span><Icon name="repo" />{current.access === "write" ? tr("sandbox.git_write") : tr("sandbox.git_read")}</span>}
+        {current.peers && <span title={tr("sandbox.peers_hint")}>{tr("sandbox.peers_on")}</span>}
         {current.preview && <span><Icon name="globe" />{tr("sandbox.previews")}</span>}
       </div>
       <small>{unavailable ? tr("sandbox.google_setup") : shell ? tr("sandbox.shell_note") :
