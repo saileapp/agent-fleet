@@ -7,7 +7,7 @@ import { isNative } from "./native-profile.ts";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { PendingCreate, type Lease, type Machine, type Provider } from "./provider.ts";
-import { withMemberLogin } from "./member-login.ts";
+import { CodexBroker, withMemberLogin } from "./member-login.ts";
 import { repositoryId, withRepository, type Authorize } from "./repository.ts";
 import { execute, prepareCodex, restore, restoreRepository, save, saveRepository, taskSeconds, type Program } from "./workspace.ts";
 
@@ -104,6 +104,7 @@ export class Sessions {
   private google?: GoogleLogins;
   private bootstrapCodex: boolean;
   private authorize?: Authorize;
+  private tokenBroker = new CodexBroker();
   private logins = new Map<string, Promise<void>>();
   private tails = new Map<string, () => string>();
   private previews?: Previews;
@@ -441,15 +442,15 @@ export class Sessions {
   private sharedSecret(owner: string, programs: Programs, profile: Program) {
     const secret = this.provider.projectSecrets && peerSecret(programs, profile);
     if (!secret || !this.google?.connection(owner)) return;
-    // A running turn temporarily removes the saved login. Queue behind it
-    // and recheck in run(). Primary Codex can perform initial device login.
+    // Initial sign-in and exclusive checkout can temporarily leave no row.
+    // Recheck the saved login in run() once the queue drains.
     if (profile.signIn === "codex-member" || this.logins.has(owner) ||
         this.db.prepare("SELECT 1 FROM codex_logins WHERE owner=?").get(owner)) return secret;
   }
 
   private async run(s: Session, request: string, input: string, program: Program, size: Lease["size"], compose: boolean, startApp: boolean) {
     this.update(s, "starting");
-    // Check after the login queue drains. An active turn removes its row.
+    // A helper cannot enroll a new primary account.
     const shared = !!(s.peers && program.signIn);
     if (shared && program.signIn !== "codex-member" && !this.db.prepare("SELECT 1 FROM codex_logins WHERE owner=?").get(codexLogin(s))) {
       this.db.prepare("UPDATE tasks SET output=?, exit=1 WHERE owner=? AND request=?")
@@ -491,9 +492,10 @@ export class Sessions {
         await this.saveCheckpoint(s, machine, true);
       }));
       try {
-        const turn = (googleModel?: string) => execute(machine, {
+        const turn = (googleModel?: string, endpoint?: string) => execute(machine, {
           ...program, model: program.model || (program.signIn === "gemini-member" ? googleModel : undefined),
-          peerModel: shared ? googleModel : undefined, env: { ...program.env, ...env },
+          peerModel: shared ? googleModel : undefined, env: { ...program.env, ...env,
+            ...(endpoint && { CODEX_REFRESH_TOKEN_URL_OVERRIDE: endpoint }) },
         },
           compose ? "" : s.source?.origin === "assistant" ? assistantRole + "\n\n" + input : input, s.resume, read => {
             let output = "";
@@ -508,7 +510,8 @@ export class Sessions {
             });
           }, !!(s.signIn || s.repository), s.conversation, control, reserved);
         const run = (googleModel?: string) => shared || program.signIn === "codex-member"
-          ? withMemberLogin(this.db, this.key!, codexLogin(s), machine, () => turn(googleModel))
+          ? withMemberLogin(this.db, this.key!, codexLogin(s), machine, endpoint => turn(googleModel, endpoint),
+            this.provider.channels ? this.tokenBroker : undefined, taskSeconds(program))
           : turn(googleModel);
         const result = shared || program.signIn === "gemini-member"
           ? await this.google!.run(s.owner, s.googleConnection!, machine, run)
@@ -749,10 +752,13 @@ export class Sessions {
       if (program.signIn) this.turns.set(session.id, new Turn(request, this.now));
       const run = () => this.run(session, request, input, program, repo?.size, !!compose, startApp)
         .finally(() => this.turns.delete(session.id));
-      if (program.signIn === "codex-member" || (session.peers && program.signIn)) {
-        // Wait before allocating compute or issuing Git credentials. Only one
-        // CLI per saved sign-in may hold the renewable login at a time.
-        const login = codexLogin(session);
+      const login = codexLogin(session);
+      const usesCodex = program.signIn === "codex-member" || (session.peers && program.signIn);
+      const concurrent = usesCodex && this.provider.channels &&
+        this.db.prepare("SELECT 1 FROM codex_logins WHERE owner=?").get(login);
+      if (usesCodex && !concurrent) {
+        // Serialize first sign-in and providers without private channels.
+        // Reusable logins on channel-capable machines never enter this queue.
         const prior = this.logins.get(login);
         this.launch(session, async () => { await prior; await run(); });
         const current = this.jobs.get(session.id)!;

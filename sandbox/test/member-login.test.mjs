@@ -328,7 +328,46 @@ test("trusted turns automatically offer the other two CLIs and remove member fil
   assert.equal(send({action:"list"}).profiles.claude.peers,undefined);
 });
 
-test("automatic sharing queues behind the primary login, including first sign-in", async t => {
+test("independent Codex, Claude and Gemini turns use the same saved login concurrently", async t => {
+  const {run,sessions,calls,provider,checkpoints} = sharedFixture(t);
+  const create = provider.create;
+  provider.channels = true;
+  let opened = 0, closed = 0;
+  provider.create = async lease => {
+    const machine = await create(lease);
+    machine.channel = async () => ({
+      async *output(signal) {
+        yield String(4000 + ++opened) + "\n";
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}));
+      },
+      async write() {},
+      async close() { closed++; },
+    });
+    return machine;
+  };
+  run("codex");
+  await sessions.drain();
+  assert.equal(opened,0);
+  const gate = Promise.withResolvers();
+  provider.gate = gate.promise;
+  try {
+    for (const agent of ["claude","codex","gemini"]) run(agent);
+    await new Promise(resolve => setImmediate(resolve));
+    const turns = calls.slice(1);
+    assert.equal(turns.length,3);
+    assert.ok(turns.every(call => call.codex && call.google && call.secret));
+    const endpoints = turns.map(call => call.env.CODEX_REFRESH_TOKEN_URL_OVERRIDE);
+    assert.equal(new Set(endpoints).size,3);
+    assert.ok(endpoints.every(url => /^http:\/\/127\.0\.0\.1:400[123]\/refresh$/.test(url)));
+  } finally {
+    gate.resolve();
+    await sessions.drain();
+  }
+  assert.equal(closed,3);
+  assert.ok(checkpoints.every(files => files.every(present => !present)));
+});
+
+test("without private channels automatic sharing queues behind the primary login", async t => {
   const {run,sessions,calls,send,provider} = sharedFixture(t);
   const gate = Promise.withResolvers();
   provider.gate = gate.promise;

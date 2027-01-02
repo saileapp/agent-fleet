@@ -441,9 +441,9 @@ and volumes.
 
 Only use this with trusted repositories and processes. All code in the
 sandbox can use all three accounts during the turn. The Claude secret
-alias remains attached for the machine lifetime. A shared turn reserves
-the primary ChatGPT login even if no helper is called. The broker removes
-the ChatGPT and Google login files before checkpointing. This cannot
+alias remains attached for the machine lifetime. The broker excludes
+ChatGPT and Google login files from checkpoints and removes them at
+the end of the turn. This cannot
 prevent a process in the sandbox from copying them. Use a personal
 profile for isolated work.
 
@@ -459,15 +459,25 @@ subscription quota and share the original turn's timeout.
 
 ### ChatGPT
 
-Use Codex device sign-in on the first task. The optional second profile
-performs a separate device sign-in for parallel tasks. Omit `loginSlot`
-for the primary login. Set the same slot on profiles that should take
-turns using one account. Never copy a refresh token between slots.
-One login belongs to one
-tenant and member. The broker serializes tasks for that login. It loads
-the encrypted file into the session, lets the CLI refresh it, checks the
-account and removes the file before saving the workspace. A crash during
-a task can require sign-in again. No existing login is imported.
+Use Codex device sign-in on the first task. Omit `loginSlot` for the
+primary login. Each slot belongs to one tenant and member. A second slot
+can use another account. Never copy a refresh token between slots.
+
+With the Daytona development image, sessions can use a saved login in
+parallel. Each task receives an access token and a temporary handle.
+The pinned Codex CLI sends renewal requests to a task-local loopback
+endpoint via `CODEX_REFRESH_TOKEN_URL_OVERRIDE`. A Node helper requests
+renewal over the private provider process channel. No public callback or
+new inbound port is required. Only the broker uses the stored refresh
+token. It combines simultaneous requests for the same login and saves
+the encrypted result before returning updated credentials. Run one broker
+per database. Code in the sandbox can use the account during the task.
+The login file is removed at the end and excluded from checkpoints.
+
+Initial device enrollment still takes an exclusive turn. Providers
+without private process channels retain exclusive checkout of the full
+login for each turn. An interrupted checkout may require sign-in again.
+
 Archive retains the account. To disconnect, revoke the login with OpenAI,
 stop the broker and remove the member's record from `codex_logins` in the
 private database. See [OpenAI's guidance for trusted runners](https://learn.chatgpt.com/docs/auth/ci-cd-auth).

@@ -23,6 +23,35 @@ function machine(s: Sandbox, lease: Lease, setup?: string, prebuilt = false): Ma
   }
   return {
     id: s.id, expires,
+    async channel(argv, seconds) {
+      const handle = await s.process.start({ argv }, {
+        cwd: "/tmp", stdin: "open", executionTimeoutSeconds: seconds,
+      });
+      return {
+        async *output(signal) {
+          let cursor: string | undefined;
+          while (!signal.aborted) {
+            try {
+              for await (const event of handle.streamLogs({ cursor, signal })) {
+                if (event.type === "warning" || event.type === "eof" || event.type === "state") return;
+                cursor = event.cursor;
+                if (event.frame.channel === "stdout") yield event.frame.data;
+              }
+            } catch {
+              // Retry transient transport errors from the last delivered frame.
+            }
+            // An intermediary can also close a stream without a terminal event.
+            if (!signal.aborted) await delay(1000);
+          }
+        },
+        write: data => handle.writeStdin(data),
+        async close() {
+          await handle.kill({ signal: "KILL" }).catch(async () => {
+            if ((await handle.get()).state !== "terminal") throw Error("Helper cleanup failed");
+          });
+        },
+      };
+    },
     ...(prebuilt && { async prepareRepository() {
       const result = await s.exec({ argv: ["/usr/local/bin/fleet-prebuild"] }, {
         user: s.user, cwd: "/tmp", executionTimeoutSeconds: 180, timeoutSeconds: 195,
@@ -101,6 +130,7 @@ export class DaytonaProvider implements Provider {
   readonly resources;
   readonly fullStackResources = { cpu: 4, memoryMib: 12288, diskMib: 32768 };
   readonly compose: boolean;
+  readonly channels: boolean;
   private setup?: string;
   private client: Client;
   private image: string | undefined;
@@ -109,6 +139,7 @@ export class DaytonaProvider implements Provider {
   constructor(client: Client, image: string | undefined, devTools = false, registry?: string) {
     this.registry = registry;
     this.compose = devTools;
+    this.channels = devTools && !!image;
     this.resources = devTools ? { cpu: 2, memoryMib: 4096, diskMib: 20480 } : { cpu: 1, memoryMib: 2048, diskMib: 10240 };
     if (devTools) this.setup = readFileSync(new URL("./dev-tools.sh", import.meta.url), "utf8");
     this.client = client;

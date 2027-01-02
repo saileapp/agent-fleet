@@ -191,3 +191,41 @@ test("lost create response cannot delete another sandbox or an ambiguous match",
   await provider.destroy(lease);
   assert.equal(deleted,true);
 });
+
+test("the private helper resumes interrupted streams without repeating frames", async () => {
+  const lease = { ticket: randomUUID(), expires: Date.now()+600000 };
+  const cursors = [];
+  let stopped = false;
+  const client = { async create(image, options) {
+    return { id: "box", name: options.name, labels: options.labels,
+      state: "started", async refreshData() {},
+      lifecyclePolicy: { onTimeout: "delete", timeoutAt: new Date(lease.expires).toISOString() },
+      process: { async start(_, opts) {
+        assert.equal(opts.stdin,"open");
+        return {
+          async *streamLogs({cursor}) {
+            cursors.push(cursor);
+            if (!cursor) {
+              yield {type:"frame",cursor:"one",frame:{channel:"stdout",data:"1234\n"}};
+              return;
+            }
+            yield {type:"frame",cursor:"two",frame:{channel:"stderr",data:"ignore"}};
+            yield {type:"frame",cursor:"three",frame:{channel:"stdout",data:"refresh\n"}};
+            yield {type:"eof"};
+          },
+          async kill() { stopped = true; },
+        };
+      } },
+    };
+  } };
+  const provider = new DaytonaProvider(client,"img_base",true);
+  assert.equal(provider.channels,true);
+  const machine = await provider.create(lease);
+  const channel = await machine.channel(["node"],600);
+  const lines = [];
+  for await (const line of channel.output(new AbortController().signal)) lines.push(line);
+  await channel.close();
+  assert.deepEqual(lines,["1234\n","refresh\n"]);
+  assert.deepEqual(cursors,[undefined,"one"]);
+  assert.equal(stopped,true);
+});

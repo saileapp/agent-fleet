@@ -25,7 +25,15 @@ export interface Result {
   exit: number;
   output: string;
 }
+// A private subprocess channel. Only the broker writes stdin. Never
+// include its contents in a task, command arguments, or diagnostic logs.
+export interface Channel {
+  output(signal: AbortSignal): AsyncIterable<string>;
+  write(data: string): Promise<void>;
+  close(): Promise<void>;
+}
 export interface Machine {
+  channel?(argv: string[], seconds: number): Promise<Channel>;
   id: string;
   expires: number;
   renew?(seconds: number): Promise<number>;
@@ -41,6 +49,8 @@ export interface Machine {
 export interface Provider {
   // attach() is passive and the development image supports the read-only inspection command.
   readonly inspection?: boolean;
+  // The provider supports private subprocess channels on a Node image.
+  readonly channels?: boolean;
   readonly name: string;
   readonly renewable?: boolean;
   readonly compose?: boolean;
