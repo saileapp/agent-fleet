@@ -6,6 +6,10 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { KeyboardEvent as RKeyboardEvent, MouseEvent as RMouseEvent, PointerEvent as RPointerEvent, RefObject, TouchEvent as RTouchEvent } from "react";
 import { setSettings, useSettings, useUIPrefsUnsettled } from "../lib/settings.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
+import { active, sandboxTarget, sandboxViews, useSandboxes, SandboxRail } from "../features/sandboxes/sessions.tsx";
+import { useLayoutStore } from "../layout/store.ts";
+import { useSettingsUI } from "../features/settings/store.ts";
+import { Modal } from "../ui/Modal.tsx";
 import type { RailView } from "../core/store/leftRail.ts";
 import { useSessionsStore } from "../features/sessions/store.ts";
 import { useNotificationStore } from "../features/notifications/store.ts";
@@ -70,6 +74,7 @@ const VIEWS: ViewDef[] = [
 ];
 
 interface ActivityBarProps {
+  sandboxOnly?: boolean;
   /** The view the left pane shows. From the shell rather than the store: the shell is what
    * knows a stored choice cannot be shown (the schedules view where there is no scheduler). */
   view: RailView;
@@ -82,7 +87,7 @@ interface ActivityBarProps {
   schedulerEnabled: boolean;
 }
 
-export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, schedulerEnabled }: ActivityBarProps) {
+export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, schedulerEnabled, sandboxOnly }: ActivityBarProps) {
   const tr = useT();
   const pickView = useLeftRail((s) => s.pickView);
   const showView = useLeftRail((s) => s.showView);
@@ -93,7 +98,11 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   // The view on screen keeps its icon and cannot be turned off; with the left pane folded away
   // nothing is on screen, so any icon may go (the last one excepted).
   const onScreen = shown ? view : null;
-  const usable = useMemo(() => (schedulerEnabled ? VIEWS : VIEWS.filter((v) => v.id !== "schedules")), [schedulerEnabled]);
+  const usable = useMemo(() => sandboxOnly ? VIEWS.filter(v => sandboxViews.includes(v.id)) :
+    schedulerEnabled ? VIEWS : VIEWS.filter(v => v.id !== "schedules"), [schedulerEnabled, sandboxOnly]);
+  const sandboxes = useSandboxes();
+  const [overview, setOverview] = useState(false);
+  const running = sandboxOnly ? sandboxes?.sessions.filter(active).length : 0;
   // The icons the member left on (its context menu). The swipe steps through these only.
   const { railViewsOff: off, swipeSwitch } = useSettings();
   const views = useMemo(() => {
@@ -116,12 +125,12 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   const entries = useMemo(
     () =>
       menuEntries(
-        VIEWS.map((v) => v.id),
+        (sandboxOnly ? usable : VIEWS).map((v) => v.id),
         usable.map((v) => v.id),
         off,
         onScreen,
       ),
-    [usable, off, onScreen],
+    [usable, off, onScreen, sandboxOnly],
   );
   // Views with no icon that wait on the member: the bar carries one dot for them (ADR 0142).
   const waitingHidden = useMemo(
@@ -243,10 +252,12 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
       }}
     >
       <span ref={markRef} className="actbar-indicator" aria-hidden="true" hidden />
-      <LaunchButton id="home" icon="home" label={tr("wsbar.home_title") + hintSuffix("open.home")} name={tr("wsbar.home")} onClick={() => openHome()} />
+      {sandboxOnly ? <LaunchButton id="home" icon="home" label={tr("sandbox.new_task")} name={tr("wsbar.home")}
+        onClick={() => useLayoutStore.getState().openTarget(sandboxTarget(null))} /> :
+      <LaunchButton id="home" icon="home" label={tr("wsbar.home_title") + hintSuffix("open.home")} name={tr("wsbar.home")} onClick={() => openHome()} />}
       <span className="actbar-rule" />
       {views.map((v) => {
-        const badge = badges[v.id];
+        const badge: RailBadge | undefined = v.id === "active" && running ? { tone: "running", openRuns: running } : badges[v.id];
         const count = badge?.openRuns ?? badge?.count;
         // An open-run count is an inventory, not a request: it keeps the neutral running tone, and
         // the waiting / failed state it comes with is the separate dot beside it.
@@ -303,10 +314,12 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
         icon="layout"
         label={tr("wsbar.overview_title") + hintSuffix("open.sessions")}
         name={tr("wsbar.overview")}
-        onClick={() => openSessionsOverview()}
+        onClick={() => sandboxOnly ? setOverview(true) : openSessionsOverview()}
       />
       {/* No engine, no button (ADR 0081 decision 1): a button that opens onto "the engine
           cannot be used" is a promise the bar cannot keep. */}
+      {sandboxOnly ? <LaunchButton id="settings" icon="gear" label={tr("topbar.settings")} name={tr("topbar.settings")}
+        onClick={() => useSettingsUI.getState().openSettings("display")} /> : <>
       {imagegenAvailable && (
         <LaunchButton
           id="imagegen"
@@ -325,12 +338,16 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
         name={tr("pane.open_generated")}
         onClick={() => openGeneratedGallery()}
       />
+      </>}
       <span className="actbar-live" role="status" aria-live="polite">
         {announced}
       </span>
     </div>
     {/* A sibling of the bar, not a child: the menu's clicks and keys are React events that would
         otherwise bubble through the portal into the bar's own gesture handlers. */}
+    {overview && <Modal title={tr("wsbar.overview")} onClose={() => setOverview(false)}>
+      <SandboxRail onOpen={id => { setOverview(false); useLayoutStore.getState().openTarget(sandboxTarget(id)); }} />
+    </Modal>}
     {menu.anchor && (
       <ActivityBarMenu
         anchor={menu.anchor}

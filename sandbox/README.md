@@ -15,9 +15,12 @@ v2 client and the durable SQLite database. All task execution happens remotely.
 The normal Console build retains the Workspace interface and offers
 sandboxes to members with access. To use a sandbox as the only execution
 target in this Console, build from `console/` with
-`VITE_SESSION_MODE=sandbox npm run build`. This build uses the same tenant
-authentication, tabs, split panes, Markdown renderer and task launcher. It
-never boots the Workspace UI. Give each member a broker grant first.
+`VITE_SESSION_MODE=sandbox npm run build`. Both builds mount the upstream Console.
+The sandbox build keeps the top bar, activity bar, settings, panes and
+conversation renderer. Start opens the sandbox launcher, including for
+text drafts from memos and work items. Workspace lifecycle actions,
+worker polling and workspace-only views are disabled. Shell sessions
+run commands through the broker. Give each member a broker grant first.
 A member without access cannot fall back to the workspace launcher.
 
 Select **New task** or open `/?sandbox=new`. The sidebar groups sessions

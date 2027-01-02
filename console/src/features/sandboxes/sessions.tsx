@@ -5,6 +5,7 @@ import { raw } from "../../core/api/client.ts";
 import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
+import type { RailView } from "../../core/store/leftRail.ts";
 import { Section } from "../../ui/Section.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -137,13 +138,17 @@ export function useSandboxLink(booted: boolean) {
   }, [access, booted]);
 }
 
-export function SandboxStart({ onClose, onWorkspace }: { onClose: () => void; onWorkspace: () => void }) {
+export function SandboxStart({ onClose, onWorkspace, seed }: {
+  onClose: () => void;
+  onWorkspace?: () => void;
+  seed?: { prompt: string; title: string };
+}) {
   const tr = useT();
   const access = useSandboxes();
   const [locked, setLocked] = useState(false);
   if (access?.profiles) return <Modal title={tr("sandbox.new_task")} className="sb-launch" onClose={onClose} lockClose={locked}>
     <TaskLauncher key={access.scope} access={access} setLocked={setLocked}
-      workspace={() => { onClose(); onWorkspace(); }}
+      seed={seed} workspace={onWorkspace && (() => { onClose(); onWorkspace(); })}
       submit={async body => {
         const result = await request<{ id: string }>(body);
         if (access.scope !== identityScope(useTenantStore.getState())) return;
@@ -155,12 +160,17 @@ export function SandboxStart({ onClose, onWorkspace }: { onClose: () => void; on
   return <Modal title={tr("sandbox.launch")} onClose={onClose} className="sb-launch">
     <div className="sb-options">
       <Button icon="cloud" onClick={() => { onClose(); open(null); }}>{tr("sandbox.new")}</Button>
-      <Button icon="repo" onClick={() => { onClose(); onWorkspace(); }}>{tr("sandbox.workspace")}</Button>
+      {onWorkspace && <Button icon="repo" onClick={() => { onClose(); onWorkspace(); }}>{tr("sandbox.workspace")}</Button>}
     </div>
   </Modal>;
 }
 
-export function SandboxRail({ onOpen = open }: { onOpen?: (id: string | null) => void }) {
+export const sandboxViews: RailView[] = ["sessions", "active", "terminals", "workitems", "memo"];
+
+export function SandboxRail({ onOpen = open, view = "sessions" }: {
+  onOpen?: (id: string | null) => void;
+  view?: "sessions" | "active" | "terminals";
+}) {
   const tr = useT();
   const access = useSandboxes();
   const selected = useLayoutStore(s => activePane(s.layout)?.content);
@@ -169,12 +179,14 @@ export function SandboxRail({ onOpen = open }: { onOpen?: (id: string | null) =>
   const selectedId = selected?.kind === "sandbox" ? selected.sandboxId : null;
   const status = access?.sessions.find(s => s.id === selectedId)?.status;
   useEffect(() => {
-    if (status) setArchived(status === "archived");
-  }, [selectedId, status === "archived"]);
+    if (status && view === "sessions") setArchived(status === "archived");
+  }, [selectedId, status === "archived", view]);
   if (!access) return null;
   const filter = query.trim().toLocaleLowerCase();
   const repo = (s: Session) => access.profiles?.[s.agent]?.repository ?? "";
-  const visible = access.sessions.filter(s => (s.status === "archived") === archived &&
+  const subset = (s: Session) => view === "active" ? active(s) || s.status === "ready" :
+    view === "terminals" ? access.profiles?.[s.agent]?.engine === "shell" : true;
+  const visible = access.sessions.filter(s => subset(s) && (s.status === "archived") === archived &&
     [s.title, s.model, s.agent, s.baseBranch, repo(s), label(s)].join(" ").toLocaleLowerCase().includes(filter))
     .sort((a,b) => b.changed - a.changed);
   const groups = new Map<string, Session[]>();
@@ -183,11 +195,13 @@ export function SandboxRail({ onOpen = open }: { onOpen?: (id: string | null) =>
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(s);
   }
-  return <Section id="sandbox-sessions" title={archived ? tr("sandbox.past") : tr(access.standalone ? "sandbox.list" : "sandbox.sessions")}
-    icon="history" count={visible.length} actions={<>
-      {!access.standalone && <IconButton icon="add" label={tr("sandbox.new")} onClick={() => { setArchived(false); onOpen(null); }} />}
-      <IconButton icon={archived ? "arrow-left" : "archive"} label={archived ? tr("sandbox.current") : tr("sandbox.past")}
-        onClick={() => { setQuery(""); setArchived(!archived); }} />
+  const heading = view === "active" ? tr("rail.view.active") : view === "terminals" ? tr("rail.view.terminals") :
+    archived ? tr("sandbox.past") : tr(access.standalone ? "ui.repositories" : "sandbox.sessions");
+  return <Section id={"sandbox-" + view} title={heading}
+    icon={view === "terminals" ? "terminal" : view === "active" ? "pulse" : "repo"} count={visible.length} actions={<>
+      {view === "sessions" && <IconButton icon="add" label={tr("sandbox.new")} onClick={() => { setArchived(false); onOpen(null); }} />}
+      {view === "sessions" && <IconButton icon={archived ? "arrow-left" : "archive"} label={archived ? tr("sandbox.current") : tr("sandbox.past")}
+        onClick={() => { setQuery(""); setArchived(!archived); }} />}
     </>}>
     <input className="sb-filter" type="search" value={query} aria-label={tr("sandbox.filter")}
       placeholder={tr("sandbox.filter")} onChange={e => setQuery(e.target.value)} />

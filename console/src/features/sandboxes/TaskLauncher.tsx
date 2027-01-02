@@ -98,17 +98,21 @@ interface Props {
   access: Access;
   submit: (body: Record<string, unknown>) => Promise<void>;
   workspace?: () => void;
+  seed?: { prompt: string; title: string };
   setLocked?: (busy: boolean) => void;
 }
 
-export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
+export function TaskLauncher({ access, submit, workspace, setLocked, seed }: Props) {
   const tr = useT();
   const profiles = access.profiles!;
   const names = access.agents.filter(name => Object.hasOwn(profiles, name));
   const pref = "af.sandbox.agent." + access.scope;
   const preferred = (candidates: string[]) => candidates.find(k => profiles[k].development && profiles[k].engine === "codex")
     ?? candidates.find(k => access.memberLogin?.includes(k)) ?? candidates.find(k => profiles[k].engine !== "shell") ?? candidates[0];
-  const [agent, setAgent] = useState(() => names.find(k => k === read(pref)) ?? preferred(names));
+  const [agent, setAgent] = useState(() => {
+    const choices = seed?.prompt ? names.filter(k => ["codex", "claude", "gemini"].includes(profiles[k].engine)) : names;
+    return choices.find(k => k === read(pref)) ?? preferred(choices.length ? choices : names);
+  });
   const loginGroup = useId();
   const [connections, setConnections] = useState<Record<string, string>>(() => {
     const initial = profiles[agent];
@@ -117,9 +121,9 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
   const [choices, setChoices] = useState<Record<string, Selection>>({});
   const [minutes, setMinutes] = useState<number>();
   const [peers, setPeers] = useState(false);
-  const [task, setTask] = useState("");
+  const [task, setTask] = useState(seed?.prompt ?? "");
   const [command, setCommand] = useState("");
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(seed?.title ?? "");
   const [branch, setBranch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -127,7 +131,7 @@ export function TaskLauncher({ access, submit, workspace, setLocked }: Props) {
   const current = profiles[agent];
   if (!current) return <div role="alert">{tr("sandbox.unavailable")}</div>;
   const kind = current.engine;
-  const shell = kind === "shell";
+  const shell = kind === "shell" || kind === "command";
   const input = shell ? command : task;
   const repo = current.repository ?? "";
   const repositories = [...new Set(names.map(k => profiles[k].repository ?? ""))].sort((a,b) => Number(!a) - Number(!b));

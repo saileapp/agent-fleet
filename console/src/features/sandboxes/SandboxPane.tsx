@@ -1,6 +1,7 @@
 import { TaskLimit, AgentSharing, TaskLauncher, ModelFields, engineIcon, type Selection } from "./TaskLauncher.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
-import { MarkdownView } from "../viewer/MarkdownView.tsx";
+import { TranscriptTurn } from "../mirror/transcript/TranscriptTurn.tsx";
+import { groupTurns } from "../mirror/transcript/model.ts";
 import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from "react";
 import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -14,20 +15,33 @@ import { active, label, request, sandboxTarget, useSandboxes, type Session } fro
 interface Task { request: string; input: string; output: string | null; exit: number | null; created: number }
 interface Detail extends Session { tasks: Task[]; more?: boolean }
 
-function Reply({ task, engine }: { task: Task; engine?: string }) {
+function Exchange({ task, engine, agent, working }: {
+  task: Task; engine?: string; agent: string; working: boolean;
+}) {
   const tr = useT();
-  const output = task.output || "";
-  if (task.exit !== 0 || !engine || engine === "shell" || engine === "command") return <pre>{output}</pre>;
-  // Codex emits a diagnostic transcript and then repeats the final answer
-  // after the usage line. Preserve the full log for inspection.
-  const marker = engine === "codex" && /\ntokens used\r?\n[\d,]+\r?\n(?=\S)/.exec(output);
-  if (!marker && engine === "codex" && /OpenAI Codex v/.test(output)) return <pre>{output}</pre>;
+  const output = task.output ?? "";
+  const ai = engine === "claude" || engine === "gemini" || engine === "codex";
+  // Only the text after the Codex usage footer is a completed assistant
+  // message. Keep the preceding CLI transcript available verbatim.
+  const marker = engine === "codex" && task.exit === 0 && /\ntokens used\r?\n[\d,]+\r?\n(?=\S)/.exec(output);
   const reply = marker ? output.slice(marker.index + marker[0].length) : output;
-  return <>
+  const complete = ai && task.exit === 0 && (marker || engine !== "codex" || !/OpenAI Codex v/.test(output));
+  const ts = new Date(task.created);
+  const caps = { agentName: agent, userName: tr("sandbox.you") };
+  const [prompt] = ai ? groupTurns([{ role: "user", text: task.input, ts: ts.toISOString() }]) : [];
+  const [answer] = complete && reply ? groupTurns([{ role: "assistant", text: reply }]) : [];
+  return <div>
+    {prompt ? <TranscriptTurn turn={prompt} caps={caps} foldWork defaultWorkOpen={false} /> :
+      <div className="mirror-turn user"><strong className="mt-who">{caps.userName}</strong><pre>{task.input}</pre></div>}
     {marker && <details className="sb-log"><summary>{tr("sandbox.log")}</summary>
-      <pre>{output.slice(0,marker.index + marker[0].length)}</pre></details>}
-    <MarkdownView source={reply} />
-  </>;
+      <pre>{output.slice(0, marker.index + marker[0].length)}</pre></details>}
+    {answer ? <TranscriptTurn turn={answer} caps={caps} foldWork defaultWorkOpen={false} /> :
+      <div className="mirror-turn assistant">
+        <strong className="mt-who">{agent}</strong>
+        <pre>{output || (task.exit === null ? tr(working ? "sandbox.working" : "sandbox.unknown") : tr("sandbox.silent"))}</pre>
+        <small>{ts.toLocaleString()}{task.exit !== null && " · " + tr("sandbox.exit", { n: task.exit })}</small>
+      </div>}
+  </div>;
 }
 interface Props { paneId: string; id: string | null; headerActions?: ReactNode }
 const errorText = (err: unknown) => err instanceof Error ? err.message : t("sandbox.failed");
@@ -58,6 +72,7 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
   const [session, setSession] = useState<Detail>();
   const [agent, setAgent] = useState(agents[0]);
   const [peers, setPeers] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [input, setInput] = useState("");
   const [minutes, setMinutes] = useState<number>();
   const [selection, setSelection] = useState<Selection>();
@@ -170,6 +185,8 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
     <ViewHead actions={headerActions}>
       <Icon name={engineIcon(profile?.engine ?? (shell ? "shell" : undefined))} />
       <span className="view-title" title={title}>{title}</span>
+      {session && canRun && !shell && <Button small variant="ghost" icon="settings-gear"
+        aria-expanded={optionsOpen} onClick={() => setOptionsOpen(!optionsOpen)}>{tr("sandbox.exec_settings")}</Button>}
     </ViewHead>
     <div className="sb-toolbar">
       {compute && <span>{tr("sandbox.compute", { provider: compute.provider, cpu: compute.cpu, ram: compute.memoryMib / 1024, disk: compute.diskMib / 1024 })}</span>}
@@ -233,15 +250,9 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       {session?.more && <Button small className="sb-older" disabled={loadingOlder} onClick={earlier}>
         {tr("sandbox.older")}
       </Button>}
-      {session?.tasks.map((task, i) => <div key={task.request || task.created + "-" + i}>
-        <div className="mirror-turn user"><strong className="mt-who">{tr("sandbox.you")}</strong><pre>{task.input}</pre></div>
-        <div className="mirror-turn">
-          <strong className="mt-who">{session.agent}</strong>
-          {task.output ? <Reply task={task} engine={profile?.engine} /> :
-            <pre>{task.exit === null ? (i === session.tasks.length - 1 && active(session) ? tr("sandbox.working") : tr("sandbox.unknown")) : tr("sandbox.silent")}</pre>}
-          <small>{new Date(task.created).toLocaleString()}{task.exit !== null && " · " + tr("sandbox.exit", { n: task.exit })}</small>
-        </div>
-      </div>)}
+      {session?.tasks.map((task, i) => <Exchange key={task.request || task.created + "-" + i}
+        task={task} engine={profile?.engine} agent={session.agent}
+        working={i === session.tasks.length - 1 && active(session)} />)}
     </div>
     {lost && <div className="sb-toolbar">{tr("sandbox.lost")}
       {session.status === "save_failed" && <Button small disabled={busy} onClick={() => act("retry-save")}>{tr("sandbox.save")}</Button>}
@@ -251,17 +262,19 @@ function SessionView({ paneId, id, headerActions, access }: Props & { access: No
       <Button small onClick={() => { setError(""); setTick(t => t + 1); refresh(); }}>{tr("sandbox.refresh")}</Button>
     </div>}
     {canRun && <form className="sb-composer" onSubmit={e => { e.preventDefault(); if (input.trim()) void act("run"); }}>
-      {session?.maxMinutes && <TaskLimit minutes={minutes ?? session.maxMinutes} choose={setMinutes} />}
-      {session && <ModelFields access={access} agent={session.agent} onChange={setSelection}
+      {optionsOpen && session?.maxMinutes && <TaskLimit minutes={minutes ?? session.maxMinutes} choose={setMinutes} />}
+      {optionsOpen && session && <ModelFields access={access} agent={session.agent} onChange={setSelection}
         value={selection ?? { model: session.model ?? "", effort: session.effort ?? "" }} />}
-      {session && profile?.peers && !session.peers && <AgentSharing checked={peers} toggle={setPeers}
+      {optionsOpen && session && profile?.peers && !session.peers && <AgentSharing checked={peers} toggle={setPeers}
         disabled={busy} needsSleep={session.status === "ready" && profile.engine !== "claude"} />}
       <textarea aria-label={shell ? tr("sandbox.command") : tr("sandbox.message")} maxLength={16000} rows={3} value={input} disabled={busy}
         placeholder={shell ? tr("sandbox.enter") : tr("sandbox.send_message")} onChange={e => setInput(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
           e.preventDefault(); e.currentTarget.form?.requestSubmit();
         } }} />
-      <div><small>Ctrl / ⌘ + Enter</small>
+      <div>{session && !shell ? <Button small variant="ghost" icon="chevron-down" aria-expanded={optionsOpen} onClick={() => setOptionsOpen(!optionsOpen)}>
+        {selection?.model || session.model || tr("sandbox.auto_model")} · {selection?.effort ?? session.effort ?? tr("sandbox.auto")}
+      </Button> : <small>Ctrl / ⌘ + Enter</small>}
         <Button variant="primary" icon="send" type="submit" disabled={busy || !input.trim()}>{shell ? tr("sandbox.run") : tr("sandbox.send")}</Button>
       </div>
     </form>}

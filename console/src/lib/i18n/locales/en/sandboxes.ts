@@ -1,6 +1,9 @@
 import type { sandboxes as jaSandboxes } from "../ja/sandboxes.ts";
 
 export const sandboxes: Record<keyof typeof jaSandboxes, string> = {
+  "sandbox.no_worker": "This console runs sessions in sandboxes. Workspace actions are disabled.",
+  "sandbox.exec_settings": "Exec settings",
+  "sandbox.unsupported_launch": "This task needs workspace features that are unavailable in a sandbox. Nothing was sent.",
   "sandbox.task_limit": "Time limit per message",
   "sandbox.hours": "{n} h",
   "sandbox.minutes": "{n} min",

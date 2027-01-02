@@ -54,7 +54,8 @@ import { publishBrowserTimeZone } from "../lib/browserTimeZone.ts";
 import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
 import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, readForKnownOwner, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
-import { SandboxRail, useSandboxLink } from "../features/sandboxes/sessions.tsx";
+import { SandboxBar, SandboxPanes, SandboxStartHost } from "../features/sandboxes/SandboxConsole.tsx";
+import { SandboxRail, sandboxViews, useSandboxLink } from "../features/sandboxes/sessions.tsx";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
 import { SoloSection } from "../ui/Section.tsx";
@@ -139,6 +140,8 @@ function rotateToSession(delta: number, from: EventTarget | null): void {
   );
 }
 
+const sandboxOnly = import.meta.env.VITE_SESSION_MODE === "sandbox";
+
 export function App() {
   const tr = useT();
   const tenant = useTenantStore((s) => s.tenant);
@@ -158,7 +161,7 @@ export function App() {
   const popout = usePopoutMode();
   // Start the stopped workspace at sign-in when the tenant and the member allow it; the Control
   // Plane decides, this only picks the moment (features/home/signinStart.ts). Not in a pop-out tab.
-  useSigninStart(booted && popout !== "popout");
+  useSigninStart(!sandboxOnly && booted && popout !== "popout");
   // Pop-out seed descriptor (consumed once at boot) + the identityRev the layout
   // was last loaded under — bookkeeping for the per-tenant sync effect and the
   // identity-reload effect below.
@@ -245,26 +248,27 @@ export function App() {
     document.addEventListener("visibilitychange", onPrefsVisible);
     window.addEventListener("focus", refreshPrefs);
     const unHistory = wireLayoutHistory();
-    const unKeys = wireKeys();
+    const workspaceOnly = (wire: () => () => void) => sandboxOnly ? () => {} : wire();
+    const unKeys = workspaceOnly(wireKeys);
     // On a phone the pane is a drawer of its own, which showing a view does not open.
     const unRailReveals = wireRailReveals(() => {
       if (window.matchMedia(MOBILE_QUERY).matches) setNavOpen(true);
     });
-    const unReconcile = wireTerminalReconcile();
+    const unReconcile = workspaceOnly(wireTerminalReconcile);
     // Attention beacon (docs/log/75 P3): report real interaction while visible, at most
     // once every 60s, so someone who is only reading does not look absent and get their
     // container stopped.
-    const unAttention = wireAttentionBeacon();
+    const unAttention = workspaceOnly(wireAttentionBeacon);
     const unAssistantScreen = wireAssistantScreen();
     const unBrowserReconcile = wireBrowserReconcile();
     const unBrowserAttachmentReconcile = wireBrowserAttachmentReconcile();
-    const unWsRefresh = wireWorkspaceRefresh();
+    const unWsRefresh = workspaceOnly(wireWorkspaceRefresh);
     // When a session goes idle, re-read FILES for just that working copy. The listing
     // arrives anyway, so this costs no extra traffic, and firings coalesce per copy.
-    const unFilesSessionRefresh = wireFilesSessionRefresh();
+    const unFilesSessionRefresh = workspaceOnly(wireFilesSessionRefresh);
     // A session archived (or deleted) anywhere else — another tab, another device, the
     // cleanup run, the operator — takes its tabs with it here too.
-    const unSessionPaneReconcile = wireSessionPaneReconcile();
+    const unSessionPaneReconcile = workspaceOnly(wireSessionPaneReconcile);
     // Unified push channel (traffic reduction P3): register the wiring before connecting
     // so the first snapshot frame is not dropped. The pollers still start as the fallback
     // and skip their tick while pushHealthy.
@@ -272,13 +276,13 @@ export function App() {
     const unWriteRefused = wireWriteRefusedToast();
     const unPrefsConflict = wirePrefsConflictToast();
     const stopPush = startPushChannel();
-    const stopWsPoll = startWorkspacePolling();
-    const stopSessPoll = startSessionsPolling();
-    const stopReposPoll = startReposPolling();
+    const stopWsPoll = workspaceOnly(startWorkspacePolling);
+    const stopSessPoll = workspaceOnly(startSessionsPolling);
+    const stopReposPoll = workspaceOnly(startReposPolling);
     // Import jobs (docs/log/78): polls fast only while one is running. The work continues
     // with the browser closed, so this also restores the rows after a reload.
-    const stopRepoJobsPoll = startRepoJobsPolling();
-    const stopChatPoll = startChatPolling();
+    const stopRepoJobsPoll = workspaceOnly(startRepoJobsPolling);
+    const stopChatPoll = workspaceOnly(startChatPolling);
     const stopNotificationPoll = startNotificationPolling();
     const unNotificationRead = wireNotificationReadOnVisibleSessions();
     void (async () => {
@@ -300,7 +304,7 @@ export function App() {
     })();
     // Chat-bridge notification links (?session=<name>) open that session's pane.
     // Idempotent across StrictMode's double-invoke: the first call strips the param.
-    consumeSessionDeepLink();
+    if (!sandboxOnly) consumeSessionDeepLink();
     return () => {
       alive = false;
       resetKindCatalog(); // stops a pending retry
@@ -408,8 +412,10 @@ export function App() {
     // identity-reload effect doesn't double-load right after boot.
     identityRevDoneRef.current = useTenantStore.getState().identityRev;
     if (takeStalePopoutLink()) toast(t("popout.stale_link"), { kind: "info" });
-    void useWorkspaceStore.getState().refresh();
-    void useSessionsStore.getState().refresh();
+    if (!sandboxOnly) {
+      void useWorkspaceStore.getState().refresh();
+      void useSessionsStore.getState().refresh();
+    }
   }, [booted, tenant]);
 
   // Another user in the same tenant: the logins held are the previous one's. Before the load below,
@@ -490,7 +496,7 @@ export function App() {
   useSessionNotifications(notificationSource === "unsupported" && popout !== "popout");
   // Tells the CP which session is on screen so a phone is not pushed for it (#4750 decision 2).
   usePushViewing(booted);
-  useSandboxLink(booted);
+  useSandboxLink(!sandboxOnly && booted);
 
   // With no membership yet (not invited), land on a screen that says so rather than
   // opening the Console (docs/log/61 §61.10.2, P7-2). Invite-only is the default for a new
@@ -499,7 +505,8 @@ export function App() {
   // with no membership there is no pane to open either.
   // A stored choice of the schedules view outlives the scheduler being switched off; show the
   // default view rather than an empty pane.
-  const railView = storedRailView === "schedules" && !schedulerEnabled ? "sessions" : storedRailView;
+  const railView = (sandboxOnly && !sandboxViews.includes(storedRailView)) ||
+    (storedRailView === "schedules" && !schedulerEnabled) ? "sessions" : storedRailView;
   const railShown = isMobile ? navOpen : leftOpen;
 
   if (notProvisioned) return <NotProvisioned />;
@@ -541,20 +548,20 @@ export function App() {
   return (
     <div
       className={
-        "app-shell" +
+        "app-shell" + (sandboxOnly ? " sb-console" : "") +
         (leftOpen ? "" : " left-collapsed") +
         (leftMode === "overlay" || swipeOverlay ? " left-overlay" : "") +
         (navOpen ? " nav-open" : "")
       }
     >
       <TopBar toggleNav={toggleNav} toggleLeft={toggleLeft} toggleLeftMode={toggleLeftMode} />
-      <WsBar />
+      {sandboxOnly ? <SandboxBar /> : <WsBar />}
       <div className="app-body">
         {/* The icon column and the pane it steers. The column stays when the pane is folded
             away, so every view is one click from anywhere; on a phone the two slide out
             together as the drawer. */}
         <nav className="app-side">
-          <ActivityBar view={railView} shown={railShown} foldable={!isMobile} schedulerEnabled={schedulerEnabled} />
+          <ActivityBar view={railView} shown={railShown} foldable={!isMobile} schedulerEnabled={schedulerEnabled} sandboxOnly={sandboxOnly} />
           {/* One view at a time (ADR 0140). Once mounted a view stays mounted — a section's
               poller, its draft and its scroll position live in the section — and only the
               chosen one is displayed. */}
@@ -564,6 +571,17 @@ export function App() {
                 a view that lost rows to a scope with no switcher in sight cannot be widened
                 from where the member is looking — and rendered for a stopped workspace too
                 (the switcher works without the agent). */}
+            {sandboxOnly ? <>
+              <RailView id="sessions" active={railView} shown={railShown}>
+                <SandboxRail />
+              </RailView>
+              <RailView id="active" active={railView} shown={railShown}>
+                <SandboxRail view="active" />
+              </RailView>
+              <RailView id="terminals" active={railView} shown={railShown}>
+                <SandboxRail view="terminals" />
+              </RailView>
+            </> : <>
             <RailView id="sessions" active={railView} shown={railShown} scoped>
               <SandboxRail />
               {workspaceRunning ? (
@@ -619,6 +637,7 @@ export function App() {
                 )}
               </SoloSection>
             </RailView>
+            </>}
             {/* Shown for a stopped workspace too, and that is the point (docs/log/80): it
                 reads the CP's cache, which is what makes waking a stopped Workspace from a
                 ticket work. */}
@@ -632,6 +651,7 @@ export function App() {
                 <MemoQueueSection />
               </SoloSection>
             </RailView>
+            {!sandboxOnly && <>
             {/* Scoped by the category's repository: a category is listed when its repository is in the
                 working set, and a category without a repository is listed under every set. */}
             <RailView id="autorun" active={railView} shown={railShown} scoped>
@@ -666,6 +686,7 @@ export function App() {
                 {workspaceRunning ? <FilesSection /> : <StoppedRailSection id="files" title={tr("ui.files")} icon="files" />}
               </SoloSection>
             </RailView>
+            </>}
           </div>
         </nav>
         {/* Dims the main area and dismisses the pane: the mobile drawer, and the
@@ -678,7 +699,7 @@ export function App() {
           }}
         />
         <main className="app-main">
-          <PaneHost />
+          {sandboxOnly ? <SandboxPanes booted={booted} /> : <PaneHost />}
         </main>
       </div>
       <McpOAuthReturn booted={booted} />
@@ -687,7 +708,7 @@ export function App() {
       <SettingsLink ready={booted && tenantResolved} />
       {settingsOpen && <SettingsScreen />}
       {guideOpen && <GuideModal />}
-      <StartHost />
+      {sandboxOnly ? <SandboxStartHost /> : <StartHost />}
       <WorkItemModalHost />
       <SessionModals />
       <AwsLoginHost />

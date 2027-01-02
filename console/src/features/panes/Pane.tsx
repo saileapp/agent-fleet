@@ -139,7 +139,7 @@ function EmptyPane({ cell, style, active, tabbed, canSplitRight, canSplitDown, c
           an emptyCell, views: [], so no pane exists) and what "close all" leaves. Home there
           gives both a next step. canClose is false exactly for that cell (PaneHost). Other
           empty cells of a split stay placeholders, so Home never appears twice. */}
-      {!canClose ? (
+      {!canClose && !standalone ? (
         <HomeView embedded />
       ) : (
         <div className="pane-blank">

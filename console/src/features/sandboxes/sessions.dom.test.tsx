@@ -9,6 +9,9 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
+import { SandboxStartHost } from "./SandboxConsole.tsx";
+import { useSessionsStore } from "../sessions/store.ts";
+import { useLaunchSeed } from "../repos/store.ts";
 import { SandboxPane } from "./SandboxPane.tsx";
 import { SandboxProvider, SandboxRail, useSandboxLink } from "./sessions.tsx";
 
@@ -42,7 +45,7 @@ async function mount(enabled = true, device = false, previews = false, launcher 
     const preview = previews ? (status === "ready"
       ? { state: "ready", app: "https://app.example.org", mail: "https://mail.example.org" }
       : { state: "off" }) : undefined;
-    const session = { id, preview, ...(running && {maxMinutes:120, turn:{request:"latest",quiet:true}}), title: "Test task", privateCheckpoint: device, agent: device ? "Codex" : "shell", version: 1, status, changed: requests.length };
+    const session = { id, preview, ...(running && {maxMinutes:120, turn:{request:"latest",quiet:true}}), title: "Test task", privateCheckpoint: device, agent: launcher && running ? "assistant" : device ? "Codex" : "shell", version: 1, status, changed: requests.length };
     if (body.action === "list") return Response.json({
       ...(launcher && {
         agents: ["device", "dev", "second", "assistant", "terminal"],
@@ -72,6 +75,7 @@ async function mount(enabled = true, device = false, previews = false, launcher 
   root = createRoot(host);
   await act(async () => root.render(<ToastProvider><ConfirmProvider><SandboxProvider>
     <Shell />
+    <SandboxStartHost />
   </SandboxProvider></ConfirmProvider></ToastProvider>));
   return requests;
 }
@@ -287,4 +291,26 @@ it("warns about a quiet turn and sends cancellation for the displayed request on
   const confirm=[...document.querySelectorAll("button")].filter(b=>b.textContent?.trim()==="Cancel task").at(-1)!;
   await act(async()=>confirm.click());
   expect(requests.find(r=>r.action==="cancel")).toMatchObject({id,request:"latest"});
+});
+
+it("uses Fleet transcript turns without waking the workspace", async () => {
+  history.replaceState({}, "", "/?sandbox=" + id);
+  const requests = await mount(true, false, false, true, false, true);
+  expect(host.querySelector(".mirror-turn.user .mirror-turn-body")?.textContent).toContain("pwd");
+  expect(host.querySelector(".mirror-turn.assistant .mirror-turn-body")?.textContent).toContain("saved output");
+  expect(requests.every(r => r.action === "get" || r.action === "list")).toBe(true);
+});
+
+it("opens a shared Start draft for review without executing it as a command", async () => {
+  history.replaceState({}, "", "/");
+  const requests = await mount(true, false, false, true);
+  await act(async () => {
+    useLaunchSeed.getState().set("Review this memo", "From memo");
+    useSessionsStore.getState().openStart();
+  });
+  const prompt = () => document.querySelector<HTMLTextAreaElement>(".sb-task textarea")!;
+  expect(prompt().value).toBe("Review this memo");
+  await click("Shell");
+  expect(prompt().value).toBe("");
+  expect(requests.every(r => r.action === "list")).toBe(true);
 });

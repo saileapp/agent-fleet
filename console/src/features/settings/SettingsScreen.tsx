@@ -286,6 +286,9 @@ const stays = (here: SettingsPlace, to: SettingsPlace): boolean => {
   return sameTenant && to.userKey === here.userKey;
 };
 
+const sandboxOnly = import.meta.env.VITE_SESSION_MODE === "sandbox";
+const sandboxPages = new Set(["display", "account", "tts", "notifications", "about", "mcpcalls"]);
+
 export function SettingsScreen() {
   const tr = useT();
   const costProfile = useCostProfile();
@@ -327,7 +330,7 @@ export function SettingsScreen() {
       : asked === "preview"
         ? previewAvail === false
         : asked === "danger" && whoamiKnown && !homeWipe;
-  const section = missing && !settingsItem ? firstPage(scopeOf(asked)) : asked;
+  const section = sandboxOnly && !sandboxPages.has(asked) ? (scopeOf(asked) === "reports" ? "mcpcalls" : "display") : missing && !settingsItem ? firstPage(scopeOf(asked)) : asked;
   const scope: Scope = area === "personal" ? scopeOf(section) : area;
   // Whether a form on the page holds input that is not saved.
   const dirty = useRef(false);
@@ -448,7 +451,7 @@ export function SettingsScreen() {
   const superAdmin = useTenantStore((s) => s.superAdmin);
   // The same rule as the account menu's. Hiding a scope protects nothing: the Control Plane does.
   const tenantAdmin = useTenantStore((s) => s.superAdmin || !!s.tenants?.some((x) => x.role === "tenant_admin"));
-  const scopes = SCOPES.filter(([k]) => (k === "tenant" ? tenantAdmin : k === "deployment" ? superAdmin : true));
+  const scopes = SCOPES.filter(([k]) => !(sandboxOnly && (k === "agents" || k === "connections")) && (k === "tenant" ? tenantAdmin : k === "deployment" ? superAdmin : true));
   const pickScope = (k: Scope) => {
     setSearchRun((n) => n + 1);
     if (k === scope) return;
@@ -464,7 +467,10 @@ export function SettingsScreen() {
     // A phone stays on the list, which now has this scope's pages.
     go(ALL_SECTIONS.includes(last) && scopeOf(last) === k ? last : firstPage(k), false);
   };
-  const scopeGroups = GROUPS.filter((g) => g.scope === scope);
+  const matching = GROUPS.filter((g) => g.scope === scope);
+  const scopeGroups = sandboxOnly
+    ? matching.map(g => ({ ...g, items: g.items.filter(([key]) => sandboxPages.has(key)) })).filter(g => g.items.length)
+    : matching;
   const inConnections = !org && scope === "connections";
   const groups = org ? org.groups : inConnections ? connectGroups(scopeGroups, connect, show) : railGroups(scopeGroups, access);
   // A service that is not connected stands behind the entry that adds it.

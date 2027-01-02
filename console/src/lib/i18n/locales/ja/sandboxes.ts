@@ -1,4 +1,7 @@
 export const sandboxes = {
+  "sandbox.no_worker": "このコンソールではサンドボックスを使用するため、ワークスペースの操作は無効です。",
+  "sandbox.exec_settings": "実行設定",
+  "sandbox.unsupported_launch": "このタスクにはサンドボックスで利用できないワークスペース機能が必要です。送信されていません。",
   "sandbox.task_limit": "メッセージごとの制限時間",
   "sandbox.hours": "{n} 時間",
   "sandbox.minutes": "{n} 分",

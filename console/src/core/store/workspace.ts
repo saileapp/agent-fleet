@@ -187,6 +187,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   async start() {
+    if (import.meta.env.VITE_SESSION_MODE === "sandbox") return;
     set({ state: "starting…", bootPhase: "" });
     // While the (blocking) start POST is in flight, poll bootPhase ONLY — never the
     // state — so the optimistic "starting…" holds. Native State() reports "running"
@@ -218,6 +219,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   async stop() {
+    if (import.meta.env.VITE_SESSION_MODE === "sandbox") return;
     if (!(await confirmDirtyNavigation("workspace_lifecycle"))) return;
     // Optimistic transition so the toggle goes inert (busy = trailing "…") and the
     // poll skips mid-stop — otherwise a second click re-issues the stop / a poll
@@ -239,6 +241,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   // update must never do. The dirty guard runs once, up front, so the user isn't
   // asked twice mid-restart; start() then owns the optimistic state + boot polling.
   async restart() {
+    if (import.meta.env.VITE_SESSION_MODE === "sandbox") return;
     if (!(await confirmDirtyNavigation("workspace_lifecycle"))) return;
     set({ state: "stopping…" });
     try {
@@ -250,6 +253,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   async recreate(skipDirtyGuard = false) {
+    if (import.meta.env.VITE_SESSION_MODE === "sandbox") return { message: t("sandbox.no_worker"), untouched: true };
     if (!skipDirtyGuard && !(await confirmDirtyNavigation("workspace_lifecycle"))) return null;
     set({ state: "recreating…" });
     let err: LifecycleFailure | null = null;
@@ -263,6 +267,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   async cleanHome(skipDirtyGuard = false) {
+    if (import.meta.env.VITE_SESSION_MODE === "sandbox") return { message: t("sandbox.no_worker"), untouched: true };
     if (!skipDirtyGuard && !(await confirmDirtyNavigation("workspace_lifecycle"))) return null;
     set({ state: "recreating…" });
     let err: LifecycleFailure | null = null;
