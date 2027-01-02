@@ -37,6 +37,15 @@ test("a repository image is scoped to its grant, size and base and is read on ea
   writeFileSync(path, JSON.stringify({ ...entry, base: "img_old" }));
   await provider.create(lease, "grant");
   assert.deepEqual(used, ["img_base","img_base","img_base","img_base","img_prepared","img_base"]);
+  const writer = JSON.stringify([123, "org/repo", "write", "write"]);
+  const other = JSON.stringify([124, "org/repo", "write", "write"]);
+  const clean = { ...entry, repository: JSON.stringify([123, "org/repo", "read"]) };
+  writeFileSync(path, JSON.stringify(clean));
+  await provider.create(lease, writer);
+  writeFileSync(path, JSON.stringify({ ...clean, additionalGrants: [writer, other] }));
+  await provider.create(lease, writer);
+  await provider.create(lease, other);
+  assert.deepEqual(used.slice(-3), ["img_base", "img_prepared", "img_base"]);
 });
 
 test("full-stack leases raise both reservations and limits without changing other machines", async () => {

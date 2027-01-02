@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { githubApp, repositoryId, gitEnv, helper, withRepository } from "../src/repository.ts";
+import { githubApp, repositoryId, gitEnv, helper, pullHelper, withRepository } from "../src/repository.ts";
 import { Sessions } from "../src/sessions.ts";
 
 const repo = { name: "fixture/project", installation: 123 };
@@ -40,6 +40,49 @@ test("installation tokens require one matching repository and only requested per
   assert.deepEqual(JSON.parse(requests.at(-1).body), { repositories: ["project"], permissions: { contents: "read" } });
   await grant.revoke();
   assert.equal(requests.at(-1).headers.Authorization, "Bearer example");
+
+  const git = { ...repo, access: "write" };
+  const writer = { ...git, pullRequests: "write" };
+  assert.throws(() => repositoryId({ ...repo, pullRequests: "write" }));
+  assert.equal(repositoryId(git), JSON.stringify([123, repo.name, "write"]));
+  assert.notEqual(repositoryId(git), repositoryId(writer));
+  result = { permissions: { contents: "write" }, repositories };
+  await assert.rejects(issue(writer), /unexpected/);
+  assert.equal(requests.at(-1).method, "DELETE");
+  result.permissions.pull_requests = "write";
+  await assert.rejects(issue(git), /unexpected/);
+  assert.equal(requests.at(-1).method, "DELETE");
+  const scoped = await issue(writer);
+  assert.deepEqual(JSON.parse(requests.at(-1).body).permissions, result.permissions);
+  await scoped.revoke();
+});
+
+test("PR helper lists by head and creates using the current private credential", t => {
+  const dir = directory(t);
+  const script = join(dir, "pr.mjs");
+  const mock = join(dir, "mock.mjs");
+  writeFileSync(script, pullHelper);
+  writeFileSync(mock, `
+    import assert from "node:assert/strict";
+    globalThis.fetch = async (url, options) => {
+      const post = process.argv[2] === "create";
+      assert.equal(url.href, "https://api.github.com/repos/fixture/project/pulls" +
+        (post ? "" : "?head=fixture%3Atopic%2Fone"));
+      assert.equal(options.redirect, "error");
+      assert.equal(options.method, post ? "POST" : "GET");
+      assert.equal(options.headers.Authorization, post ? "Bearer next" : "Bearer first");
+      if (post) assert.equal(JSON.parse(options.body).title, "Example");
+      const pr = { html_url: "https://example.invalid/1", head: { ref: "topic/one" } };
+      return Response.json(post ? pr : [pr]);
+    };
+  `);
+  for (const action of ["list", "create"]) {
+    writeFileSync(join(dir, "helper.token"), action === "list" ? "first" : "next");
+    const output = execFileSync(process.execPath, ["--import", mock, script, action, "topic/one"], {
+      env: { FLEET_GIT_REPO: repo.name }, input: JSON.stringify({ title: "Example" }), encoding: "utf8",
+    });
+    assert.equal(output.trim(), "https://example.invalid/1 topic/one");
+  }
 });
 
 test("Git only receives credentials for the exact HTTPS repository", t => {

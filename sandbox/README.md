@@ -184,7 +184,17 @@ Git writes subject to GitHub rules. Before enabling it, configure
 [GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
 to restrict updates to protected branches, require human reviews and
 block deletions and force pushes. Give the app no bypass. The helper
-does not enforce branch policy or grant pull request API permissions.
+does not enforce branch policy.
+
+To also allow pull requests, grant the app Pull requests write and set
+`"pullRequests": "write"` alongside `"access": "write"` on trusted profiles.
+Use `node "$FLEET_PR" list topic/branch` to check for an open PR. After
+pushing the branch, pipe a JSON object with `head`, `base`, `title` and
+`body` to `node "$FLEET_PR" create`. The helper uses the rotating GitHub
+App credential. Changing the grant changes the session identity.
+An operator can explicitly share a clean read-only prebuild with a writer
+for that same installation and repository by including the writer's exact
+repository ID in the registry entry's `additionalGrants` array.
 
 Repository checkpoints are private, encrypted and excluded from download.
 Their compressed size limit is 512 MiB per session, transferred in 4 MiB

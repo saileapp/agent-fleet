@@ -175,6 +175,13 @@ export async function execute(machine: Machine, program: Program, input: string,
     if (program.effort) options.push("-c", "model_reasoning_effort=" + JSON.stringify(program.effort));
     argv = [...argv.slice(0, -1), ...options, "-"];
   }
+  if (program.signIn && program.repository?.pullRequests) {
+    input = [
+      'Fleet: use git push for authorized branch updates. Use node "$FLEET_PR" list [branch] to find open PRs,',
+      'or node "$FLEET_PR" create with GitHub PR JSON on stdin (head, base, title, body) when authorized.',
+      'Never display credentials.', '', input,
+    ].join("\n");
+  }
   if (program.peerModel) {
     const commands = [
       !native ? "" : "Codex: codex exec --ephemeral - (prompt on stdin)",

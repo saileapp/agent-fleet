@@ -117,10 +117,15 @@ export class DaytonaProvider implements Provider {
   private prebuild(lease: Lease, repository?: string): string | undefined {
     if (!this.compose || !this.image || !this.registry || !repository ||
         !lease.unprivileged || lease.size !== "full-stack" || !existsSync(this.registry)) return;
-    // The operator atomically publishes verified image IDs. A different
-    // installation, permission level or base must never inherit this disk.
+    // Only a clean, operator-approved read-only image can be shared
+    // with an explicitly listed writer for the same installation and repo.
     const entry = JSON.parse(readFileSync(this.registry, "utf8"));
-    if (entry.repository !== repository || entry.base !== this.image) return;
+    if (entry.base !== this.image) return;
+    if (entry.repository !== repository) {
+      if (!Array.isArray(entry.additionalGrants) || !entry.additionalGrants.includes(repository)) return;
+      const [installation, name, access] = JSON.parse(repository);
+      if (access !== "write" || entry.repository !== JSON.stringify([installation, name, "read"])) return;
+    }
     if (typeof entry.image !== "string" || !/^img_[a-zA-Z0-9_-]+$/.test(entry.image))
       throw Error("Invalid repository image");
     if (typeof entry.commit === "string" && /^[a-f0-9]{40}$/.test(entry.commit)) lease.prebuildCommit = entry.commit;

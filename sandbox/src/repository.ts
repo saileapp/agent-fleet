@@ -5,6 +5,7 @@ export interface Repository {
   name: string;
   installation: number;
   access?: "read" | "write";
+  pullRequests?: "write";
   size?: Lease["size"];
 }
 export type Authorize = (repo: Repository) => Promise<{ token: string; revoke(): Promise<void> }>;
@@ -15,10 +16,12 @@ export function repositoryId(repo: Repository) {
       /\/(?:\.|\.\.)$|\.git$/i.test(repo.name) ||
       !Number.isSafeInteger(repo.installation) || repo.installation < 1 ||
       (repo.size !== undefined && repo.size !== "full-stack") ||
+      (repo.pullRequests !== undefined && (repo.pullRequests !== "write" || repo.access !== "write")) ||
       (repo.access !== undefined && repo.access !== "read" && repo.access !== "write")) {
     throw Error("Invalid repository grant");
   }
-  return JSON.stringify([repo.installation, repo.name, repo.access ?? "read"]);
+  return JSON.stringify([repo.installation, repo.name, repo.access ?? "read",
+    ...(repo.pullRequests ? [repo.pullRequests] : [])]);
 }
 
 export type Signer = (payload: string) => Promise<Buffer>;
@@ -43,8 +46,9 @@ export function githubApp(app: string, sign: Signer, request = fetch): Authorize
     repositoryId(repo);
     const jwt = await appJWT(app, sign);
     const contents = repo.access ?? "read";
+    const permissions = { contents, ...(repo.pullRequests && { pull_requests: repo.pullRequests }) };
     const response = await api("/app/installations/" + repo.installation + "/access_tokens", "POST", jwt,
-      JSON.stringify({ repositories: [repo.name.split("/")[1]], permissions: { contents } }));
+      JSON.stringify({ repositories: [repo.name.split("/")[1]], permissions }));
     if (!response.ok) throw Error("GitHub App authorization failed");
     const data = await response.json() as {
       token: string; repositories?: { full_name: string }[]; permissions?: Record<string, string>;
@@ -59,7 +63,8 @@ export function githubApp(app: string, sign: Signer, request = fetch): Authorize
     // owner and permissions before any credential leaves the broker.
     if (data.repositories?.length !== 1 || data.repositories[0]?.full_name?.toLowerCase() !== repo.name.toLowerCase() ||
         data.permissions?.contents !== contents ||
-        Object.entries(data.permissions).some(([p, v]) => p !== "contents" && !(p === "metadata" && v === "read"))) {
+        data.permissions.pull_requests !== repo.pullRequests ||
+        Object.entries(data.permissions).some(([p, v]) => !Object.hasOwn(permissions, p) && !(p === "metadata" && v === "read"))) {
       await revoke();
       throw Error("GitHub returned an unexpected repository grant");
     }
@@ -84,6 +89,28 @@ done
 printf 'username=x-access-token\\npassword=%s\\n' "$(cat "$0.token")"
 `;
 
+// Read the current helper file on every call so a long turn uses the
+// rotated grant. No token in the agent's environment or command line.
+export const pullHelper = String.raw`
+import { readFileSync } from "node:fs";
+const [action, branch] = process.argv.slice(2);
+const repo = process.env.FLEET_GIT_REPO;
+const creating = action === "create";
+if (!creating && action !== "list") throw Error("Expected list [branch] or create with PR JSON on stdin");
+const url = new URL("https://api.github.com/repos/" + repo + "/pulls");
+if (!creating && branch) url.searchParams.set("head", repo.split("/")[0] + ":" + branch);
+const token = readFileSync(new URL("./helper.token", import.meta.url), "utf8");
+const response = await fetch(url, {
+  method: creating ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(30000),
+  headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json",
+    "Content-Type": "application/json", "User-Agent": "agent-fleet-sandbox" },
+  body: creating ? readFileSync(0, "utf8") : undefined,
+});
+if (!response.ok) throw Error("GitHub pull request API returned " + response.status);
+const result = await response.json();
+for (const pr of creating ? [result] : result) console.log(pr.html_url, pr.head.ref);
+`;
+
 export function gitEnv(path: string, name: string) {
   return {
     FLEET_GIT_REPO: name, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "4",
@@ -100,7 +127,7 @@ export async function withRepository<T>(machine: Machine, repo: Repository, auth
   repositoryId(repo);
   const folder = "/tmp/fleet-git-" + randomUUID();
   const path = folder + "/helper";
-  const env = gitEnv(path, repo.name);
+  const env = { ...gitEnv(path, repo.name), ...(repo.pullRequests && { FLEET_PR: folder + "/pr.mjs" }) };
   let grant = await authorize(repo);
   const masks = new Set<string>();
   const remember = (token: string) => {
@@ -144,6 +171,7 @@ export async function withRepository<T>(machine: Machine, repo: Repository, auth
     if ((await machine.run({ argv: ["mkdir", "-m", "700", folder], seconds: 10 })).exit)
       throw Error("Could not create private credential directory");
     await machine.put(path, Buffer.from(helper));
+    if (env.FLEET_PR) await machine.put(env.FLEET_PR, Buffer.from(pullHelper));
     await machine.put(path + ".token", Buffer.from(grant.token));
     schedule(45);
     const result = await machine.run({
