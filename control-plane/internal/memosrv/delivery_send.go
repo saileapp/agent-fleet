@@ -89,6 +89,14 @@ func (r *QueueRunner) Send(ctx context.Context, d store.MemoDelivery) {
 		notSent("memo queues are off for the tenant")
 		return
 	}
+	if policy, ok := r.cp.(interface {
+		CheckTask(context.Context, *Workspace, string) *APIError
+	}); ok {
+		if e := policy.CheckTask(ctx, res, kind); e != nil {
+			notSent(e.Message)
+			return
+		}
+	}
 	if !r.wake(ctx, res, d) {
 		return
 	}
@@ -342,6 +350,12 @@ func (r *QueueRunner) wake(ctx context.Context, res *Workspace, d store.MemoDeli
 // workspace that is not running, then the wait for the Agent. It answers why it failed, "" when
 // the Agent is ready.
 func (r *QueueRunner) wakeAndWait(ctx context.Context, res *Workspace) string {
+	if _, ok := res.RT.(agentsession.TaskTarget); ok {
+		if _, err := r.cp.AgentSessions(ctx, res.RT); err != nil {
+			return "task service unavailable"
+		}
+		return ""
+	}
 	release, err := r.cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
 		if errors.Is(err, agentsession.ErrWorkspaceStopping) {
@@ -388,7 +402,7 @@ func reserveDeliveryCreate(ctx context.Context, cp CP, res *Workspace, deliveryI
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := cp.AgentRelayClient().Do(req)
+	resp, err := agentsession.ClientFor(res.RT, cp.AgentRelayClient()).Do(req)
 	if err != nil {
 		return err
 	}
@@ -410,7 +424,7 @@ func (r *QueueRunner) create(ctx context.Context, res *Workspace, body []byte) (
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := r.cp.AgentClient().Do(req)
+	resp, err := agentsession.ClientFor(res.RT, r.cp.AgentClient()).Do(req)
 	if err != nil {
 		return 0, nil, nil, err
 	}

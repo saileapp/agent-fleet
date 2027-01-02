@@ -9,6 +9,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentsession"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sandboxrelay"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
@@ -59,6 +60,10 @@ func (c scheduleCPAdapter) VerifyBridge(ctx context.Context, signKey []byte, tok
 func (c scheduleCPAdapter) SigningRoot() []byte { return c.m.tokenSigningRoot() }
 
 func (c scheduleCPAdapter) Resolve(ctx context.Context, identityID, membershipID string) (*schedsrv.Workspace, *schedsrv.APIError) {
+	if taskMode() {
+		res, e := c.m.taskTarget(ctx, identityID, membershipID)
+		return scheduleWorkspaceOf(res), scheduleErr(e)
+	}
 	res, aerr := c.m.resolveByMembership(ctx, identityID, membershipID)
 	return scheduleWorkspaceOf(res), scheduleErr(aerr)
 }
@@ -101,6 +106,10 @@ func (c scheduleCPAdapter) AgentClient() *http.Client         { return agentHTTP
 func (c scheduleCPAdapter) AgentLongCallClient() *http.Client { return agentLongCallClient }
 
 func (c scheduleCPAdapter) AgentSessions(ctx context.Context, rt runtime.Runtime) ([]agentsession.Session, error) {
+	if t, ok := rt.(*sandboxrelay.Target); ok {
+		env, err := t.Sessions(ctx)
+		return env.Sessions, err
+	}
 	return c.m.agentSessions(ctx, rt)
 }
 

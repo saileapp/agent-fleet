@@ -31,6 +31,42 @@ The list of previous Workspace sessions and their files is untouched.
 This is a Console setting. It does not turn off separately exposed
 Workspace APIs, migration tools or provisioned worker resources.
 
+## Run recurring agents and memo queues
+
+Use the sandbox Console and set `AF_SANDBOX_AUTOMATION=1` on the control
+plane with `AF_SANDBOX_SOCKET` pointing to the updated broker. Check existing
+schedules and queues first. This switches their execution target for the
+whole instance. Turn off the flag to restore workspace dispatch. Pause
+automations before switching targets to avoid running work on another host.
+
+- The Console asks `GET /api/task-targets` for the current membership's
+  capabilities. The scheduler and queue runner use the same private task
+  client. The broker selects a single matching account and repository at
+  each launch. Missing permissions, ambiguous names and a missing broker
+  fail closed. No sandbox provider SDK runs on the control plane.
+- With the scheduler enabled, select **Schedules → New schedule**. Choose a
+  primary subscription profile, optional model, time and prompt. Each slot
+  creates a new session. Overlapping turns are refused. The Console requests
+  sleep after a successful save. Review the output in the session. Reuse,
+  custom routes, worktrees and external reports require a workspace.
+- Enable memo queues for the tenant before configuring a category in
+  **Memos**. Monitor deliveries under **Auto-run**. Use member-authored text
+  and a matching repository. Attachments, references, custom spend caps and
+  spaces are unsupported. Automated tasks use the profile's existing access
+  to code and tools. They never opt in to account sharing.
+- The broker persists delivery keys per member, so a retry after a lost
+  response does not start a second session. Each new run still counts
+  towards the 100 saved sessions per membership, including archives.
+  Monitor storage, account usage and compute costs before using frequent
+  schedules.
+
+Providers implement the existing `Provider` and `Machine` interfaces. For
+**Files**, advertise `inspection` only if attaching cannot wake compute
+and the development image includes Python 3 and Git. The reader works
+inside a running trusted checkout, skips links, limits folders to 200
+entries and shows up to 32 KiB of text or tracked changes against HEAD.
+Treat files and diffs as sensitive even with common credential files hidden.
+
 ## Use MCP with sandbox sessions
 
 On an OAuth-enabled control plane set `AF_SANDBOX_MCP=1` alongside

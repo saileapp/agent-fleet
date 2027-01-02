@@ -13,6 +13,9 @@ import { Modal } from "../../ui/Modal.tsx";
 import "./sandbox.css";
 
 export interface Session {
+  origin?: "queue" | "schedule";
+  queueCategoryId?: string;
+  scheduleId?: string;
   id: string;
   title: string;
   model?: string;
@@ -35,7 +38,7 @@ export const active = (s: Session) => ["starting", "running", "saving", "releasi
 export const sandboxTarget = (id: string | null) => ({
   content: { kind: "sandbox" as const, sandboxId: id }, session: null,
 });
-function open(id: string | null) {
+export function openSandbox(id: string | null) {
   useLayoutStore.getState().openTarget(sandboxTarget(id));
 }
 
@@ -70,7 +73,12 @@ interface Catalog {
   compute?: Compute;
   computeByAgent?: Record<string, Compute>;
 }
-export interface Access extends Catalog { standalone?: boolean; refresh: () => void; scope: string }
+export interface TaskCapabilities {
+  schedules?: boolean;
+  queues?: boolean;
+  targets: { agent: string; kind: string; repo: string }[];
+}
+export interface Access extends Catalog { tasks?: TaskCapabilities; standalone?: boolean; refresh: () => void; scope: string }
 const Context = createContext<Access | null>(null);
 export const useSandboxes = () => useContext(Context);
 
@@ -81,6 +89,21 @@ export function SandboxProvider({ children, standalone = false }: { children: Re
   const ready = useTenantStore(s => s.resolved && !s.notProvisioned && (!s.showPicker || (standalone && !!s.tenant)));
   const [catalog, setCatalog] = useState<(Catalog & { scope: string }) | null>(null);
   const [tick, setTick] = useState(0);
+  const [tasks, setTasks] = useState<{ scope: string; value: TaskCapabilities }>();
+  useEffect(() => {
+    if (!standalone || !ready) return;
+    const controller = new AbortController();
+    const update = async () => {
+      try {
+        const res = await raw("api/task-targets", {signal: controller.signal});
+        const value = res.ok && await res.json();
+        if (!controller.signal.aborted) setTasks(Array.isArray(value?.targets) ? {scope,value} : undefined);
+      } catch { /* Retain the last confirmed capability set during a reconnect. */ }
+    };
+    void update();
+    const timer = window.setInterval(update, 60000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [scope, standalone, ready]);
   const notified = useRef(new Set<string>());
   const refresh = useCallback(() => setTick(n => n + 1), []);
   useEffect(() => {
@@ -116,7 +139,7 @@ export function SandboxProvider({ children, standalone = false }: { children: Re
     void update();
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [scope, ready, tick]);
-  return <Context.Provider value={ready && catalog?.scope === scope ? { ...catalog, refresh, standalone } : null}>
+  return <Context.Provider value={ready && catalog?.scope === scope ? { ...catalog, refresh, standalone, tasks: tasks?.scope === scope ? tasks.value : undefined } : null}>
     {children}
   </Context.Provider>;
 }
@@ -130,7 +153,7 @@ export function useSandboxLink(booted: boolean) {
     const id = link.current;
     link.current = null;
     if (id === "new" || access.sessions.some(s => s.id === id)) {
-      open(id === "new" ? null : id);
+      openSandbox(id === "new" ? null : id);
       const url = new URL(location.href);
       url.searchParams.delete("sandbox");
       history.replaceState(history.state, "", url);
@@ -154,20 +177,25 @@ export function SandboxStart({ onClose, onWorkspace, seed }: {
         if (access.scope !== identityScope(useTenantStore.getState())) return;
         access.refresh();
         onClose();
-        open(result.id);
+        openSandbox(result.id);
       }} />
   </Modal>;
   return <Modal title={tr("sandbox.launch")} onClose={onClose} className="sb-launch">
     <div className="sb-options">
-      <Button icon="cloud" onClick={() => { onClose(); open(null); }}>{tr("sandbox.new")}</Button>
+      <Button icon="cloud" onClick={() => { onClose(); openSandbox(null); }}>{tr("sandbox.new")}</Button>
       {onWorkspace && <Button icon="repo" onClick={() => { onClose(); onWorkspace(); }}>{tr("sandbox.workspace")}</Button>}
     </div>
   </Modal>;
 }
 
-export const sandboxViews: RailView[] = ["sessions", "active", "terminals", "workitems", "memo"];
+const baseViews: RailView[] = ["sessions", "active", "terminals", "workitems", "memo"];
+export function sandboxView(id: RailView, access?: Access | null) {
+  if (id === "files") return Object.values(access?.profiles ?? {}).some(p => p.inspect);
+  const tasks = access?.tasks;
+  return baseViews.includes(id) || (id === "autorun" && !!tasks?.queues) || (id === "schedules" && !!tasks?.schedules);
+}
 
-export function SandboxRail({ onOpen = open, view = "sessions" }: {
+export function SandboxRail({ onOpen = openSandbox, view = "sessions" }: {
   onOpen?: (id: string | null) => void;
   view?: "sessions" | "active" | "terminals";
 }) {

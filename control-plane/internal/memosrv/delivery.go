@@ -618,7 +618,7 @@ func (r *QueueRunner) abandon(ctx context.Context, res *Workspace, deliveryID st
 	if res.RT.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+res.RT.Token())
 	}
-	resp, err := r.cp.AgentRelayClient().Do(req)
+	resp, err := agentsession.ClientFor(res.RT, r.cp.AgentRelayClient()).Do(req)
 	if err != nil {
 		return 0, nil, false
 	}

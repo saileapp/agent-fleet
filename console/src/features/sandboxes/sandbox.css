@@ -115,3 +115,9 @@
   .sb-console .sb-toolbar > * { flex-shrink: 0; white-space: nowrap; }
   .sb-console .sb-composer { margin: 6px; max-height: 45vh; overflow: auto; }
 }
+
+.sb-file-list { display: grid; grid-template-columns: minmax(0, 1fr); padding: 8px; gap: 3px; }
+.sb-file-list :is(strong,.ui-btn) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-content: flex-start; }
+.sb-file-list strong { padding: 4px 8px; }
+.sb-read.ui-modal { width: min(90vw, 1040px); }
+.sb-read pre { overflow: auto; max-height: 68vh; padding: 12px; font-size: var(--fs-12); }

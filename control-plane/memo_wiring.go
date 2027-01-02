@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/memosrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sandboxrelay"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -50,6 +51,11 @@ func (c memoCPAdapter) WithMembership(h func(http.ResponseWriter, *http.Request,
 }
 
 func (c memoCPAdapter) WithResolved(h func(http.ResponseWriter, *http.Request, *memosrv.Workspace)) http.HandlerFunc {
+	if taskMode() {
+		return memberAuth{c.m}.withMembership(func(w http.ResponseWriter, r *http.Request, id store.Identity, mv store.MembershipView) {
+			h(w, r, &memosrv.Workspace{Ident: id, MV: mv, RT: memberTarget(mv)})
+		})
+	}
 	return memberAuth{c.m}.withResolved(func(w http.ResponseWriter, r *http.Request, res *resolved) {
 		h(w, r, memoWorkspaceOf(res))
 	})
@@ -66,11 +72,19 @@ func (c memoCPAdapter) VerifyBridge(ctx context.Context, signKey []byte, token s
 func (c memoCPAdapter) SigningRoot() []byte { return c.m.tokenSigningRoot() }
 
 func (c memoCPAdapter) Resolve(ctx context.Context, identityID, membershipID string) (*memosrv.Workspace, *memosrv.APIError) {
+	if taskMode() {
+		res, e := c.m.taskTarget(ctx, identityID, membershipID)
+		return memoWorkspaceOf(res), memoErr(e)
+	}
 	res, aerr := c.m.resolveByMembership(ctx, identityID, membershipID)
 	return memoWorkspaceOf(res), memoErr(aerr)
 }
 
 func (c memoCPAdapter) ResolveNoWait(ctx context.Context, identityID, membershipID string) (*memosrv.Workspace, *memosrv.APIError) {
+	if taskMode() {
+		res, e := c.m.taskTarget(ctx, identityID, membershipID)
+		return memoWorkspaceOf(res), memoErr(e)
+	}
 	res, aerr := c.m.resolveByMembershipNoWait(ctx, identityID, membershipID)
 	return memoWorkspaceOf(res), memoErr(aerr)
 }
@@ -88,10 +102,23 @@ func (c memoCPAdapter) ReadRuntime(membershipID string, ws store.Workspace) runt
 }
 
 func (c memoCPAdapter) AgentSessions(ctx context.Context, rt runtime.Runtime) (agentsession.Envelope, error) {
+	if t, ok := rt.(*sandboxrelay.Target); ok {
+		return t.Sessions(ctx)
+	}
 	return c.m.agentSessionsEnv(ctx, rt)
 }
 
 func (c memoCPAdapter) CountSessions(ctx context.Context, rt runtime.Runtime) (int, error) {
+	if t, ok := rt.(*sandboxrelay.Target); ok {
+		env, err := t.Sessions(ctx)
+		n := 0
+		for _, s := range env.Sessions {
+			if s.Alive {
+				n++
+			}
+		}
+		return n, err
+	}
 	return c.m.countSessions(ctx, rt)
 }
 
@@ -104,7 +131,7 @@ func (c memoCPAdapter) AgentRelayClient() *http.Client    { return agentRelayCli
 func (c memoCPAdapter) AgentLongCallClient() *http.Client { return agentLongCallClient }
 
 func (c memoCPAdapter) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, bool, error) {
-	return agentsession.TextWhole(ctx, agentHTTPClient, rt, method, path, body)
+	return agentsession.TextWhole(ctx, agentsession.ClientFor(rt, agentHTTPClient), rt, method, path, body)
 }
 
 func (c memoCPAdapter) AgentNotice(membershipID string, n memosrv.AgentNotice) store.Notification {
@@ -165,4 +192,11 @@ func (d cpDeps) MemoFlush(ctx context.Context, rt runtime.Runtime, membershipID,
 
 func (d cpDeps) MemoDelete(ctx context.Context, membershipID, id string) error {
 	return d.memos().MemoDelete(ctx, membershipID, id)
+}
+
+func (c memoCPAdapter) CheckTask(ctx context.Context, res *memosrv.Workspace, kind string) *memosrv.APIError {
+	if _, ok := res.RT.(*sandboxrelay.Target); !ok {
+		return nil
+	}
+	return memoErr(agentPolicyRefusal(ctx, c.m.store, res.MV.TenantID, kind, res.RT))
 }

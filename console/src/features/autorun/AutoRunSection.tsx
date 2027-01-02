@@ -1,3 +1,4 @@
+import { openSandbox, useSandboxes } from "../sandboxes/sessions.tsx";
 import { parseSearchQuery } from "../../lib/searchQuery.ts";
 // The Auto-run view (ADR 0140, note of 2026-11-21): one compact row per run of a memo auto-run
 // queue, grouped by the queue's category. Unattended work is listed here and not in the
@@ -158,6 +159,7 @@ function RunMenu({ run, onDialog }: { run: RunRow; onDialog: (d: RunDialog) => v
 }
 
 function RunItem({ run, now, onDialog, openMenu, activeName }: { run: RunRow; now: number; onDialog: (d: RunDialog) => void; openMenu: OpenSessionMenu; activeName: string | null }) {
+  const standalone = useSandboxes()?.standalone;
   const tr = useT();
   const { root, item, pr, children } = run;
   const end = run.state === "ended" ? run.endedAt : now;
@@ -186,8 +188,8 @@ function RunItem({ run, now, onDialog, openMenu, activeName }: { run: RunRow; no
         aria-current={root.name === activeName ? "true" : undefined}
         data-rail-row=""
         data-autorun-session={root.name}
-        onClick={() => openSessionChat(root.name)}
-        {...menuHandlers(root, openMenu)}
+        onClick={() => standalone ? openSandbox(root.name) : openSessionChat(root.name)}
+        {...(!standalone && menuHandlers(root, openMenu))}
         title={tr("autorun.open", { name: root.name })}
       >
         <span className={"autorun-dot is-" + (limitLabel ? "waiting" : run.state)} role="img" aria-label={tr(STATE_KEY[run.state])} title={tr(STATE_KEY[run.state])} />
@@ -208,7 +210,7 @@ function RunItem({ run, now, onDialog, openMenu, activeName }: { run: RunRow; no
         )}
         {elapsed && <span className="autorun-elapsed">{elapsed}</span>}
       </button>
-      <RunMenu run={run} onDialog={onDialog} />
+      {!standalone && <RunMenu run={run} onDialog={onDialog} />}
       {children.length > 0 && (
         <ul className="autorun-kids">
           {children.map((c) => (
@@ -592,7 +594,17 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
 
 export const AutoRunSection = memo(function AutoRunSection() {
   const tr = useT();
-  const sessions = useSessionsStore((s) => s.sessions);
+  const nativeSessions = useSessionsStore((s) => s.sessions);
+  const access = useSandboxes();
+  const sessions = useMemo<Session[]>(() => access?.standalone ? access.sessions
+    .filter(s => s.origin === "queue" && s.status !== "archived")
+    .map(s => {
+      const kind = access.profiles?.[s.agent]?.engine;
+      const busy = ["starting","running","saving"].includes(s.status);
+      return { name: s.id, kind: kind === "gemini" ? "agy" : kind === "codex" ? "codex" : "claude",
+        display: s.title, origin: "queue", queueCategoryId: s.queueCategoryId,
+        alive: busy, state: busy ? "working" : "idle" };
+    }) : nativeSessions, [access, nativeSessions]);
   const shown = useViewShown();
   useAutoRunFeed(shown);
   // The bar's own read may be minutes old when the view comes back.
@@ -670,7 +682,8 @@ export const AutoRunSection = memo(function AutoRunSection() {
   const doReload = async () => {
     setReloading(true);
     reload();
-    await useSessionsStore.getState().refresh();
+    if (access?.standalone) access.refresh();
+    else await useSessionsStore.getState().refresh();
     setReloading(false);
   };
   // Not in another tenant or account: the category is not theirs.
@@ -726,11 +739,12 @@ export const AutoRunSection = memo(function AutoRunSection() {
       count={active}
       actions={
         <>
-          <ClearFinished runs={runs} />
+          {!access?.standalone && <ClearFinished runs={runs} />}
           <IconButton icon={reloading ? "loading" : "refresh"} spin={reloading} label={tr("autorun.reload")} disabled={reloading} onClick={() => void doReload()} />
         </>
       }
     >
+      {access?.standalone && <div className="sb-options"><small>{tr("sandbox.schedule_queue")}</small></div>}
       {/* Quick filter, as the Repositories view's: Escape clears, Enter moves to the first row. */}
       <div ref={filterBarRef} className="proj-filter-bar autorun-filter-bar">
         <div className="proj-filter">

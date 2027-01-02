@@ -166,6 +166,28 @@ func (f *WakeFirer) Fire(ctx context.Context, sch store.Schedule, slot time.Time
 		return "", "", fmt.Errorf("resolve membership: %s", aerr.Message)
 	}
 
+	if _, ok := res.RT.(agentsession.TaskTarget); ok {
+		if res.MV.TenantID != sch.TenantID || res.MV.MembershipID != sch.MembershipID {
+			return StatusMembershipInactive, "", nil
+		}
+		policy, ok := f.cp.(interface {
+			CheckTask(context.Context, store.Schedule) *APIError
+		})
+		if !ok {
+			return "", "", errors.New("missing execution policy")
+		}
+		if e := policy.CheckTask(ctx, sch); e != nil {
+			return "", "", errors.New(e.Message)
+		}
+		session, err := f.injectSession(ctx, res.RT, buildInjectBody(sch, slot))
+		if err != nil {
+			return "", "", err
+		}
+		if session == "" {
+			return "", "", errors.New("task service returned no session")
+		}
+		return "fired", session, nil
+	}
 	return f.fireResolved(ctx, res, sch, slot, wakeOnly)
 }
 
@@ -415,7 +437,7 @@ func (f *WakeFirer) injectSession(ctx context.Context, rt runtime.Runtime, body 
 	if rt.Token() != "" {
 		req.Header.Set("Authorization", "Bearer "+rt.Token())
 	}
-	resp, err := f.cp.AgentClient().Do(req)
+	resp, err := agentsession.ClientFor(rt, f.cp.AgentClient()).Do(req)
 	if err != nil {
 		return "", err
 	}

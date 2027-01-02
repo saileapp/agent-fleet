@@ -11,6 +11,7 @@ export interface Profile {
   access?: "read" | "write";
   peers?: boolean;
   development: boolean;
+  inspect?: boolean;
   preview: boolean;
 }
 

@@ -35,6 +35,8 @@ export interface Machine {
   get(path: string, limit: number): Promise<Uint8Array>;
 }
 export interface Provider {
+  // attach() is passive and the development image supports the read-only inspection command.
+  readonly inspection?: boolean;
   readonly name: string;
   readonly renewable?: boolean;
   readonly compose?: boolean;

@@ -1,3 +1,5 @@
+import { openSandbox, useSandboxes } from "../sandboxes/sessions.tsx";
+import { ScheduleStart } from "../sandboxes/ScheduleStart.tsx";
 // SchedulesSection (docs/log/38 P5) — the left-rail view of operator-authored scheduled
 // executions. Membership-scoped and Control-Plane persisted (like the memo queue), so it
 // shows in both running and stopped workspace states and refetches on mount / tenant
@@ -115,6 +117,7 @@ function shortLocal(iso?: string): string {
 // ("a"+6 chars) instead of a session name — resolve it via the chat list and open the
 // assistant chat pane.
 function openRunSession(agentKind: string | undefined, name: string): void {
+  if (import.meta.env.VITE_SESSION_MODE === "sandbox") return openSandbox(name);
   if (isConvSlug(name)) {
     void chatList()
       .then((r) => {
@@ -489,6 +492,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // a list that did load) can end the wait of this one.
   const [firstReadDone, setFirstReadDone] = useState(false);
   // Generation counter (an effect dep) so the retry button re-runs load.
+  const access = useSandboxes();
   const [reloadTick, setReloadTick] = useState(0);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [openRuns, setOpenRuns] = useState<string | null>(null);
@@ -743,6 +747,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
       if (!x.last_run) return t("sched.target_none");
       const info = latestInfoOf(x);
       const name = info?.state === "session" ? info.session : "";
+      if (access?.standalone && name) return null;
       return latestRunBlockedReason(info, stateOf(runKey(x.id)), sessions.find((ss) => ss.name === name), running);
     }
     const tg = targets.get(x.id) ?? null;
@@ -876,6 +881,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // The target is looked up when the item is used, not when the menu was drawn: the list may have
   // moved on.
   const openSessionNamed = (name: string) => {
+    if (access?.standalone) return openSandbox(name);
     const x = useSessionsStore.getState().sessions.find((ss) => ss.name === name);
     if (!x || !openSessionFromList(x, false, wsRunning(useWorkspaceStore.getState().state))) {
       toast(t("sched.reuse_unavailable", { name }), { kind: "warn" });
@@ -938,6 +944,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
       title={tr("sched.title")}
       icon="calendar"
       count={activeCount}
+      actions={access?.standalone && <ScheduleStart key={access.scope} onCreated={() => setReloadTick(n => n + 1)} />}
       open={sectionOpen}
       onToggle={() => setSectionOpen(!sectionOpen)}
     >
@@ -953,7 +960,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
         </div>
       )}
       {!loadErr && loaded && items.length === 0 ? (
-        <div className="pane-empty">{tr("sched.empty")}</div>
+        <div className="pane-empty">{tr(access?.standalone ? "sandbox.schedule_empty" : "sched.empty")}</div>
       ) : !loadErr && loaded && scoped.length === 0 ? (
         // Empty only because the working set filtered it (schedules do exist) — kept
         // distinct from genuinely empty.

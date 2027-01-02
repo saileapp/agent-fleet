@@ -1,3 +1,4 @@
+import { inspect } from "./inspect.ts";
 import { Turn } from "./turn.ts";
 import { engine, validSelection, type Catalog } from "./models.ts";
 import type { Previews, PreviewSession } from "./previews.ts";
@@ -12,7 +13,9 @@ import { execute, prepareCodex, restore, restoreRepository, save, saveRepository
 
 type Status = "sleeping" | "starting" | "running" | "saving" | "ready" | "archived"
   | "save_failed" | "interrupted" | "releasing" | "cleanup_pending";
+interface TaskSource { origin: "queue" | "schedule"; queueCategoryId?: string; scheduleId?: string }
 interface Session {
+  source?: TaskSource;
   id: string;
   owner: string;
   agent: string;
@@ -324,6 +327,28 @@ export class Sessions {
     }
   }
 
+  private inspecting = new Set<string>();
+  async inspect(owner: string, programs: Programs, data: Record<string, unknown>) {
+    const find = () => this.all(owner).find(s => s.id === data.id);
+    const s = find();
+    const p = s && Object.hasOwn(programs,s.agent) && programs[s.agent];
+    const live = (row?: Session) => row && ["ready","running"].includes(row.status) &&
+      row.lease?.provider === this.provider.name && row.lease.expires > this.now();
+    requireThat(this.provider.inspection && s && s.lease && live(s) && s.trustedDevelopment && p && p.trustedDevelopment &&
+      p.repository && s.repository === repositoryId(p.repository) && s.signIn === p.signIn &&
+      p.loginSlot === s.loginSlot && !this.inspecting.has(s.id), "Open a running repository session");
+    this.inspecting.add(s.id);
+    try {
+      const machine = await this.provider.attach(s.lease);
+      if (!machine) throw Error();
+      const page = await inspect(machine,data.view,data.path);
+      const current = find();
+      if (live(current) && current?.lease?.ticket === s.lease.ticket) return page;
+    } catch { /* Never expose provider exception text. */ }
+    finally { this.inspecting.delete(s.id); }
+    throw new Refusal("Unable to inspect this checkout");
+  }
+
   async preview(id: string, port: number) {
     const previews = this.previews;
     if (!previews) return;
@@ -475,7 +500,7 @@ export class Sessions {
     this.sleepAfterTurn.add(id);
   }
 
-  dispatch(owner: string, programs: Programs, data: Record<string, unknown>, draft = false) {
+  dispatch(owner: string, programs: Programs, data: Record<string, unknown>, draft = false, source?: TaskSource) {
     const { action, id, agent, request, peers } = data;
     requireThat(!draft || (action === "run" && id === undefined && !peers), "Invalid draft");
     requireThat(peers === undefined || (peers === true && action === "run"), "Invalid agent sharing request");
@@ -490,6 +515,7 @@ export class Sessions {
       profiles: Object.fromEntries(Object.entries(programs).map(([key, p]) => [key, {
         engine: engine(p), repository: p.repository?.name, access: p.repository && (p.repository.access ?? "read"),
         development: p.trustedDevelopment === true,
+        ...(p.trustedDevelopment && p.repository && this.provider.inspection && { inspect: true }),
         ...(this.provider.projectSecrets && peerSecret(programs, p) && { peers: true }),
         preview: this.previews?.allows({ owner, id: "", agent: key, repository: p.repository && repositoryId(p.repository),
           trustedDevelopment: p.trustedDevelopment, signIn: p.signIn }) ?? false,
@@ -540,7 +566,7 @@ export class Sessions {
         requireThat(typeof agent === "string" && Object.hasOwn(programs, agent), "Agent unavailable");
         requireThat(rows.length < 100, "Session storage limit reached");
         requireThat(!baseBranch || programs[agent].repository, "A base branch requires a repository");
-        s = { id: randomUUID(), owner, agent, baseBranch, title: title?.trim() || input.trim().split("\n")[0].slice(0, 72),
+        s = { id: randomUUID(), owner, agent, source, baseBranch, title: title?.trim() || input.trim().split("\n")[0].slice(0, 72),
           repository: programs[agent].repository && repositoryId(programs[agent].repository),
           trustedDevelopment: programs[agent].trustedDevelopment,
           claudeSecret: programs[agent].secret, loginSlot: programs[agent].loginSlot,
@@ -687,7 +713,7 @@ function codexLogin(s: Session) {
 
 function summary(s: Session) {
   const { id, title, agent, status, version, changed } = s;
-  return { id, title, agent, status, version, changed, ...(s.peers && { peers: true }), ...(s.model && { model: s.model }),
+  return { id, title, agent, status, version, changed, ...s.source, ...(s.peers && { peers: true }), ...(s.model && { model: s.model }),
     ...(s.signIn && { maxMinutes: s.maxMinutes ?? (s.trustedDevelopment && s.repository ? 360 : 10) }),
     ...(s.effort && { effort: s.effort }), ...(s.baseBranch && { baseBranch: s.baseBranch }), ...((s.signIn || s.repository) && { privateCheckpoint: true }) };
 }

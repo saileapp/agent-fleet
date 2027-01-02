@@ -94,6 +94,7 @@ function machine(s: Sandbox, lease: Lease, setup?: string, prebuilt = false): Ma
 }
 
 export class DaytonaProvider implements Provider {
+  readonly inspection = true;
   readonly name = "daytona-v2";
   readonly renewable = true;
   readonly projectSecrets = true;

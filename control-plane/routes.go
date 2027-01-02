@@ -818,6 +818,7 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	s := schedsrv.NewAPI(newScheduleCP(cfg.mgr))
 	auth := memberAuth{cfg.mgr}
 	tp := newTeamsPermissionAPI(cfg.mgr)
+	registerTaskRoutes(mux, auth, s)
 	mux.HandleFunc("GET /internal/schedules", s.WithToken(s.List))
 	mux.HandleFunc("POST /internal/schedules", s.WithToken(s.Create))
 	// The one token write that is not held: the CP builds the whole row (internal/schedsrv/schedule.go).
@@ -843,11 +844,7 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /internal/wakes", s.WithToken(s.CreateWake))
 	mux.HandleFunc("DELETE /internal/wakes/{id}", s.WithToken(s.DeleteWake))
 
-	// Console member routes (P5): the logged-in member manages their own schedules. No
-	// create here — authoring a schedule from natural language is the operator's NL->spec
-	// translation. update IS exposed (P5.2 detail/edit modal): the Console form edits the
-	// STRUCTURED fields directly (spec_kind/spec/tz/label/prompt/wake/agent/model), which
-	// needs no NL translation — the same structured patch the operator's update tool sends.
+	// Task deployments also support structured creation through registerTaskRoutes.
 	mux.HandleFunc("GET /api/schedules", scheduleMember(auth, s.List))
 	mux.HandleFunc("GET /api/schedules/{id}/runs", scheduleMember(auth, s.Runs))
 	mux.HandleFunc("PATCH /api/schedules/{id}", scheduleMember(auth, s.Update))

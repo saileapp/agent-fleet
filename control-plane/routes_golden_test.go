@@ -50,6 +50,7 @@ type routeSwitch struct {
 // TestRouteTableConditionalRoutesAreKnown pins that nothing else moves with the environment.
 func routeSwitches(t *testing.T) []routeSwitch {
 	return []routeSwitch{
+		{name: "automation", env: map[string]string{"AF_SANDBOX_AUTOMATION": "1"}, routes: []string{"POST /api/schedules", "GET /api/task-targets"}},
 		{name: "sandbox", env: map[string]string{"AF_SANDBOX_SOCKET": filepath.Join(t.TempDir(), "broker.sock")}, routes: []string{"POST /api/sandbox-sessions"}},
 		{name: "mcp", env: map[string]string{"AF_MCP_ENABLED": "true"},
 			routes: []string{"ANY /mcp", "ANY /mcp/memory"}},
@@ -79,6 +80,7 @@ func routeSwitches(t *testing.T) []routeSwitch {
 // AF_ENGINES_SSM_PARAM in the caller's environment would otherwise make each smokeEnv load an
 // AWS config.
 var routeSwitchOffEnv = []string{
+	"AF_SANDBOX_AUTOMATION",
 	"AF_SANDBOX_SOCKET",
 	"AF_MCP_ENABLED",
 	"AF_WEB_PUSH",

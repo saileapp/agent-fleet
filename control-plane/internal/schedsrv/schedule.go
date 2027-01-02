@@ -180,6 +180,13 @@ func applyScheduleDefaults(s *store.Schedule) {
 // route the policy forbids is not saved. An assistant or wake-only schedule launches no session,
 // and an empty selection is the Agent's to judge at the fire.
 func (a API) scheduleRoutePolicyRefusal(ctx context.Context, s store.Schedule) *APIError {
+	if policy, ok := a.cp.(interface {
+		CheckTask(context.Context, store.Schedule) *APIError
+	}); ok {
+		if e := policy.CheckTask(ctx, s); e != nil {
+			return e
+		}
+	}
 	if s.SessionMode == "assistant" || s.SessionMode == scheduleModeWake {
 		return nil
 	}

@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { KeyboardEvent as RKeyboardEvent, MouseEvent as RMouseEvent, PointerEvent as RPointerEvent, RefObject, TouchEvent as RTouchEvent } from "react";
 import { setSettings, useSettings, useUIPrefsUnsettled } from "../lib/settings.ts";
 import { useLeftRail } from "../core/store/leftRail.ts";
-import { active, sandboxTarget, sandboxViews, useSandboxes, SandboxRail } from "../features/sandboxes/sessions.tsx";
+import { active, sandboxTarget, sandboxView, useSandboxes, SandboxRail } from "../features/sandboxes/sessions.tsx";
 import { useLayoutStore } from "../layout/store.ts";
 import { useSettingsUI } from "../features/settings/store.ts";
 import { Modal } from "../ui/Modal.tsx";
@@ -98,9 +98,10 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   // The view on screen keeps its icon and cannot be turned off; with the left pane folded away
   // nothing is on screen, so any icon may go (the last one excepted).
   const onScreen = shown ? view : null;
-  const usable = useMemo(() => sandboxOnly ? VIEWS.filter(v => sandboxViews.includes(v.id)) :
-    schedulerEnabled ? VIEWS : VIEWS.filter(v => v.id !== "schedules"), [schedulerEnabled, sandboxOnly]);
   const sandboxes = useSandboxes();
+  const usable = useMemo(() => VIEWS.filter(v =>
+    (!sandboxOnly || sandboxView(v.id, sandboxes)) && (schedulerEnabled || v.id !== "schedules")),
+    [schedulerEnabled, sandboxOnly, sandboxes]);
   const [overview, setOverview] = useState(false);
   const running = sandboxOnly ? sandboxes?.sessions.filter(active).length : 0;
   // The icons the member left on (its context menu). The swipe steps through these only.

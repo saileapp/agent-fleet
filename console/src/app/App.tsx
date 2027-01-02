@@ -1,3 +1,4 @@
+import { CheckoutFiles } from "../features/sandboxes/CheckoutFiles.tsx";
 // App shell: the left rail and the main PaneHost (split or tabbed panes over live
 // xterm PTYs and the other pane kinds), wired to the zustand stores.
 //
@@ -55,7 +56,7 @@ import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
 import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, readForKnownOwner, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { SandboxBar, SandboxPanes, SandboxStartHost } from "../features/sandboxes/SandboxConsole.tsx";
-import { SandboxRail, sandboxViews, useSandboxLink } from "../features/sandboxes/sessions.tsx";
+import { SandboxRail, sandboxView, useSandboxes, useSandboxLink } from "../features/sandboxes/sessions.tsx";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
 import { SoloSection } from "../ui/Section.tsx";
@@ -148,7 +149,9 @@ export function App() {
   const identityRev = useTenantStore((s) => s.identityRev);
   const tenantResolved = useTenantStore((s) => s.resolved);
   const notProvisioned = useTenantStore((s) => s.notProvisioned);
-  const schedulerEnabled = useSchedulesOffered();
+  const access = useSandboxes();
+  const tasks = access?.tasks;
+  const schedulerEnabled = useSchedulesOffered() && (!sandboxOnly || !!tasks?.schedules);
   const layout = useLayoutStore((s) => s.layout);
   const paneLayout = useSettings().paneLayout;
   const settingsOpen = useSettingsUI((s) => s.settingsOpen);
@@ -505,7 +508,7 @@ export function App() {
   // with no membership there is no pane to open either.
   // A stored choice of the schedules view outlives the scheduler being switched off; show the
   // default view rather than an empty pane.
-  const railView = (sandboxOnly && !sandboxViews.includes(storedRailView)) ||
+  const railView = (sandboxOnly && !sandboxView(storedRailView, access)) ||
     (storedRailView === "schedules" && !schedulerEnabled) ? "sessions" : storedRailView;
   const railShown = isMobile ? navOpen : leftOpen;
 
@@ -651,7 +654,7 @@ export function App() {
                 <MemoQueueSection />
               </SoloSection>
             </RailView>
-            {!sandboxOnly && <>
+            {(!sandboxOnly || tasks?.queues) && <>
             {/* Scoped by the category's repository: a category is listed when its repository is in the
                 working set, and a category without a repository is listed under every set. */}
             <RailView id="autorun" active={railView} shown={railShown} scoped>
@@ -659,6 +662,8 @@ export function App() {
                 <AutoRunSection />
               </SoloSection>
             </RailView>
+            </>}
+            {!sandboxOnly && <>
             {/* Mounted on first show, like Files: the memory list is a read of the Agent. The
                 activity bar's proposal badge does not wait for it (features/memory/store.ts). */}
             <RailView id="memory" active={railView} shown={railShown} lazy>
@@ -671,6 +676,7 @@ export function App() {
                 </SoloSection>
               )}
             </RailView>
+            </>}
             {schedulerEnabled && (
               <RailView id="schedules" active={railView} shown={railShown} scoped>
                 <SoloSection>
@@ -678,6 +684,10 @@ export function App() {
                 </SoloSection>
               </RailView>
             )}
+            {sandboxOnly && sandboxView("files", access) && <RailView id="files" active={railView} shown={railShown} lazy>
+              <SoloSection>{railView === "files" && railShown && <CheckoutFiles />}</SoloSection>
+            </RailView>}
+            {!sandboxOnly && <>
             {/* Mounted on first show: the tree reads the Workspace's file system, and a load
                 that pays for a view nobody opened was a burst big enough to stall every other
                 connection to the Console (#4426). */}

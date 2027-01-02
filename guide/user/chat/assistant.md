@@ -59,6 +59,31 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 What you hid is left out of new messages, of "**To do**" and of what a model is given from then on. It stands behind the link "**1 hidden**" (with the number) at the end of "**To do**", where "**Show again**" brings it back. A message that is already in the conversation stays readable.
 
+### Add an MCP source
+
+A source is one call to an MCP server you chose: the server, the tool and fixed arguments. The Assistant makes that call without a model. A tenant administrator has to [allow sources](../../admin/assistant-sources.md) first, and the server needs the "**Assistant**" target in Settings → "**MCP servers**", signed in if it asks.
+
+1. Open Settings → "**Assistant**", "**MCP sources**", and press "**Add a source**".
+2. Choose the server and the tool. A tool that declares that it writes is shown but cannot be chosen.
+3. Write the arguments as a JSON object. `{{today}}` is filled with today's date at each reading, `{{today+1}}` with tomorrow's, `{{today-7:start}}` and `{{today:end}}` with the first or last second of that day, in your time zone.
+4. Read who the results are sent to, use credentials that can only read, and, for a tool that declares nothing, tick your statement that it only reads.
+5. Press "**Run once**". A preview of the result is shown one record at a time; the model gets a selection of the records, cut shorter. A record that holds what looks like a secret is withheld.
+6. Press "**Save as a source**". Changing anything after the run means running it again.
+
+Each saved source shows when it was last read and why it failed or stopped. "**Run again**" takes a stopped one up; "**Delete**" asks first. A source of a local server, or of one that is sent a key in a header, is read only when you press "**New summary**". When the records have no ids, the whole result counts as one.
+
+### What your MCP sources returned
+
+With saved MCP sources, the daily summary and "**New summary**" also show what they returned, in the conversation and under "**From your sources**" in "**To do**".
+
+- A source that was not read or stopped is named with the reason.
+- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and see the part of the record the model was given beside the drafted first prompt. Read and edit the prompt, then start. The first prompt holds the draft and a link to the source, never the source's text.
+- A draft stops working when its record changed, when that cannot be checked, or when its source is off, deleted or stopped. The dialog says so and keeps what you typed, so that you can copy it.
+- A drafted prompt takes no attached files, is not kept in the prompt history and cannot be saved as a memo. If the session starts but the prompt is not sent, your text is shown on the Assistant pane for you to copy.
+- When no model can write about them, new records are listed as they are.
+- "**Later**" and "**Not needed**" work here too. "**Not needed**" holds until the record changes. For a result without ids, it holds only while the whole result stays the same.
+- A link is offered only for an http or https address, and shows its host.
+
 ### Choose what it writes and looks at
 
 Under **⚙ Settings → Assistant**, while the workspace is running:

@@ -1,3 +1,4 @@
+import { Automation } from "./automation.ts";
 import { loadModels } from "./models.ts";
 import { loadPreviews } from "./previews.ts";
 import { googleLogins } from "./google-login.ts";
@@ -83,13 +84,13 @@ db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT");
 const google = checkpointKey && grants.some(g => Object.values(g.programs).some(p => p.signIn === "gemini-member"))
   ? googleLogins(join(dir, "google.sqlite"), checkpointKey) : undefined;
 const limits = sandboxLimits(process.env.AF_SANDBOX_MEMBER_LIMIT, process.env.AF_SANDBOX_TOTAL_LIMIT);
-const sessions = new Sessions(db, provider, Date.now, checkpointKey, bootstrapCodex, authorize, google, limits, loadPreviews(dir, grants),
-  loadModels(join(dir, "models.json")));
+const models = loadModels(join(dir, "models.json"));
+const sessions = new Sessions(db, provider, Date.now, checkpointKey, bootstrapCodex, authorize, google, limits, loadPreviews(dir, grants), models);
 if (existsSync(socket)) {
   if (!lstatSync(socket).isSocket()) throw new Error("Expected a stale socket");
   unlinkSync(socket);
 }
-const api = server(sessions, grants);
+const api = server(sessions, grants, new Automation(db, sessions, models));
 api.listen(socket, () => {
   sessions.sweep();
   const interval = setInterval(() => sessions.sweep(), 30_000);
