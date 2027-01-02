@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
+import { PendingCreate } from "../src/provider.ts";
 import { Sessions, sandboxLimits } from "../src/sessions.ts";
 import { server } from "../src/server.ts";
 
@@ -230,6 +231,54 @@ test("discarding a failed first save does not resume missing CLI state", async t
   await f.drain();
   assert.equal(f.calls.at(-1)[1], "first");
   assert.equal(f.get(id).version, 1);
+});
+
+test("unconfirmed startup frees the session but keeps reconciling the original ticket", async t => {
+  const f = setup(t, undefined, sandboxLimits("2", "2"));
+  const id = f.run("initial");
+  await f.drain();
+  f.send({ action: "sleep", id });
+  await f.drain();
+  const { create, destroy } = f.provider;
+  let missing;
+  f.provider.create = async lease => {
+    missing = lease.ticket;
+    await create(lease);
+    throw Object.assign(Error("private detail"), { statusCode: 503 });
+  };
+  f.provider.destroy = async () => { throw new PendingCreate("not visible"); };
+  f.run("missed", id);
+  await f.drain();
+  const task = f.get(id).tasks.at(-1);
+  assert.equal(task.exit, 1);
+  assert.match(task.output, /creation failed .*503/);
+  assert.doesNotMatch(task.output, /private detail/);
+  assert.equal(f.calls.length, 1);
+  // Simulate recovery from a broker version with no startup diagnostics.
+  f.db.prepare("UPDATE tasks SET output=NULL,exit=NULL WHERE request=?").run(task.request);
+  f.restart();
+  await f.tick();
+  assert.equal(f.get(id).status, "sleeping");
+  assert.equal(f.get(id).version, 1);
+  assert.match(f.get(id).tasks.at(-1).output, /task did not start/);
+  assert.equal(f.get(id).tasks.at(-1).input, "missed");
+  f.restart();
+  f.provider.create = create;
+  f.run("retry", id);
+  await f.drain();
+  assert.equal(f.get(id).version, 2);
+  assert.equal(f.get(id).tasks.at(-1).output, "initialretry");
+  assert.throws(() => f.run("no spare slot"), /capacity/);
+  await f.tick();
+  assert.equal(f.boxes.size, 2);
+  f.provider.destroy = destroy;
+  await f.tick();
+  assert.equal(f.boxes.has(missing), false);
+  assert.equal(f.boxes.size, 1);
+  assert.equal(f.get(id).status, "ready");
+  f.run("spare slot");
+  await f.drain();
+  assert.equal(f.boxes.size, 2);
 });
 
 test("no speculative replacement after transient lookup failure", async t => {

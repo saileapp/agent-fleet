@@ -6,7 +6,7 @@ import type { GoogleLogins } from "./google-login.ts";
 import { isNative } from "./native-profile.ts";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Lease, Machine, Provider } from "./provider.ts";
+import { PendingCreate, type Lease, type Machine, type Provider } from "./provider.ts";
 import { withMemberLogin } from "./member-login.ts";
 import { repositoryId, withRepository, type Authorize } from "./repository.ts";
 import { execute, prepareCodex, restore, restoreRepository, save, saveRepository, taskSeconds, type Program } from "./workspace.ts";
@@ -59,6 +59,18 @@ interface Session {
 }
 type Programs = Record<string, Program>;
 const minute = 60_000;
+// Never pass through raw provider errors, which may contain credentials.
+function startupFailure(lease?: Lease, error?: unknown) {
+  const phase = lease?.id ? "Sandbox preparation" : "Sandbox creation";
+  const status = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
+  const detail = typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 600
+    ? " (HTTP " + status + ")" : "";
+  const hint = status === 401 || status === 403 ? "Check the sandbox provider credentials and permissions."
+    : status === 429 || status === 503 ? "Check provider capacity and limits."
+    : "Retry the request when the session is available.";
+  return phase + " failed" + detail + ". The task did not start. " + hint;
+}
+
 export class Refusal extends Error {}
 function requireThat(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Refusal(reason);
@@ -121,6 +133,9 @@ export class Sessions {
       PRAGMA cache_size=-4096;
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, meta TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS pending_creates (
+        ticket TEXT PRIMARY KEY, owner TEXT NOT NULL, provider TEXT NOT NULL, expires INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS repository_parts (
         session TEXT NOT NULL, version INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
@@ -231,16 +246,53 @@ export class Sessions {
     this.update(s, "releasing");
     if (s.lease) {
       requireThat(s.lease.provider === this.provider.name, "Provider unavailable");
-      await this.provider.destroy(s.lease);
+      try { await this.provider.destroy(s.lease); }
+      catch (error) {
+        if (!(error instanceof PendingCreate) || s.lease.id || target !== "sleeping") throw error;
+        // No machine was ever handed to the task. Keep the ticket and
+        // its capacity reservation separate from the retryable session.
+        this.db.exec("BEGIN");
+        try {
+          this.db.prepare("INSERT INTO pending_creates(ticket,owner,provider,expires) VALUES(?,?,?,?)")
+            .run(s.lease.ticket, s.owner, s.lease.provider, s.lease.expires);
+          this.finishRelease(s, target);
+          this.db.exec("COMMIT");
+        } catch (e) {
+          if (this.db.isTransaction) this.db.exec("ROLLBACK");
+          throw e;
+        }
+        return;
+      }
     }
-    delete s.application;
-    delete s.lease;
-    delete s.target;
-    delete s.pendingResume;
-    this.update(s, target);
+    this.finishRelease(s, target);
+  }
+
+  private finishRelease(s: Session, target: "sleeping" | "archived") {
+    if (s.lease && !s.lease.id) {
+      // Recover unfinished startup records left by older brokers.
+      this.db.prepare(`UPDATE tasks SET output=?,exit=1 WHERE exit IS NULL AND output IS NULL
+        AND rowid=(SELECT rowid FROM tasks WHERE session=? ORDER BY rowid DESC LIMIT 1)`)
+        .run(startupFailure(), s.id);
+    }
+    const released = { ...s };
+    delete released.application;
+    delete released.lease;
+    delete released.target;
+    delete released.pendingResume;
+    this.update(released, target);
   }
 
   sweep() {
+    for (const row of this.db.prepare("SELECT ticket,expires FROM pending_creates WHERE provider=?").all(this.provider.name)) {
+      const ticket = String(row.ticket);
+      const key = "cleanup:" + ticket;
+      if (this.jobs.has(key)) continue;
+      const job = this.provider.destroy({ provider: this.provider.name, ticket, expires: Number(row.expires) })
+        .then(() => { this.db.prepare("DELETE FROM pending_creates WHERE ticket=?").run(ticket); })
+        .catch(() => { /* Still uncertain. Retry on the next sweep, including after restart. */ })
+        .finally(() => this.jobs.delete(key));
+      this.jobs.set(key, job);
+    }
     for (const s of this.all()) {
       if (this.jobs.has(s.id)) continue;
       if (s.status === "cleanup_pending" ||
@@ -404,7 +456,13 @@ export class Sessions {
       this.update(s, s.lease ? "ready" : "sleeping");
       return;
     }
-    const machine = await this.acquire(s, size, taskSeconds(program));
+    let machine: Machine;
+    try { machine = await this.acquire(s, size, taskSeconds(program)); }
+    catch (error) {
+      this.db.prepare("UPDATE tasks SET output=?, exit=1 WHERE owner=? AND request=?")
+        .run(startupFailure(s.lease, error), s.owner, request);
+      throw error;
+    }
     const preview = this.previews?.allows(s) && !compose ? this.previews : undefined;
     const reserved = program.signIn === "claude-member" && !s.conversation ? randomUUID() : undefined;
     const rememberTranscript = async () => {
@@ -656,8 +714,9 @@ export class Sessions {
       const session = s;
       const reserved = (x: Session) => x.lease || this.jobs.has(x.id);
       if (!s.lease) {
-        requireThat(rows.filter(reserved).length < this.limits.member &&
-          this.all().filter(reserved).length < this.limits.total, "Sandbox capacity reached");
+        const pending = this.db.prepare("SELECT owner FROM pending_creates").all();
+        requireThat(rows.filter(reserved).length + pending.filter(row => row.owner === owner).length < this.limits.member &&
+          this.all().filter(reserved).length + pending.length < this.limits.total, "Sandbox capacity reached");
       }
       this.db.exec("BEGIN");
       try {

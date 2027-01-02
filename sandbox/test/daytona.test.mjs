@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { Daytona } from "@daytona/sdk";
+import { PendingCreate } from "../src/provider.ts";
 import { DaytonaProvider } from "../src/daytona.ts";
 
 test("a repository image is scoped to its grant, size and base and is read on each allocation", async t => {
@@ -48,6 +49,25 @@ test("a repository image is scoped to its grant, size and base and is read on ea
   assert.deepEqual(used.slice(-3), ["img_base", "img_prepared", "img_base"]);
 });
 
+test("late capacity admission cannot extend the durable lease", async () => {
+  const lease = { ticket: randomUUID(), expires: Date.now() + 600000 };
+  const box = {
+    id: "delayed", name: "fleet-" + lease.ticket, labels: { "fleet-ticket": lease.ticket },
+    state: "started", async refreshData() {},
+    lifecyclePolicy: { onTimeout: "delete", timeoutAt: new Date(lease.expires + 30000).toISOString() },
+    async updateLifecyclePolicy(options) {
+      assert.equal(options.onTimeout, "delete");
+      assert.ok(options.timeoutSeconds > 0 && options.timeoutSeconds <= 600);
+      this.lifecyclePolicy.timeoutAt = new Date(lease.expires).toISOString();
+    },
+  };
+  const provider = new DaytonaProvider({ async create() { return box; } }, "image");
+  assert.equal((await provider.create(lease)).expires, lease.expires);
+  box.lifecyclePolicy.timeoutAt = new Date(lease.expires + 30000).toISOString();
+  box.updateLifecyclePolicy = async () => {};
+  await assert.rejects(provider.create(lease), /bounded lifetime/);
+});
+
 test("full-stack leases raise both reservations and limits without changing other machines", async () => {
   const requests = [];
   const client = { async create(_, opts) {
@@ -70,7 +90,7 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
   const path = "/sandboxes/" + id;
   const toolbox = "/toolbox/" + id;
   let record, deleted = false, upload, key;
-  const routes = [];
+  const routes = [], creates = [];
   const api = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -83,6 +103,8 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
     };
     if (url === "/sandboxes" && request.method === "POST") {
       key = request.headers["idempotency-key"];
+      creates.push([key, body.toString()]);
+      if (creates.length === 1) return reply({ message: "temporary capacity" }, 503);
       const input = JSON.parse(body);
       record = { ...input, id, status: "running", class:"linux", region_id:"test-region", port_map: [],
         image: { id: "img_fixture", name: input.image },
@@ -124,6 +146,7 @@ test("v2 SDK creates, waits, executes, transfers and verifies ownership before d
     assert.ok(JSON.stringify(record.secrets).includes("PERSONAL_CLAUDE"));
     assert.ok(JSON.stringify(record.secrets).includes("CLAUDE_CODE_OAUTH_TOKEN"));
     assert.equal(key, lease.ticket);
+    assert.deepEqual(creates, [creates[0], creates[0]]);
     assert.equal(machine.id,id);
     assert.equal(record.image.name, "fleet-test-image");
     assert.equal(record.lifecycle_policy.on_timeout,"delete");
@@ -159,6 +182,10 @@ test("lost create response cannot delete another sandbox or an ambiguous match",
   const api = { findByName:async()=>[data,data], get:async()=>data };
   const provider = new DaytonaProvider(api,"image");
   await assert.rejects(provider.destroy(lease),/uncertain/);
+  assert.equal(deleted,false);
+  api.findByName = async()=>[];
+  await assert.rejects(provider.destroy(lease), PendingCreate);
+  await provider.destroy({ ...lease, expires: Date.now() - 181000 });
   assert.equal(deleted,false);
   api.findByName = async()=>[data];
   await provider.destroy(lease);

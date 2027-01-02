@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { Daytona } from "@daytona/sdk";
 import type { Sandbox } from "@daytona/sdk/v2";
-import type { Lease, Machine, Provider } from "./provider.ts";
+import { PendingCreate, type Lease, type Machine, type Provider } from "./provider.ts";
 import { setTimeout as delay } from "node:timers/promises";
 
 type Client = Pick<Daytona["v2"], "create" | "get" | "findByName">;
@@ -148,10 +148,12 @@ export class DaytonaProvider implements Provider {
         diskMaxMib: resources.diskMib },
       lifecyclePolicy: { timeoutSeconds: Math.floor((lease.expires - Date.now()) / 1000),
         onTimeout: "delete", wakeOnRequest: false },
-      waitSeconds: 0, createTimeoutSeconds: 120,
+      // A zero budget also disables SDK retries on temporary capacity
+      // refusals. Reuse the ticket and exact body for every attempt.
+      waitSeconds: 90, createTimeoutSeconds: 120,
     });
     if (s.state !== "started") {
-      await s.wait({ until: "started", timeoutSeconds: 120 });
+      await s.wait({ until: "started", timeoutSeconds: Math.max(1, Math.ceil((deadline - Date.now()) / 1000)) });
     }
     // Detail reads carrying labels and expiry can lag the batch wait endpoint.
     do {
@@ -159,6 +161,14 @@ export class DaytonaProvider implements Provider {
       if (s.state === "started") {
         if (prebuilt && (!s.user || s.user === "root" || s.user === "0" || s.image?.id !== prebuilt))
           throw Error("Unexpected prebuilt machine");
+        // Admission retries reuse the original relative timeout. Shorten
+        // a late allocation to the durable deadline before handing it off.
+        const remaining = Math.floor((lease.expires - Date.now()) / 1000);
+        if (remaining > 0 && s.lifecyclePolicy?.onTimeout === "delete" &&
+            Date.parse(s.lifecyclePolicy.timeoutAt ?? "") > lease.expires + 10_000) {
+          owned(s, lease);
+          await s.updateLifecyclePolicy({ timeoutSeconds: remaining, onTimeout: "delete" });
+        }
         return machine(s, lease, this.setup, !!prebuilt);
       }
       await delay(500);
@@ -172,7 +182,10 @@ export class DaytonaProvider implements Provider {
       const matches = await this.client.findByName(name(lease));
       if (matches.length !== 1) {
         // An empty list immediately after a lost create is not authoritative.
-        if (!matches.length && Date.now() > lease.expires + 180_000) return null;
+        if (!matches.length) {
+          if (Date.now() > lease.expires + 180_000) return null;
+          throw new PendingCreate("Create outcome uncertain");
+        }
         throw new Error("Create outcome uncertain");
       }
       id = matches[0].id;

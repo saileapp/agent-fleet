@@ -10,6 +10,10 @@ export interface Lease {
   id?: string;
   expires: number;
 }
+// The provider found no machine for a ticket, but its index may lag.
+// Only used before a machine is handed to a session. Keep reconciling.
+export class PendingCreate extends Error {}
+
 export interface Run {
   argv: string[];
   seconds: number;

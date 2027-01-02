@@ -615,8 +615,13 @@ member's credentials or existing worker login are imported.
 - A failed save keeps the previous checkpoint. Retry saving before the
   provider deadline or discard unsaved work. An interrupted task may have
   external effects. Inspect them before discarding or resubmitting.
-  Unconfirmed cleanup reserves capacity and retries. Inspect the provider
-  dashboard on persistent failures, especially after a lost create response.
+  Daytona retries temporary capacity refusals for up to 90 seconds with
+  the original allocation ticket. If creation fails before Fleet receives
+  a machine and the ticket lookup is empty, the session returns to sleep.
+  Resubmit the request to retry. Fleet keeps checking the original ticket
+  separately and counts it against capacity until cleanup is confirmed.
+  It never replays the prompt automatically. Inspect the provider dashboard
+  if cleanup persists.
 - To disable, let tasks finish, resolve failed saves, archive active sessions,
   verify cleanup and remove the socket setting from Fleet. Stop the broker
   and retain the private directory. Back up the database with the broker stopped.
